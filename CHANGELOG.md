@@ -29,6 +29,9 @@ may be combined or rewritten as the prototype evolves.
 
 ### Added
 
+- `sshpod sync` sends local project snapshots over OpenSSH and checks for
+  remote edits and independent commits before updating its dedicated checkout.
+
 - Reproducible Ubuntu, Rust and Dockerfile workflows in `just test-integration`
   with pinned images and disposable Podman storage. The loopback OpenSSH test
   can also clone, build, test and resume the Rust project with `--rust`.

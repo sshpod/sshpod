@@ -73,9 +73,31 @@ exist. The remote host needs read access to the origin. Later starts reuse the c
 proxy jumps, and hostnames remain in `~/.ssh/config`; sshpod invokes the system
 `ssh` command and does not implement or duplicate SSH configuration.
 
-A local directory cannot currently be synchronized to an SSH provider. A remote
-Git URL is the supported automatic path. An existing absolute directory on the
-remote host can be configured manually as described below.
+### Synchronize a local project
+
+To start a project that exists only on your client, run the following from its
+root. Both machines need Git. A local Git repository or origin is optional.
+
+```sh
+sshpod sync myproject --provider sandbox
+sshpod up myproject --provider sandbox
+# After editing files on the client
+sshpod sync myproject --provider sandbox
+```
+
+Each explicit `sync` takes a snapshot, including uncommitted and untracked
+files, using the project's `.gitignore` rules. Git metadata and the contents
+of `.ssh` directories are excluded. Add local-only files to `.gitignore`
+before the first sync. Git snapshots preserve symbolic links and omit empty
+directories and nested repository contents. The checkout has its own private directory on the
+provider. The client keeps the source path in this workspace target's binding.
+
+Later syncs apply additions, edits and deletions. Git rejects incoming
+changes when the remote checkout has conflicting untracked files, tracked
+edits, or independent commits. Preserve any remote work you want to keep
+and reconcile it before retrying. `up` and interactive sessions use the
+remote checkout as it stands. An existing absolute directory on the remote
+host can also be configured manually as described below.
 
 ## Build the Rust example
 
@@ -179,6 +201,7 @@ sshpod up <workspace> [--provider <name>] [--config <path>]
 sshpod down <workspace> [--provider <name>]
 sshpod delete <workspace> [--provider <name>]
 sshpod status <workspace> [--provider <name>]
+sshpod sync <workspace> [--provider <name>]
 sshpod exec <workspace> [--provider <name>] -- <command> [args...]
 sshpod ssh <workspace> [--provider <name>]
 sshpod provider list
@@ -418,7 +441,7 @@ distinguish automated loopback SSH coverage from the separate-host Rust run.
 
 - [x] Remote Podman workspace creation over system SSH
 - [x] Clone and reuse a remote Git workspace source
-- [ ] Synchronize a local project directory to a remote host
+- [x] Explicit one-way synchronization of a local project to a dedicated SSH checkout
 
 ### Compatibility and testing
 
@@ -461,6 +484,7 @@ ports. It starts disposable SSH and Git servers and uses a generated identity.
 cargo test --test live_podman -- --ignored
 cargo build --locked
 python3 tests/live/openssh.py target/debug/sshpod
+python3 tests/live/openssh.py target/debug/sshpod --sync
 SSHPOD_TEST_SIGNING=1 python3 tests/live/openssh.py target/debug/sshpod --rust
 ```
 

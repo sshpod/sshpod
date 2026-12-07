@@ -6,6 +6,7 @@ pub mod list;
 pub mod provider;
 pub mod session;
 pub mod status;
+pub mod sync;
 pub mod up;
 
 /// An operation selected through the command-line interface.
@@ -50,6 +51,11 @@ pub enum Action {
         workspace: String,
         provider: Option<String>,
         tool: Option<String>,
+    },
+    /// Synchronize the current project into an SSH workspace.
+    Sync {
+        workspace: String,
+        provider: Option<String>,
     },
     /// Show configured providers.
     ProviderList,

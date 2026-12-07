@@ -306,3 +306,20 @@ fn delete_preserves_bindings_on_foreign_container_or_runtime_failure() -> Result
     assert!(result.status.success());
     Ok(())
 }
+
+#[test]
+fn sync_rejects_an_existing_target_before_transferring_files() -> Result<()> {
+    let f = Fixture::new()?;
+    let yaml = f.0.join("sshpod/config.yaml");
+    let before = fs::read(&yaml)?;
+    let out = f
+        .command("remote")
+        .args(["sync", "demo", "--provider", "remote"])
+        .current_dir(f.0.join("project"))
+        .output()?;
+    assert!(!out.status.success());
+    assert!(String::from_utf8(out.stderr)?.contains("cannot replace an existing target"));
+    assert_eq!(fs::read(yaml)?, before);
+    assert_eq!(fs::read(f.0.join(".gitconfig"))?, GIT.as_bytes());
+    Ok(())
+}

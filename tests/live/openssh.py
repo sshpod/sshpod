@@ -80,7 +80,7 @@ def tty_shell(args, cwd, env):
         os.close(master)
 
 
-def test(binary, root, rust):
+def test(binary, root, rust, sync):
     git_port, ssh_port = port(), port()
     while ssh_port == git_port:
         ssh_port = port()
@@ -178,6 +178,49 @@ ForceCommand {wrapper}
         try:
             ok(binary, "provider", "add", "sandbox", "--type", "ssh", "--host", "fixture",
                "--ssh-arg=-F", "--ssh-arg", alias)
+            if sync:
+                (repo / ".git").rename(root / "unused-local-git")
+                (repo / ".gitignore").write_text("ignored-file\n")
+                (repo / ".ssh").mkdir()
+                (repo / ".ssh/secret").write_text("fixture")
+                (repo / "ignored-file").write_text("local cache")
+                ok(binary, "sync", workspace, "--provider", "sandbox")
+                checkout, = (remote / ".local/share/sshpod/synced").iterdir()
+                assert not (checkout / ".ssh").exists()
+                assert not (checkout / "ignored-file").exists()
+                tricky = "a ' file; #"
+                (repo / tricky).write_text("from client")
+                ok(binary, "sync", workspace)
+                assert (checkout / tricky).read_text() == "from client"
+                (checkout / tricky).write_text("remote edits")
+                (repo / tricky).write_text("second version")
+                assert run(binary, "sync", workspace).returncode != 0
+                assert (checkout / tricky).read_text() == "remote edits"
+                ok("git", "-C", checkout, "restore", "--", tricky)
+                ok(binary, "sync", workspace)
+                assert (checkout / tricky).read_text() == "second version"
+                (repo / tricky).unlink()
+                (checkout / "remote-only").write_text("preserve")
+                ok(binary, "sync", workspace)
+                assert not (checkout / tricky).exists()
+                assert (checkout / "remote-only").read_text() == "preserve"
+                (repo / "remote-only").write_text("incoming collision")
+                assert run(binary, "sync", workspace).returncode != 0
+                assert (checkout / "remote-only").read_text() == "preserve"
+                (repo / "remote-only").unlink()
+                (checkout / "ignored-file").write_text("ignored remote data")
+                (repo / ".gitignore").write_text("")
+                assert run(binary, "sync", workspace).returncode != 0
+                assert (checkout / "ignored-file").read_text() == "ignored remote data"
+                (repo / ".gitignore").write_text("ignored-file\n")
+                # An independent commit must be retained even with a clean checkout.
+                original_head = ok("git", "-C", checkout, "rev-parse", "HEAD").strip()
+                ok("git", "-C", checkout, "-c", "user.name=Fixture", "-c",
+                   "user.email=fixture@example.invalid", "commit", "--allow-empty",
+                   "--no-gpg-sign", "-qm", "Remote edit")
+                assert run(binary, "sync", workspace).returncode != 0
+                ok("git", "-C", checkout, "reset", "--soft", original_head)
+                ok(binary, "sync", workspace)
             ok(binary, "up", workspace, "--provider", "sandbox", timeout=1200 if rust else 90)
             cid = sp.check_output(["podman", "container", "inspect", "--format", "{{.ID}}", container]).strip().decode()
             assert b"State: running" in ok(binary, "status", workspace)
@@ -231,7 +274,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--rust", action="store_true", help="build and test the pinned Rust example")
+    parser.add_argument("--sync", action="store_true", help="test directory synchronization instead of cloning an origin")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        test(str(args.binary.resolve()), Path(temp), args.rust)
-    print("Passed loopback OpenSSH clone, terminal, streams, exit status, Git configuration and resume")
+        test(str(args.binary.resolve()), Path(temp), args.rust, args.sync)
+    print("Passed loopback OpenSSH", "sync," if args.sync else "clone,", "terminal, streams, exit status, Git configuration and resume")

@@ -8,6 +8,8 @@ mod plan;
 mod startup;
 mod substitution;
 pub(crate) use substitution::customizations;
+mod sync;
+pub(crate) use sync::sync;
 mod status;
 pub(crate) use status::status;
 mod removal;
@@ -348,6 +350,7 @@ fn insert_target(config: &mut Config, workspace: &str, provider: &str, source: &
                 source: source.to_owned(),
                 devcontainer: None,
                 pending_hook: None,
+                sync_from: None,
             },
         );
 }

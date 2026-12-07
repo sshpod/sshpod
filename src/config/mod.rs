@@ -45,6 +45,8 @@ pub(crate) struct Workspace {
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkspaceTarget {
     pub(crate) source: String,
+    #[serde(default, rename = "syncFrom", skip_serializing_if = "Option::is_none")]
+    pub(crate) sync_from: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) devcontainer: Option<String>,
     #[serde(
