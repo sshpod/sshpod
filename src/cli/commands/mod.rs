@@ -16,11 +16,7 @@ fn styles() -> Styles {
 pub fn new() -> Command {
     Command::new(env!("CARGO_PKG_NAME"))
         .version(env!("CARGO_PKG_VERSION"))
-        .long_version(concat!(
-            env!("CARGO_PKG_VERSION"),
-            " - ",
-            env!("SSHPOD_GIT_COMMIT")
-        ))
+        .long_version(env!("SSHPOD_LONG_VERSION"))
         .author(env!("CARGO_PKG_AUTHORS"))
         .about(env!("CARGO_PKG_DESCRIPTION"))
         .long_about("Start and stop development containers from a project's devcontainer.json using local Podman or Podman on an existing SSH host.")

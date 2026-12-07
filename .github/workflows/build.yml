@@ -41,36 +41,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Get package metadata
+      - name: Build and smoke-test the release binary
         id: package
-        shell: bash
-        run: |
-          name=$(awk -F '"' '/^name = / {print $2; exit}' Cargo.toml)
-          version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
-          test -n "$name"
-          test -n "$version"
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Branch name
-        shell: bash
-        run: echo "${GITHUB_REF##*/}"
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: ./.github/actions/build-binary
         with:
-          targets: ${{ matrix.target }}
+          target: ${{ matrix.target }}
 
-      - name: Install musl tools
-        if: startsWith(matrix.build, 'linux')
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-dev musl-tools
-
-      - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
-
-      - name: Check version and archive binary
+      - name: Archive binary
         shell: bash
         env:
           PACKAGE_NAME: ${{ steps.package.outputs.name }}
@@ -79,9 +56,6 @@ jobs:
         run: |
           set -euo pipefail
           path="target/$TARGET/release/$PACKAGE_NAME"
-          test "$("$path" -V)" = "$PACKAGE_NAME $PACKAGE_VERSION"
-          test "$("$path" --version)" = "$PACKAGE_NAME $PACKAGE_VERSION - $(git rev-parse HEAD)"
-          "$path" --help
           mkdir -p dist
           archive="$PACKAGE_NAME-$PACKAGE_VERSION-$TARGET"
           mkdir "$archive"

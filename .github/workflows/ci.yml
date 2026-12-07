@@ -24,3 +24,13 @@ jobs:
   build:
     needs: test
     uses: ./.github/workflows/build.yml
+  ci-ok:
+    name: CI OK
+    if: always()
+    needs: [test, security, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful tests, dependency checks, and builds
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"

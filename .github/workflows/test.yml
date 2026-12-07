@@ -21,6 +21,8 @@ jobs:
       - run: cargo check --locked
       - run: cargo clippy --locked --all-targets --all-features
       - run: cargo package --locked
+      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3
+      - run: just release-tests
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

@@ -17,10 +17,10 @@ fn test_directory(name: &str) -> std::path::PathBuf {
 fn help_and_version_work_without_podman() -> anyhow::Result<()> {
     for (flag, expected) in [
         ("--help", "doctor"),
-        ("-V", "sshpod 0.1.0\n"),
+        ("-V", concat!("sshpod ", env!("CARGO_PKG_VERSION"), "\n")),
         (
             "--version",
-            concat!("sshpod 0.1.0 - ", env!("SSHPOD_GIT_COMMIT"), "\n"),
+            concat!("sshpod ", env!("SSHPOD_LONG_VERSION"), "\n"),
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_sshpod"))

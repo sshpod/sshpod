@@ -8,6 +8,9 @@ may be combined or rewritten as the prototype evolves.
 
 ### Changed
 
+- Updated the dependency lockfile for Rust 1.89.
+- `sshpod --version` now shows the nine-character source commit and its date
+  when built from Git. Packaged crates show the short commit when available.
 - Swapped the YAML configuration backend from `serde_yaml_ng` to `serde-saphyr`
   to drop the unmaintained `unsafe-libyaml` C dependency (RUSTSEC-2024-0449);
   duplicate mapping keys are now rejected during the single typed parse, and
@@ -17,6 +20,8 @@ may be combined or rewritten as the prototype evolves.
 
 ### Added
 
+- Signed version bumps and a manual release workflow that verifies the tested
+  commit, archives, Linux packages, and crate before promoting it to `main`.
 - Local and OpenSSH-backed Podman providers with persistent YAML/XDG
   configuration.
 - Workspace `up`, `down`, and `list` commands with deterministic container names

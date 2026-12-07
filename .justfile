@@ -1,6 +1,18 @@
 default:
     @just --list
 
+import '.justfiles/release.just'
+
+export RELEASE_BUMP_BRANCH := "sandbox"
+export RELEASE_BUMP_FILES := "CHANGELOG.md"
+
+_release-bump-metadata version:
+    @bash .github/scripts/changelog.sh release {{quote(version)}}
+
+# Publish the tested develop commit and fast-forward main
+release:
+    @bash .github/scripts/release-develop.sh
+
 fmt:
     cargo fmt --all
 
@@ -16,7 +28,11 @@ unit-test:
 clippy:
     cargo clippy --locked --all-targets --all-features
 
-test: fmt-check check unit-test clippy
+release-tests:
+    bash .github/tests/test-release-bump.sh
+    bash .github/tests/test-release-develop.sh
+
+test: fmt-check check unit-test clippy release-tests
 
 # Opt-in network check: fail when the vendored upstream base schema has changed.
 devcontainer-schema-check:

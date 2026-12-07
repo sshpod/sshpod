@@ -314,7 +314,10 @@ cargo clippy --all-targets --all-features -- -D warnings
 ```
 
 `sshpod -V` prints the package version. `sshpod --version` also includes the source
-Git commit when available; builds contain no timestamp.
+commit in parentheses when available. Git checkouts show the first nine hex
+digits and the commit date. Cargo packages show the nine digits alone.
+
+See [Releasing](RELEASING.md) for signed bumps, publication, and recovery.
 
 This project uses the BSD-3-Clause license and adapts engineering conventions from
 [cron-when](https://github.com/nbari/cron-when).
