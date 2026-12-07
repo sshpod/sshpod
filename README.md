@@ -385,7 +385,7 @@ so the runtime planner can apply the specification's path semantics later.
 | Dockerfile relative to config, project-root build context, repeat start | Compiled and ran the image binary, retried an invalid Dockerfile, counted builds | Unverified |
 | Ordered OCI and local Features | Checked tool output, options, environment, input drift and lockfile handling | Unverified |
 | Startup hooks and an additional named volume | Traced all five hooks across creation, reuse and restart. A second container read the volume while the workspace was stopped. | Full sequence and volume unverified |
-| Foreground loopback TCP forwarding, port conflicts, binary streams and shutdown | Verified via BusyBox in a pinned Alpine image | Verified via the same image through OpenSSH |
+| Foreground loopback TCP forwarding, port conflicts, binary streams and shutdown | Verified via BusyBox in Alpine and socat in the pinned Rust image | Verified via both images through OpenSSH |
 | Git signing settings across repeated workspace access | Compared host and container Git config bytes | Compared config bytes and exercised native signing with a disposable in-container agent |
 
 The table covers the automated Linux amd64 suites. A separate Debian 13 amd64
@@ -566,6 +566,7 @@ cargo build --locked
 python3 tests/live/openssh.py target/debug/sshpod
 python3 tests/live/openssh.py target/debug/sshpod --sync
 python3 -B tests/live/openssh.py target/debug/sshpod --forward
+python3 -B tests/live/openssh.py target/debug/sshpod --rust --forward
 SSHPOD_TEST_SIGNING=1 python3 tests/live/openssh.py target/debug/sshpod --rust
 ```
 

@@ -9,10 +9,13 @@ import subprocess as sp
 import time
 
 
-def exercise(binary, workspace, provider, cid, project, env, remote_port):
+def exercise(binary, workspace, provider, cid, project, env, remote_port, socat):
     # The service binds only inside this container. No Podman ports are published.
-    sp.run(["podman", "exec", "-d", cid, "busybox", "nc", "-lk", "-p",
-            str(remote_port), "-s", "127.0.0.1", "-e", "/bin/cat"], check=True)
+    if socat:
+        server = ["socat", f"TCP4-LISTEN:{remote_port},bind=127.0.0.1,reuseaddr,fork", "EXEC:/bin/cat"]
+    else:
+        server = ["busybox", "nc", "-lk", "-p", str(remote_port), "-s", "127.0.0.1", "-e", "/bin/cat"]
+    sp.run(["podman", "exec", "-d", cid, *server], check=True, stdout=sp.DEVNULL)
     args = [binary, "forward", workspace, "--provider", provider]
     with socket.socket() as occupied:
         occupied.bind(("127.0.0.1", remote_port))
@@ -55,15 +58,15 @@ def exercise(binary, workspace, provider, cid, project, env, remote_port):
                     print(proc.stderr.read().decode())
     for _ in range(50):
         procs = sp.check_output(["podman", "top", cid, "args"])
-        if b"nc -w" not in procs:
+        if b"TCP-CONNECT:" not in procs and b"nc -w" not in procs:
             break
         time.sleep(0.2)
     else:
         raise AssertionError(f"relay still running after shutdown: {procs!r}")
 
 
-def exercise_both(binary, workspace, ssh_cid, project, env, remote_port):
-    exercise(binary, workspace, "sandbox", ssh_cid, project, env, remote_port)
+def exercise_both(binary, workspace, ssh_cid, project, env, remote_port, socat):
+    exercise(binary, workspace, "sandbox", ssh_cid, project, env, remote_port, socat)
     # Preserve Podman's normal rootless storage while isolating sshpod and Git.
     local_env = dict(env, XDG_DATA_HOME=os.environ.get("XDG_DATA_HOME",
                          os.path.expanduser("~/.local/share")))
@@ -75,7 +78,7 @@ def exercise_both(binary, workspace, ssh_cid, project, env, remote_port):
         sp.run([binary, "up", workspace, "--provider", "local"], cwd=project,
                env=local_env, check=True, timeout=90)
         info, = json.loads(sp.check_output(["podman", "inspect", name]))
-        exercise(binary, workspace, "local", info["Id"], project, local_env, remote_port)
+        exercise(binary, workspace, "local", info["Id"], project, local_env, remote_port, socat)
     finally:
         found = sp.run(["podman", "container", "inspect", name], capture_output=True)
         if found.returncode == 0:

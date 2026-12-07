@@ -162,10 +162,11 @@ ForceCommand {wrapper}
         "remoteEnv": {"SIDE": "${localEnv:SSHPOD_FIXTURE_SIDE}"},
     })
     if forward:
-        # Both providers use an identical BusyBox relay/server and versioned image.
+        # Both providers use the same pinned image, listener and relay.
         service_port = port()
+        if not rust:
+            project_config["image"] = "docker.io/library/alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
         project_config.update({
-            "image": "docker.io/library/alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc",
             "forwardPorts": [service_port],
             "portsAttributes": {str(service_port): {"label": "echo", "protocol": "http"}},
         })
@@ -264,7 +265,7 @@ ForceCommand {wrapper}
                 assert ok(binary, "exec", workspace, "--", "sh", "-c", 'cat ~/.gitconfig') == gitconfig
             if forward:
                 from forwarding import exercise_both
-                exercise_both(binary, workspace, cid, repo, env, service_port)
+                exercise_both(binary, workspace, cid, repo, env, service_port, rust)
             assert (home / ".gitconfig").read_bytes() == client_git
             assert (remote / ".gitconfig").read_bytes() == server_git
         finally:
@@ -288,8 +289,6 @@ if __name__ == "__main__":
     parser.add_argument("--sync", action="store_true", help="test directory synchronization instead of cloning an origin")
     parser.add_argument("--forward", action="store_true", help="also test TCP forwarding on local and SSH providers")
     args = parser.parse_args()
-    if args.rust and args.forward:
-        parser.error("--forward uses the Alpine fixture; run --rust separately")
     with tempfile.TemporaryDirectory() as temp:
         test(str(args.binary.resolve()), Path(temp), args.rust, args.sync, args.forward)
     if args.forward:
