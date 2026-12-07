@@ -448,6 +448,10 @@ exec /usr/bin/git "$@"
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "executes Linux provider utilities (including flock) locally"
+)]
 fn sync_resumes_one_private_checkout_and_preserves_first_merge_conflicts() -> Result<()> {
     let f = SyncProject::new()?;
     fs::write(f.project.join("collision"), "client contents")?;
@@ -509,6 +513,10 @@ fn fixture_git(directory: &Path, args: &[&str]) -> Result<String> {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "executes Linux provider utilities (including flock) locally"
+)]
 fn sync_refuses_to_replace_tracked_files_with_a_gitlink() -> Result<()> {
     let f = SyncProject::new()?;
     let nested = f.project.join("library");
@@ -539,6 +547,10 @@ fn sync_refuses_to_replace_tracked_files_with_a_gitlink() -> Result<()> {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "executes Linux provider utilities (including flock) locally"
+)]
 fn sync_heals_the_completed_merge_and_refuses_a_legacy_gitlink() -> Result<()> {
     let f = SyncProject::new()?;
     let result = f.sync()?;
