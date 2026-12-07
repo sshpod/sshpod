@@ -311,10 +311,9 @@ and session management.
 
 ## Roadmap
 
-Dev Container compatibility is the primary milestone. This checklist tracks
-complete, compatibility-tested behavior. Prototype support described above does
-not count as complete, so it remains unchecked until its semantics and real-world
-compatibility have been validated.
+Checked items describe the behavior covered by tests on this branch. The
+[runtime compatibility matrix](#runtime-compatibility-matrix) identifies which
+scenarios have also run over loopback SSH.
 
 ### Core
 
@@ -322,21 +321,21 @@ compatibility have been validated.
 - [x] Discover `.devcontainer.json`
 - [x] Discover `.devcontainer/<folder>/devcontainer.json`
 - [x] Parse JSONC and validate the Dev Container configuration
-- [ ] Environment-variable substitution
-- [ ] Deterministic workspace/container naming
+- [x] Resolve provider `${localEnv:NAME}` and use `${containerEnv:NAME}` in session environment values
+- [x] Derive the container name from the workspace and provider on every invocation
 
 ### Dev Container compatibility
 
-- [ ] `image`
-- [ ] `build`
-- [x] Basic Dockerfile builds through Podman with a configuration-relative file and context
-- [ ] `containerEnv`
-- [ ] `remoteEnv`
-- [ ] `mounts`
-- [ ] `workspaceMount`
-- [ ] `workspaceFolder`
-- [ ] `containerUser`
-- [ ] `remoteUser`
+- [x] Start an `image` workspace from a pinned registry reference
+- [x] Build a Dockerfile with a configuration-relative file and context, `build.args`, and `build.target`
+- [ ] Support `build.cacheFrom` and `build.options`
+- [x] Set `containerEnv` at creation and string-valued `remoteEnv` for sessions
+- [ ] Unset an environment variable with a null `remoteEnv` entry
+- [x] Bind the project using a string-form `workspaceMount` and enter the configured `workspaceFolder`
+- [ ] Verify an additional string-form `mounts` entry on a running container
+- [ ] Support object-form `mounts` entries
+- [x] Run a session as an explicitly configured numeric `remoteUser`
+- [ ] Verify a non-root `containerUser` independently of the session's `remoteUser`
 - [ ] `forwardPorts`
 - [ ] `portsAttributes`
 - [ ] `features`
@@ -345,14 +344,12 @@ compatibility have been validated.
 
 ### Lifecycle
 
-- [ ] `initializeCommand`
-- [ ] `onCreateCommand`
-- [ ] `updateContentCommand`
-- [ ] `postCreateCommand`
-- [ ] `postStartCommand`
+- [x] Run `onCreateCommand` once, resume a failed `postCreateCommand`, and run `postStartCommand` after each start
+- [ ] Verify `initializeCommand` on the provider and `updateContentCommand` in the container as part of the full hook sequence
 - [ ] `postAttachCommand`
-- [ ] Lifecycle command execution and ordering
-- [ ] Workspace start, stop, delete, and status
+- [ ] Parallel lifecycle commands
+- [x] Start, report status, stop, and resume the same workspace container
+- [ ] Delete a managed workspace container while preserving its source and named volumes
 - [x] Interactive exec/SSH into a workspace
 - [ ] Persistent named volumes
 
@@ -370,6 +367,15 @@ compatibility have been validated.
 
 - [x] Unit coverage without requiring Podman or SSH
 - [x] Live tests for generated official Ubuntu and Rust image configurations
+- [ ] Run the Rust workflow as a non-root user on a separate SSH host
+
+The next local test can close two gaps in one run. Have each hook append its
+name to a trace, and have a container hook write a marker into a named volume.
+Check the trace after first start, repeated `up`, and stop/start, then read the
+marker through a second disposable container mounting the same volume. The
+existing tests cover hook failure recovery and writable-layer persistence.
+[Live Podman tests](tests/live_podman.rs) ·
+[Dev Container workflow tests](tests/devcontainer_workflows.rs)
 
 ## Development
 
