@@ -11,6 +11,10 @@ fn main() -> Result<()> {
             provider,
             devcontainer,
         } => cli::actions::up::execute(&workspace, provider.as_deref(), devcontainer.as_deref()),
+        cli::actions::Action::Delete {
+            workspace,
+            provider,
+        } => cli::actions::delete::execute(&workspace, provider.as_deref()),
         cli::actions::Action::Down {
             workspace,
             provider,

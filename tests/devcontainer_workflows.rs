@@ -409,3 +409,44 @@ exit 42
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "use just test-integration for isolated Podman storage"]
+fn delete_removes_only_one_target_and_preserves_its_data() -> Result<()> {
+    let p = Project::from_fixture("deletion", "lifecycle")?;
+    let podman = p.root.join("bin/podman");
+    p.up()?;
+    let old = p.container_id()?;
+    checked(
+        p.command(BINARY)
+            .args(["provider", "add", "other", "--type", "local", "--podman"])
+            .arg(&podman),
+    )?;
+    checked(&mut p.cli("up", &["--provider", "other"]))?;
+    checked(&mut p.cli("delete", &["--provider", "local"]))?;
+    assert_eq!(
+        Command::new(&podman)
+            .args(["container", "exists", old.trim()])
+            .status()?
+            .code(),
+        Some(1)
+    );
+    assert!(checked(&mut p.cli("status", &["--provider", "other"]))?.contains("State: running"));
+    assert!(p.dir.join("hook-trace").is_file());
+    assert!(
+        Command::new(&podman)
+            .args(["volume", "exists", &format!("{}-data", p.name)])
+            .status()?
+            .success()
+    );
+    assert!(
+        p.cli("status", &["--provider", "local"])
+            .output()?
+            .status
+            .code()
+            .is_some_and(|exit| exit != 0)
+    );
+    checked(&mut p.cli("delete", &["--provider", "other"]))?;
+    assert!(!checked(p.command(BINARY).arg("list"))?.contains(&p.name));
+    Ok(())
+}

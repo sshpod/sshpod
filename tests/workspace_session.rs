@@ -271,3 +271,38 @@ fn resumes_failed_hooks_and_detects_creation_drift_before_restart() -> Result<()
     assert_eq!(fs::read(f.0.join(".gitconfig"))?, GIT.as_bytes());
     Ok(())
 }
+
+#[test]
+fn delete_preserves_bindings_on_foreign_container_or_runtime_failure() -> Result<()> {
+    let f = Fixture::new()?;
+    let path = f.0.join("sshpod/config.yaml");
+    let before = fs::read(&path)?;
+    for managed in ["false", "true"] {
+        let result = f
+            .command("local")
+            .env("MANAGED", managed)
+            .args(["delete", "demo", "--provider", "local"])
+            .output()?;
+        assert!(!result.status.success());
+        if managed == "false" {
+            assert!(String::from_utf8(result.stderr)?.contains("unmanaged"));
+        }
+        assert_eq!(fs::read(&path)?, before);
+    }
+    let result = f
+        .command("local")
+        .env("STATE", "missing")
+        .args(["delete", "demo", "--provider", "local"])
+        .output()?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let result = f
+        .command("remote")
+        .args(["status", "demo", "--provider", "remote"])
+        .output()?;
+    assert!(result.status.success());
+    Ok(())
+}

@@ -2,7 +2,7 @@
 
 mod commands;
 mod inspect;
-pub(crate) use commands::session;
+pub(crate) use commands::{remove, session};
 pub(crate) use inspect::{environment, managed_container};
 
 use anyhow::{Context, Result, bail, ensure};

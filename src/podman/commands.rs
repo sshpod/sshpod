@@ -126,6 +126,15 @@ pub(crate) fn create(executor: &Executor, spec: &ContainerSpec<'_>) -> Result<St
     Ok(id)
 }
 
+/// Remove only this container. Source mounts and volumes outlive the target.
+pub(crate) fn remove(executor: &Executor, id: &str) -> Result<()> {
+    executor.run(
+        &executor.provider().podman(),
+        &["rm".into(), "--force".into(), "--".into(), id.into()],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn start(executor: &Executor, name: &str) -> Result<()> {
     executor.run(
         &executor.provider().podman(),

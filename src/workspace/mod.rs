@@ -8,6 +8,8 @@ mod plan;
 mod startup;
 mod status;
 pub(crate) use status::status;
+mod removal;
+pub(crate) use removal::delete;
 mod selection;
 mod session;
 pub(crate) use session::enter;

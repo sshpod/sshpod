@@ -1,3 +1,4 @@
+pub mod delete;
 pub mod doctor;
 pub mod down;
 pub mod list;
@@ -16,6 +17,11 @@ pub enum Action {
         workspace: String,
         provider: Option<String>,
         devcontainer: Option<String>,
+    },
+    /// Delete the selected container and forget its target binding.
+    Delete {
+        workspace: String,
+        provider: Option<String>,
     },
     /// Inspect one workspace target.
     Status {

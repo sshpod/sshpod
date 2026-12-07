@@ -13,6 +13,10 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
         None | Some(("list", _)) => Ok(Action::List),
         Some(("up", arguments)) => workspace_action(arguments, true),
         Some(("down", arguments)) => workspace_action(arguments, false),
+        Some(("delete", args)) => Ok(Action::Delete {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+        }),
         Some(("status", args)) => Ok(Action::Status {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),

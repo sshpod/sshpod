@@ -150,6 +150,12 @@ the writable layer, source and volumes survive the next start. Repeated
 `up` reuses a running container. sshpod verifies all three ownership labels
 before entering, starting or stopping an existing container.
 
+`sshpod delete myproject --provider sandbox` removes that provider's container
+and its local target binding. Its writable container layer is discarded.
+Bind-mounted files, the provider checkout, named volumes and other targets are
+preserved. If the managed container is already missing, delete clears the
+remaining target binding.
+
 ### Git and SSH signing
 
 sshpod leaves host and container Git configuration under your control. It
@@ -171,6 +177,7 @@ The command surface is intentionally small:
 sshpod [list]
 sshpod up <workspace> [--provider <name>] [--config <path>]
 sshpod down <workspace> [--provider <name>]
+sshpod delete <workspace> [--provider <name>]
 sshpod status <workspace> [--provider <name>]
 sshpod exec <workspace> [--provider <name>] -- <command> [args...]
 sshpod ssh <workspace> [--provider <name>]
@@ -376,7 +383,7 @@ distinguish automated loopback SSH coverage from the separate-host Rust run.
 - [x] Run `postAttachCommand` before each `sshpod ssh` session
 - [x] Execute named lifecycle commands concurrently and wait before advancing
 - [x] Start, report status, stop, and resume the same workspace container
-- [ ] Delete a managed workspace container while preserving its source and named volumes
+- [x] Delete a managed workspace container while preserving its source and named volumes
 - [x] Interactive exec/SSH into a workspace
 - [x] Retain named-volume data across stop/start and read it from a second container
 
