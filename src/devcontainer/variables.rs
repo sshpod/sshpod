@@ -1,6 +1,4 @@
-use std::env;
-
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 /// Resolve the small variable subset consumed by sshpod's current runtime.
 ///
@@ -12,6 +10,8 @@ pub(crate) fn substitute(
     local_workspace: &str,
     workspace_folder: &str,
     workspace_basename: &str,
+    host_env: impl Fn(&str) -> Result<Option<String>>,
+    container_env: Option<&[String]>,
 ) -> Result<String> {
     let mut output = String::new();
     let mut remaining = value;
@@ -19,10 +19,14 @@ pub(crate) fn substitute(
         output.push_str(before);
         let (variable, after) = variable
             .split_once('}')
-            .with_context(|| format!("unterminated devcontainer variable in {value:?}"))?;
+            .context("unterminated devcontainer variable")?;
         let replacement = match variable {
             "localWorkspaceFolder" => local_workspace.to_owned(),
-            "localWorkspaceFolderBasename" => workspace_basename.to_owned(),
+            "localWorkspaceFolderBasename" => std::path::Path::new(local_workspace)
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .unwrap_or(workspace_basename)
+                .to_owned(),
             "containerWorkspaceFolder" => workspace_folder.to_owned(),
             "containerWorkspaceFolderBasename" => workspace_folder
                 .rsplit('/')
@@ -30,18 +34,32 @@ pub(crate) fn substitute(
                 .unwrap_or(workspace_basename)
                 .to_owned(),
             _ => {
-                if let Some(name) = variable
-                    .strip_prefix("localEnv:")
-                    .or_else(|| variable.strip_prefix("env:"))
-                {
-                    env::var(name).with_context(|| {
-                        format!("environment variable {name:?} used by devcontainer is not set")
+                let (scope, expression) = variable
+                    .split_once(':')
+                    .context("unsupported devcontainer variable")?;
+                let (name, fallback) = expression
+                    .split_once(':')
+                    .map_or((expression, None), |(k, v)| (k, Some(v)));
+                ensure!(
+                    !name.is_empty()
+                        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+                    "invalid environment variable name"
+                );
+                let value = match scope {
+                    "localEnv" | "env" => host_env(name)?,
+                    "containerEnv" => container_env
+                        .context("containerEnv variables are supported only in remoteEnv")?
+                        .iter()
+                        .filter_map(|entry| entry.split_once('='))
+                        .find(|(key, _)| *key == name)
+                        .map(|(_, value)| value.to_owned()),
+                    _ => bail!("unsupported Dev Container variable scope {scope:?}"),
+                };
+                value
+                    .or_else(|| fallback.map(str::to_owned))
+                    .with_context(|| {
+                        format!("{scope} variable {name:?} is unavailable during this operation")
                     })?
-                } else {
-                    bail!(
-                        "devcontainer variable ${{{variable}}} is not supported by the runtime yet"
-                    );
-                }
             }
         };
         output.push_str(&replacement);

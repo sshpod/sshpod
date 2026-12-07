@@ -3,7 +3,7 @@
 mod commands;
 mod inspect;
 pub(crate) use commands::session;
-pub(crate) use inspect::managed_container;
+pub(crate) use inspect::{environment, managed_container};
 
 use anyhow::{Context, Result, bail, ensure};
 use std::process::{Command, Output, Stdio};

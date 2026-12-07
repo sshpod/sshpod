@@ -88,6 +88,32 @@ impl Executor {
         Err(error).with_context(|| format!("could not open session on provider {:?}", self.name))
     }
 
+    pub(crate) fn environment(&self, key: &str) -> Result<Option<String>> {
+        if matches!(self.provider, Provider::Local { .. }) {
+            return match std::env::var(key) {
+                Ok(value) => Ok(Some(value)),
+                Err(std::env::VarError::NotPresent) => Ok(None),
+                Err(error) => Err(error).context("host variable is not valid UTF-8"),
+            };
+        }
+        let output = self.run_status("printenv", &[key.to_owned()])?;
+        match output.status.code() {
+            Some(0) => Ok(Some(
+                output
+                    .stdout
+                    .strip_suffix('\n')
+                    .unwrap_or(&output.stdout)
+                    .to_owned(),
+            )),
+            Some(1) => Ok(None),
+            _ => bail!(
+                "cannot read host environment on provider {:?} ({})",
+                self.name,
+                output.status
+            ),
+        }
+    }
+
     pub(crate) fn run_status(&self, program: &str, args: &[String]) -> Result<CommandOutput> {
         self.run_status_in(None, program, args)
     }

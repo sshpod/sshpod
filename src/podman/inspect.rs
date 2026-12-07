@@ -29,6 +29,8 @@ struct Config {
 pub(crate) struct ManagedContainer {
     pub(crate) id: String,
     pub(crate) status: String,
+    pub(crate) fingerprint: Option<String>,
+    pub(crate) folder: Option<String>,
 }
 
 impl ManagedContainer {
@@ -48,13 +50,22 @@ pub(crate) fn managed_container(
     if !container_exists(executor, name)? {
         return Ok(None);
     }
+    // Avoid transferring the container environment and unrelated inspect data
+    // over SSH for status and ownership checks.
+    let format = r#"[{"Id":{{json .ID}},"State":{"Status":{{json .State.Status}}},"Config":{"Labels":{{json .Config.Labels}}}}]"#;
     let output = executor.run(
         &executor.provider().podman(),
-        &["container".into(), "inspect".into(), name.into()],
+        &[
+            "container".into(),
+            "inspect".into(),
+            "--format".into(),
+            format.into(),
+            name.into(),
+        ],
     )?;
     let [inspection]: [Inspection; 1] =
         serde_json::from_str(&output).context("invalid Podman container inspection")?;
-    let labels = inspection.config.labels.unwrap_or_default();
+    let mut labels = inspection.config.labels.unwrap_or_default();
     for (key, value) in [
         ("sshpod.managed", "true"),
         ("sshpod.workspace", workspace),
@@ -72,5 +83,21 @@ pub(crate) fn managed_container(
     Ok(Some(ManagedContainer {
         id: inspection.id,
         status: inspection.state.status,
+        fingerprint: labels.remove("sshpod.fingerprint"),
+        folder: labels.remove("sshpod.folder"),
     }))
+}
+
+pub(crate) fn environment(executor: &Executor, id: &str) -> Result<Vec<String>> {
+    let output = executor.run(
+        &executor.provider().podman(),
+        &[
+            "container".into(),
+            "inspect".into(),
+            "--format".into(),
+            "{{json .Config.Env}}".into(),
+            id.into(),
+        ],
+    )?;
+    serde_json::from_str(&output).context("invalid Podman container environment")
 }

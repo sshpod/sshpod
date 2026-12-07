@@ -34,8 +34,18 @@ pub(crate) fn enter(
     let source = checkout_path(&executor, workspace, &target)?;
     let project = load_project(&executor, &source, None, target.devcontainer.as_deref())?;
     let config = project.config();
-    let folder = substituted_workspace_folder(config, &source, workspace)?;
-    let env = resolved_remote_environment(&config.environment.remote, &source, &folder, workspace)?;
+    let folder = match container.folder {
+        Some(folder) => folder,
+        None => substituted_workspace_folder(&executor, config, &source, workspace)?,
+    };
+    let env = resolved_remote_environment(
+        &executor,
+        &container.id,
+        &config.environment.remote,
+        &source,
+        &folder,
+        workspace,
+    )?;
     podman::session(
         &executor,
         &container.id,

@@ -1,0 +1,186 @@
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{self, Read},
+    path::Path,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use super::{
+    Project, join_path, resolved_container_environment, resolved_mounts,
+    substituted_workspace_folder,
+};
+use crate::{
+    devcontainer::{self, ContainerSource},
+    podman,
+    provider::{Executor, Provider},
+};
+
+/// Hash only resolved creation inputs. Per-session environment and user
+/// settings are read when a command starts and need no replacement.
+#[derive(Serialize)]
+pub(super) struct CreationPlan<'a> {
+    image: Image,
+    pub(super) mounts: Vec<String>,
+    pub(super) environment: BTreeMap<String, String>,
+    pub(super) user: Option<&'a str>,
+    pub(super) folder: String,
+    pub(super) keep_id: bool,
+    create_hooks: [Option<&'a crate::devcontainer::LifecycleCommand>; 3],
+}
+
+#[derive(Serialize)]
+enum Image {
+    Registry(String),
+    Dockerfile {
+        file: String,
+        context: String,
+        checksum: String,
+        args: BTreeMap<String, String>,
+        target: Option<String>,
+    },
+}
+
+impl<'a> CreationPlan<'a> {
+    pub(super) fn resolve(
+        executor: &Executor,
+        project: &'a Project,
+        workspace: &str,
+    ) -> Result<Self> {
+        let config = project.config();
+        let source = project.root();
+        let folder = substituted_workspace_folder(executor, config, &source, workspace)?;
+        ensure!(
+            Path::new(&folder).is_absolute() && !folder.contains(','),
+            "workspaceFolder must resolve to an absolute path without commas"
+        );
+        let mounts = resolved_mounts(executor, config, &source, &folder, workspace)?;
+        let environment = resolved_container_environment(
+            executor,
+            &config.environment.container,
+            &source,
+            &folder,
+            workspace,
+        )?;
+        let resolve = |value: &str| {
+            devcontainer::substitute(
+                value,
+                &source,
+                &folder,
+                workspace,
+                |key| executor.environment(key),
+                None,
+            )
+        };
+        let image = match &config.source {
+            ContainerSource::Image(reference) => {
+                let image = resolve(reference)?;
+                ensure!(
+                    !image.is_empty()
+                        && !image.starts_with('-')
+                        && !image.chars().any(char::is_whitespace),
+                    "invalid container image reference"
+                );
+                Image::Registry(image)
+            }
+            ContainerSource::Build(build) => {
+                let directory = project.config_directory();
+                let file = join_path(&directory, &resolve(&build.dockerfile)?);
+                let context = join_path(&directory, &resolve(&build.context)?);
+                let checksum = dockerfile_checksum(executor, &file)?;
+                let args = resolved_container_environment(
+                    executor,
+                    &build.args,
+                    &source,
+                    &folder,
+                    workspace,
+                )?;
+                ensure!(
+                    args.keys().all(|key| !key.is_empty() && !key.contains('=')),
+                    "invalid Dockerfile build argument name"
+                );
+                let target = build.target.as_deref().map(resolve).transpose()?;
+                Image::Dockerfile {
+                    file,
+                    context,
+                    checksum,
+                    args,
+                    target,
+                }
+            }
+            _ => bail!("workspace needs an image or Dockerfile"),
+        };
+        let hooks = &config.lifecycle;
+        Ok(Self {
+            image,
+            mounts,
+            environment,
+            user: config.environment.container_user.as_deref(),
+            folder,
+            keep_id: !config.runtime.run_args.is_empty(),
+            create_hooks: [
+                hooks.on_create.as_ref(),
+                hooks.update_content.as_ref(),
+                hooks.post_create.as_ref(),
+            ],
+        })
+    }
+
+    pub(super) fn fingerprint(&self) -> Result<String> {
+        hex_digest("v1:", &Sha256::digest(serde_json::to_vec(self)?))
+    }
+
+    pub(super) fn image(&self, executor: &Executor) -> Result<String> {
+        match &self.image {
+            Image::Registry(image) => Ok(image.clone()),
+            Image::Dockerfile {
+                file,
+                context,
+                args,
+                target,
+                ..
+            } => podman::build_image(executor, file, context, target.as_deref(), args),
+        }
+    }
+}
+
+fn dockerfile_checksum(executor: &Executor, file: &str) -> Result<String> {
+    if matches!(executor.provider(), Provider::Ssh { .. }) {
+        let output = executor.run("sha256sum", &["--".into(), file.into()])?;
+        let digest = output
+            .split_whitespace()
+            .next()
+            .context("missing Dockerfile checksum")?;
+        ensure!(
+            digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid Dockerfile checksum"
+        );
+        return Ok(digest.to_owned());
+    }
+    let mut f = io::BufReader::new(
+        File::open(file).with_context(|| format!("cannot read Dockerfile {file:?}"))?,
+    );
+    let mut sha = Sha256::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let n = f.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        sha.update(buffer.get(..n).context("invalid read length")?);
+    }
+    hex_digest("", &sha.finalize())
+}
+
+fn hex_digest(prefix: &str, bytes: &[u8]) -> Result<String> {
+    use std::fmt::Write;
+    let mut value = String::with_capacity(prefix.len() + bytes.len() * 2);
+    value.push_str(prefix);
+    for byte in bytes {
+        write!(value, "{byte:02x}")?;
+    }
+    Ok(value)
+}

@@ -9,6 +9,9 @@ pub(crate) struct ContainerSpec<'a> {
     pub(crate) workspace: &'a str,
     pub(crate) provider: &'a str,
     pub(crate) image: &'a str,
+    pub(crate) fingerprint: &'a str,
+    pub(crate) folder: &'a str,
+    pub(crate) keep_id: bool,
     pub(crate) mounts: &'a [String],
     pub(crate) environment: &'a BTreeMap<String, String>,
     pub(crate) user: Option<&'a str>,
@@ -83,22 +86,31 @@ pub(crate) fn container_exists(executor: &Executor, name: &str) -> Result<bool> 
 
 pub(crate) fn build_image(
     executor: &Executor,
-    tag: &str,
     dockerfile: &str,
     context: &str,
-) -> Result<()> {
-    executor.run(
-        &executor.provider().podman(),
-        &[
-            "build".to_owned(),
-            "--file".to_owned(),
-            dockerfile.to_owned(),
-            "--tag".to_owned(),
-            tag.to_owned(),
-            context.to_owned(),
-        ],
-    )?;
-    Ok(())
+    target: Option<&str>,
+    arguments: &BTreeMap<String, String>,
+) -> Result<String> {
+    let mut args = vec![
+        "build".into(),
+        "--quiet".into(),
+        "--file".into(),
+        dockerfile.into(),
+    ];
+    if let Some(stage) = target {
+        args.extend(["--target".into(), stage.into()]);
+    }
+    for (key, value) in arguments {
+        args.extend(["--build-arg".into(), format!("{key}={value}")]);
+    }
+    args.extend(["--".into(), context.into()]);
+    let id = executor.run(&executor.provider().podman(), &args)?;
+    let hex = id.strip_prefix("sha256:").unwrap_or(&id);
+    anyhow::ensure!(
+        hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Podman build returned an invalid image ID"
+    );
+    Ok(id)
 }
 
 pub(crate) fn create(executor: &Executor, spec: &ContainerSpec<'_>) -> Result<String> {
@@ -174,7 +186,14 @@ fn create_args(spec: &ContainerSpec<'_>) -> Vec<String> {
         format!("sshpod.workspace={}", spec.workspace),
         "--label".to_owned(),
         format!("sshpod.provider={}", spec.provider),
+        "--label".into(),
+        format!("sshpod.fingerprint={}", spec.fingerprint),
+        "--label".into(),
+        format!("sshpod.folder={}", spec.folder),
     ];
+    if spec.keep_id {
+        args.push("--userns=keep-id".into());
+    }
     for (key, value) in spec.environment {
         args.extend(["--env".to_owned(), format!("{key}={value}")]);
     }
@@ -187,6 +206,7 @@ fn create_args(spec: &ContainerSpec<'_>) -> Vec<String> {
     args.extend([
         "--entrypoint".to_owned(),
         "/bin/sh".to_owned(),
+        "--".into(),
         spec.image.to_owned(),
         "-c".to_owned(),
         "trap 'exit 0' TERM INT; while :; do sleep 1000 & wait $!; done".to_owned(),
@@ -278,6 +298,9 @@ mod tests {
             workspace: "demo",
             provider: "local",
             image: "alpine",
+            folder: "/workspaces/demo",
+            keep_id: false,
+            fingerprint: "v1:test",
             mounts: &mounts,
             environment: &environment,
             user: Some("developer"),

@@ -223,3 +223,50 @@ fn rejects_ssh_arguments_that_replace_the_destination() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn resumes_failed_hooks_and_detects_creation_drift_before_restart() -> Result<()> {
+    let f = Fixture::new()?;
+    script(
+        &f.0.join("custom podman"),
+        include_str!("fixtures/podman-lifecycle.sh"),
+    )?;
+    let path = f.0.join("project/.devcontainer.json");
+    let spec = serde_json::json!({"image":"alpine","onCreateCommand":"echo once >> hooks",
+        "postCreateCommand":"test -f ready", "postStartCommand":"echo start >> hooks"});
+    fs::write(&path, serde_json::to_vec(&spec)?)?;
+    let up = || {
+        f.command("local")
+            .args(["up", "demo", "--provider", "local"])
+            .output()
+    };
+    let down = || {
+        f.command("local")
+            .args(["down", "demo", "--provider", "local"])
+            .output()
+    };
+    assert!(String::from_utf8(up()?.stderr)?.contains("postCreateCommand"));
+    fs::write(f.0.join("ready"), "")?;
+    assert!(up()?.status.success());
+    assert!(up()?.status.success());
+    assert!(down()?.status.success());
+    assert!(down()?.status.success());
+    let mut changed = spec.clone();
+    changed.as_object_mut().context("expected object")?.insert(
+        "containerEnv".into(),
+        serde_json::json!({"FOO":"different"}),
+    );
+    fs::write(&path, serde_json::to_vec(&changed)?)?;
+    let out = up()?;
+    assert!(!out.status.success());
+    assert!(String::from_utf8(out.stderr)?.contains("configuration drift"));
+    assert_eq!(fs::read_to_string(f.0.join("state"))?, "exited\n");
+    fs::write(&path, serde_json::to_vec_pretty(&spec)?)?;
+    assert!(up()?.status.success());
+    assert_eq!(
+        fs::read_to_string(f.0.join("hooks"))?,
+        "once\nstart\nstart\n"
+    );
+    assert_eq!(fs::read(f.0.join(".gitconfig"))?, GIT.as_bytes());
+    Ok(())
+}

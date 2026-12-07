@@ -1,8 +1,7 @@
 use anyhow::{Context, Result, ensure};
 
 use super::{
-    Project, UpResult, container_name, lifecycle, resolve_image, resolved_container_environment,
-    resolved_mounts, resolved_remote_environment, substituted_workspace_folder,
+    Project, UpResult, container_name, lifecycle, plan::CreationPlan, resolved_remote_environment,
 };
 use crate::{
     config::{Config, Hook, Store, WorkspaceTarget},
@@ -96,15 +95,18 @@ pub(super) fn start_project(
     };
     let config = project.config();
     let source = project.root();
-    let folder = substituted_workspace_folder(config, &source, workspace)?;
     let name = container_name(workspace, provider);
-    let mounts = resolved_mounts(config, &source, &folder, workspace)?;
-    let environment =
-        resolved_container_environment(&config.environment.container, &source, &folder, workspace)?;
-    let remote =
-        resolved_remote_environment(&config.environment.remote, &source, &folder, workspace)?;
     let current = podman::managed_container(executor, &name, workspace)?;
     lifecycle::run_host(executor, &source, config.lifecycle.initialize.as_ref())?;
+    let plan = CreationPlan::resolve(executor, project, workspace)?;
+    let fingerprint = plan.fingerprint()?;
+    if let Some(previous) = current.as_ref().and_then(|c| c.fingerprint.as_ref()) {
+        ensure!(
+            previous == &fingerprint,
+            "configuration drift for {name}; restore its creation settings or create a separately named workspace. The existing container has been preserved"
+        );
+    }
+    let legacy = current.as_ref().is_some_and(|c| c.fingerprint.is_none());
     let target = checkpoint.target()?;
     let selection_changed = target.devcontainer.as_deref() != Some(project.config_path());
     if selection_changed {
@@ -129,7 +131,7 @@ pub(super) fn start_project(
             (existing.id, "reused")
         }
     } else {
-        let image = resolve_image(executor, workspace, provider, project)?;
+        let image = plan.image(executor)?;
         next = Some(Hook::OnCreate);
         checkpoint.save(next)?;
         let id = podman::create(
@@ -139,20 +141,32 @@ pub(super) fn start_project(
                 workspace,
                 provider,
                 image: &image,
-                mounts: &mounts,
-                environment: &environment,
-                user: config.environment.container_user.as_deref(),
+                mounts: &plan.mounts,
+                environment: &plan.environment,
+                user: plan.user,
+                fingerprint: &fingerprint,
+                folder: &plan.folder,
+                keep_id: plan.keep_id,
             },
         )?;
         podman::start(executor, &id)?;
         (id, "created and started")
     };
-    checkpoint.finish_hooks(executor, &id, &folder, &remote, config, next)?;
+    let remote = resolved_remote_environment(
+        executor,
+        &id,
+        &config.environment.remote,
+        &source,
+        &plan.folder,
+        workspace,
+    )?;
+    checkpoint.finish_hooks(executor, &id, &plan.folder, &remote, config, next)?;
     Ok(UpResult {
         workspace: workspace.to_owned(),
         provider: provider.to_owned(),
         container: name,
         operation,
         diagnostics: config.diagnostics.clone(),
+        legacy,
     })
 }

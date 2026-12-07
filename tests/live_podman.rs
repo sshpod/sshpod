@@ -36,30 +36,15 @@ fn run(binary: &str, xdg: &Path, directory: &Path, args: &[&str]) -> anyhow::Res
 #[test]
 #[ignore = "requires a working local Podman runtime and the Alpine image or network access"]
 fn local_image_workspace_vertical_slice() -> anyhow::Result<()> {
-    let temp = Command::new("mktemp").arg("-d").output()?;
-    anyhow::ensure!(temp.status.success(), "could not create test directory");
-    let directory = PathBuf::from(String::from_utf8(temp.stdout)?.trim());
-    let suffix = directory
-        .file_name()
-        .and_then(|part| part.to_str())
-        .ok_or_else(|| anyhow::anyhow!("invalid temporary directory"))?;
-    let workspace = format!("live-{}", suffix.to_ascii_lowercase().replace('.', "-"));
-    let container = format!("sshpod-{workspace}-local");
-    let absent = Command::new("podman")
-        .args(["container", "exists", &container])
-        .status()?;
-    anyhow::ensure!(
-        absent.code() == Some(1),
-        "expected a fresh test container name"
-    );
-    let xdg = directory.join("xdg");
-    let project = directory.join("project");
+    let fixture = fixture()?;
+    let workspace = fixture
+        .container
+        .trim_start_matches("sshpod-")
+        .trim_end_matches("-local")
+        .to_owned();
+    let xdg = fixture.directory.join("xdg");
+    let project = fixture.directory.join("project");
     let devcontainer = project.join(".devcontainer/devcontainer.json");
-    fs::create_dir_all(
-        devcontainer
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("test devcontainer path has no parent"))?,
-    )?;
     fs::write(
         &devcontainer,
         r#"{
@@ -70,10 +55,6 @@ fn local_image_workspace_vertical_slice() -> anyhow::Result<()> {
             "postStartCommand": "echo start >> history"
         }"#,
     )?;
-    let _cleanup = Cleanup {
-        container,
-        directory,
-    };
     let binary = env!("CARGO_BIN_EXE_sshpod");
 
     run(
@@ -125,5 +106,77 @@ fn local_image_workspace_vertical_slice() -> anyhow::Result<()> {
         )?,
         gitconfig
     );
+    Ok(())
+}
+
+fn fixture() -> anyhow::Result<Cleanup> {
+    let temp = Command::new("mktemp").arg("-d").output()?;
+    anyhow::ensure!(temp.status.success(), "could not create test directory");
+    let directory = PathBuf::from(String::from_utf8(temp.stdout)?.trim());
+    let suffix = directory
+        .file_name()
+        .and_then(|part| part.to_str())
+        .ok_or_else(|| anyhow::anyhow!("invalid temporary directory"))?;
+    let workspace = format!("live-{}", suffix.to_ascii_lowercase().replace('.', "-"));
+    let container = format!("sshpod-{workspace}-local");
+    let absent = Command::new("podman")
+        .args(["container", "exists", &container])
+        .status()?;
+    anyhow::ensure!(absent.code() == Some(1), "expected unused container name");
+    fs::create_dir_all(directory.join("project/.devcontainer"))?;
+    Ok(Cleanup {
+        container,
+        directory,
+    })
+}
+
+#[test]
+#[ignore = "requires rootless Linux Podman with Alpine and subordinate UID/GID mappings"]
+fn dockerfile_target_user_environment_and_drift() -> anyhow::Result<()> {
+    let fixture = fixture()?;
+    let workspace = fixture
+        .container
+        .trim_start_matches("sshpod-")
+        .trim_end_matches("-local");
+    let xdg = fixture.directory.join("xdg");
+    let project = fixture.directory.join("project");
+    let dockerfile = project.join(".devcontainer/Containerfile");
+    fs::write(
+        &dockerfile,
+        "FROM docker.io/library/alpine:latest AS dev\nARG TEXT\nENV BUILD_TEXT=$TEXT\nFROM scratch AS unused\n",
+    )?;
+    let uid = Command::new("id").arg("-u").output()?;
+    anyhow::ensure!(uid.status.success());
+    let uid = String::from_utf8(uid.stdout)?.trim().to_owned();
+    let config = serde_json::json!({"build":{"dockerfile":"Containerfile","target":"dev","args":{"TEXT":"two words"}},
+        "runArgs":["--userns=keep-id"], "containerUser":"0","remoteUser":uid,"workspaceFolder":"/work",
+        "workspaceMount":"type=bind,source=${localWorkspaceFolder},target=/work",
+        "containerEnv":{"PROJECT":"${localWorkspaceFolderBasename}"},
+        "remoteEnv":{"CHECK":"${containerEnv:BUILD_TEXT}/${containerEnv:PROJECT}"}});
+    fs::write(
+        project.join(".devcontainer/devcontainer.json"),
+        serde_json::to_vec(&config)?,
+    )?;
+    let binary = env!("CARGO_BIN_EXE_sshpod");
+    let cli = |args: &[&str]| run(binary, &xdg, &project, args);
+    cli(&["provider", "add", "local", "--type", "local"])?;
+    cli(&["up", workspace])?;
+    let result = cli(&[
+        "exec",
+        workspace,
+        "--",
+        "sh",
+        "-c",
+        r#"printf '%s:%s:%s' "$(id -u)" "$PWD" "$CHECK"; touch fixture-write"#,
+    ])?;
+    assert_eq!(result, format!("{uid}:/work:two words/project"));
+    assert!(project.join("fixture-write").is_file());
+    cli(&["up", workspace])?;
+    fs::write(&dockerfile, "FROM scratch\n")?;
+    let error = cli(&["up", workspace])
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("changed Dockerfile should report drift"))?;
+    assert!(error.to_string().contains("configuration drift"));
+    assert!(cli(&["status", workspace])?.contains("State: running"));
     Ok(())
 }

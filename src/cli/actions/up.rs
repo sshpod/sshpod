@@ -27,6 +27,12 @@ pub fn execute(
         &current_directory,
     )?;
     let mut stderr = io::stderr().lock();
+    if result.legacy {
+        writeln!(
+            stderr,
+            "Legacy managed container has no creation fingerprint; compatibility could not be verified."
+        )?;
+    }
     for diagnostic in &result.diagnostics {
         writeln!(
             stderr,

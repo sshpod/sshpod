@@ -1,4 +1,5 @@
 mod lifecycle;
+mod plan;
 mod startup;
 mod status;
 pub(crate) use status::status;
@@ -52,6 +53,7 @@ pub(crate) struct UpResult {
     pub(crate) container: String,
     pub(crate) operation: &'static str,
     pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) legacy: bool,
 }
 
 #[derive(Debug)]
@@ -600,12 +602,6 @@ fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
     match &config.source {
         ContainerSource::Image(_) => {}
         ContainerSource::Build(build) => {
-            if build.target.is_some() {
-                unsupported.push("build.target");
-            }
-            if !build.args.is_empty() {
-                unsupported.push("build.args");
-            }
             if !build.cache_from.is_empty() {
                 unsupported.push("build.cacheFrom");
             }
@@ -620,7 +616,7 @@ fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
         ContainerSource::Unspecified => unsupported.push("an image or Dockerfile source"),
     }
 
-    if !config.runtime.run_args.is_empty() {
+    if !config.runtime.run_args.is_empty() && config.runtime.run_args != ["--userns=keep-id"] {
         unsupported.push("runArgs");
     }
     if config.runtime.override_command == Some(false) {
@@ -706,38 +702,26 @@ fn append_parallel_lifecycle(config: &NormalizedDevContainer, unsupported: &mut 
     }
 }
 
-fn resolve_image(
-    executor: &Executor,
-    workspace: &str,
-    provider: &str,
-    project: &Project,
-) -> Result<String> {
-    let config = project.config();
-    let ContainerSource::Build(build) = &config.source else {
-        if let ContainerSource::Image(image) = &config.source {
-            return Ok(image.clone());
-        }
-        bail!("runtime requires an image or Dockerfile source");
-    };
-    let directory = project.config_directory();
-    let dockerfile = join_path(&directory, &build.dockerfile);
-    let context = join_path(&directory, &build.context);
-    let tag = image_name(workspace, provider);
-    podman::build_image(executor, &tag, &dockerfile, &context)?;
-    Ok(tag)
-}
-
 fn substituted_workspace_folder(
+    executor: &Executor,
     config: &NormalizedDevContainer,
     source: &str,
     workspace: &str,
 ) -> Result<String> {
     let default = format!("/workspaces/{}", sanitize(workspace));
     let value = config.workspace.folder.as_deref().unwrap_or(&default);
-    devcontainer::substitute(value, source, &default, workspace)
+    devcontainer::substitute(
+        value,
+        source,
+        &default,
+        workspace,
+        |key| executor.environment(key),
+        None,
+    )
 }
 
 fn resolved_mounts(
+    executor: &Executor,
     config: &NormalizedDevContainer,
     source: &str,
     workspace_folder: &str,
@@ -748,7 +732,14 @@ fn resolved_mounts(
         "workspace source paths containing commas are not supported yet"
     );
     let workspace_mount = if let Some(mount) = &config.workspace.mount {
-        devcontainer::substitute(mount, source, workspace_folder, workspace)?
+        devcontainer::substitute(
+            mount,
+            source,
+            workspace_folder,
+            workspace,
+            |key| executor.environment(key),
+            None,
+        )?
     } else {
         format!("type=bind,source={source},target={workspace_folder}")
     };
@@ -762,12 +753,15 @@ fn resolved_mounts(
             source,
             workspace_folder,
             workspace,
+            |key| executor.environment(key),
+            None,
         )?);
     }
     Ok(mounts)
 }
 
 fn resolved_container_environment(
+    executor: &Executor,
     environment: &BTreeMap<String, String>,
     source: &str,
     workspace_folder: &str,
@@ -778,18 +772,40 @@ fn resolved_container_environment(
         .map(|(key, value)| {
             Ok((
                 key.clone(),
-                devcontainer::substitute(value, source, workspace_folder, workspace)?,
+                devcontainer::substitute(
+                    value,
+                    source,
+                    workspace_folder,
+                    workspace,
+                    |key| executor.environment(key),
+                    None,
+                )?,
             ))
         })
         .collect()
 }
 
 fn resolved_remote_environment(
+    executor: &Executor,
+    id: &str,
     environment: &BTreeMap<String, Option<String>>,
     source: &str,
     workspace_folder: &str,
     workspace: &str,
 ) -> Result<BTreeMap<String, Option<String>>> {
+    ensure!(
+        environment.values().all(Option::is_some),
+        "null remoteEnv values are not supported"
+    );
+    let container_env = if environment
+        .values()
+        .flatten()
+        .any(|v| v.contains("${containerEnv:"))
+    {
+        podman::environment(executor, id)?
+    } else {
+        Vec::new()
+    };
     environment
         .iter()
         .map(|(key, value)| {
@@ -798,7 +814,14 @@ fn resolved_remote_environment(
                 value
                     .as_deref()
                     .map(|value| {
-                        devcontainer::substitute(value, source, workspace_folder, workspace)
+                        devcontainer::substitute(
+                            value,
+                            source,
+                            workspace_folder,
+                            workspace,
+                            |key| executor.environment(key),
+                            Some(&container_env),
+                        )
                     })
                     .transpose()?,
             ))
@@ -833,10 +856,6 @@ fn observe_target(config: &Config, workspace: &str, provider_name: &str) -> Obse
 
 pub(crate) fn container_name(workspace: &str, provider: &str) -> String {
     format!("sshpod-{}-{}", sanitize(workspace), sanitize(provider))
-}
-
-fn image_name(workspace: &str, provider: &str) -> String {
-    format!("localhost/{}:latest", container_name(workspace, provider))
 }
 
 fn sanitize(value: &str) -> String {
