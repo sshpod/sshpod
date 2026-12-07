@@ -104,7 +104,11 @@ pub(crate) fn build_image(
         args.extend(["--build-arg".into(), format!("{key}={value}")]);
     }
     args.extend(["--".into(), context.into()]);
-    let id = executor.run(&executor.provider().podman(), &args)?;
+    let id = executor
+        .run(&executor.provider().podman(), &args)
+        .with_context(|| {
+            format!("could not build Dockerfile {dockerfile:?} with context {context:?}")
+        })?;
     let hex = id.strip_prefix("sha256:").unwrap_or(&id);
     anyhow::ensure!(
         hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()),

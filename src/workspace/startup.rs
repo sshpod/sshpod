@@ -113,12 +113,12 @@ pub(super) fn start_project(
         target.devcontainer = Some(project.config_path().to_owned());
     }
     let mut next = target.pending_hook;
-    let (id, operation) = if let Some(existing) = current {
+    let (container, operation) = if let Some(existing) = current {
         if existing.is_stopped() {
             next = next.or(Some(Hook::PostStart));
             checkpoint.save(next)?;
             podman::start(executor, &existing.id)?;
-            (existing.id, "started")
+            (existing, "started")
         } else {
             ensure!(
                 existing.status == "running",
@@ -128,7 +128,7 @@ pub(super) fn start_project(
             if selection_changed {
                 checkpoint.save(next)?;
             }
-            (existing.id, "reused")
+            (existing, "reused")
         }
     } else {
         let image = plan.image(executor)?;
@@ -149,24 +149,34 @@ pub(super) fn start_project(
                 keep_id: plan.keep_id,
             },
         )?;
-        podman::start(executor, &id)?;
-        (id, "created and started")
+        let created = podman::managed_container(executor, &id, workspace)?
+            .context("created workspace container disappeared before startup")?;
+        podman::start(executor, &created.id)?;
+        (created, "created and started")
     };
     let remote = resolved_remote_environment(
         executor,
-        &id,
+        &container.id,
         &config.environment.remote,
         &source,
         &plan.folder,
         workspace,
     )?;
-    checkpoint.finish_hooks(executor, &id, &plan.folder, &remote, config, next)?;
+    checkpoint.finish_hooks(executor, &container.id, &plan.folder, &remote, config, next)?;
+    let mut diagnostics = config.diagnostics.clone();
+    if container.has_devcontainer_metadata {
+        diagnostics.push(crate::devcontainer::Diagnostic::warning(
+            "devcontainer.metadata",
+            "image-metadata",
+            "sshpod does not apply settings from this image label. Set required session settings such as remoteUser explicitly in devcontainer.json.",
+        ));
+    }
     Ok(UpResult {
         workspace: workspace.to_owned(),
         provider: provider.to_owned(),
         container: name,
         operation,
-        diagnostics: config.diagnostics.clone(),
+        diagnostics,
         legacy,
     })
 }

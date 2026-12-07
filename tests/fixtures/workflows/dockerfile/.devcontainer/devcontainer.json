@@ -1,0 +1,4 @@
+{
+    "name": "Built Rust application",
+    "build": { "dockerfile": "Dockerfile", "context": ".." }
+}

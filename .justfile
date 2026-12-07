@@ -51,3 +51,7 @@ deny:
     cargo deny --all-features check
 
 ci: test deny
+
+# Live, network-dependent Linux suite using pinned official images and disposable storage.
+test-integration:
+    bash tests/live/workflows.sh

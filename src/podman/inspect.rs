@@ -31,6 +31,7 @@ pub(crate) struct ManagedContainer {
     pub(crate) status: String,
     pub(crate) fingerprint: Option<String>,
     pub(crate) folder: Option<String>,
+    pub(crate) has_devcontainer_metadata: bool,
 }
 
 impl ManagedContainer {
@@ -90,6 +91,7 @@ pub(crate) fn managed_container(
         status: inspection.state.status,
         fingerprint: labels.remove("sshpod.fingerprint"),
         folder: labels.remove("sshpod.folder"),
+        has_devcontainer_metadata: labels.contains_key("devcontainer.metadata"),
     }))
 }
 

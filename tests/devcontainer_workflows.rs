@@ -1,0 +1,232 @@
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use anyhow::{Context, Result, ensure};
+
+const BINARY: &str = env!("CARGO_BIN_EXE_sshpod");
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/workflows");
+const GIT_CONFIG: &str = "# retain formatting\n[user]\n\tsigningkey = ssh-ed25519 fixture-public\n[gpg]\n\tformat = ssh\n[gpg \"ssh\"]\n\tprogram = /usr/bin/ssh-keygen\n\tallowedSignersFile = ~/.config/git/signers\n";
+
+fn checked(command: &mut Command) -> Result<String> {
+    let result = command.output()?;
+    ensure!(
+        result.status.success(),
+        "{command:?} exited with {}\n{}\n{}",
+        result.status,
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    Ok(String::from_utf8(result.stdout)?)
+}
+
+struct Project {
+    root: PathBuf,
+    dir: PathBuf,
+    name: String,
+    home: PathBuf,
+}
+
+impl Project {
+    fn new(kind: &str) -> Result<Self> {
+        let root = PathBuf::from(
+            env::var_os("SSHPOD_WORKFLOW_ROOT").context("run just test-integration")?,
+        );
+        let dir = root.join(format!("{kind} project"));
+        let home = root.join("home").join(kind);
+        let nonce = root
+            .file_name()
+            .context("missing temporary directory")?
+            .to_string_lossy();
+        let name = format!("{kind}-{}", nonce.to_ascii_lowercase().replace('.', "-"));
+        fs::create_dir_all(&home)?;
+        fs::write(home.join(".gitconfig"), GIT_CONFIG)?;
+        checked(
+            Command::new("cp")
+                .args(["-R", "--"])
+                .arg(Path::new(FIXTURES).join(kind))
+                .arg(&dir),
+        )?;
+        let project = Self {
+            root,
+            dir,
+            name,
+            home,
+        };
+        let podman = project.root.join("bin/podman");
+        checked(
+            project
+                .command(BINARY)
+                .args(["provider", "add", "local", "--type", "local", "--podman"])
+                .arg(&podman),
+        )?;
+        Ok(project)
+    }
+
+    fn command(&self, binary: &str) -> Command {
+        let mut cmd = Command::new(binary);
+        cmd.current_dir(&self.dir)
+            .env("HOME", &self.home)
+            .env("XDG_CONFIG_HOME", self.home.join(".config"))
+            .env_remove("GIT_CONFIG_GLOBAL");
+        cmd
+    }
+
+    fn cli(&self, action: &str, args: &[&str]) -> Command {
+        let mut cmd = self.command(BINARY);
+        cmd.args([action, &self.name]).args(args);
+        cmd
+    }
+
+    fn exec(&self, args: &[&str]) -> Result<String> {
+        checked(self.cli("exec", &["--"]).args(args))
+    }
+
+    fn up(&self) -> Result<String> {
+        checked(&mut self.cli("up", &[]))
+    }
+
+    fn container_id(&self) -> Result<String> {
+        checked(
+            Command::new(self.root.join("bin/podman"))
+                .args(["container", "inspect", "--format", "{{.Id}}"])
+                .arg(format!("sshpod-{}-local", self.name)),
+        )
+    }
+
+    fn host_config_unchanged(&self) -> Result<()> {
+        assert_eq!(
+            fs::read(self.home.join(".gitconfig"))?,
+            GIT_CONFIG.as_bytes()
+        );
+        Ok(())
+    }
+}
+
+#[test]
+#[ignore = "use just test-integration for an isolated Podman store and network access"]
+fn generated_ubuntu_template_starts() -> Result<()> {
+    let p = Project::new("ubuntu")?;
+    p.up()?;
+    assert_eq!(
+        p.exec(&[
+            "sh",
+            "-c",
+            ". /etc/os-release && echo \"$ID:$VERSION_CODENAME\""
+        ])?,
+        "ubuntu:noble\n"
+    );
+    p.host_config_unchanged()
+}
+
+#[test]
+#[ignore = "use just test-integration for an isolated Podman store and network access"]
+fn builds_and_resumes_the_generated_rust_template() -> Result<()> {
+    let p = Project::new("rust")?;
+    let start = p.cli("up", &[]).output()?;
+    let stderr = String::from_utf8(start.stderr)?;
+    ensure!(start.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("warning[image-metadata]") && stderr.contains("remoteUser"),
+        "{stderr}"
+    );
+    let id = p.container_id()?;
+    assert!(checked(&mut p.cli("status", &[]))?.contains(".devcontainer/devcontainer.json"));
+    assert_eq!(
+        p.exec(&["pwd"])?.trim_end(),
+        format!("/workspaces/{}", p.name)
+    );
+    p.exec(&["sh", "-ec", "test -f /run/.containerenv; test -z \"${SSH_AUTH_SOCK:-}\"; rustc --version; cargo --version"])?;
+    // Seed the disposable container user's real config, including a literal signing key.
+    fs::write(p.dir.join("signing.fixture"), GIT_CONFIG)?;
+    p.exec(&[
+        "sh",
+        "-ec",
+        "cp signing.fixture ~/.gitconfig; echo persistent > /tmp/sshpod-state",
+    ])?;
+    p.exec(&["cargo", "build", "--offline"])?;
+    assert!(p.dir.join("target/debug/hello-sshpod").is_file());
+    assert_eq!(
+        p.exec(&["cargo", "run", "--offline", "--quiet"])?,
+        "Hello from sshpod\n"
+    );
+    assert!(
+        p.exec(&["cargo", "test", "--offline"])?
+            .contains("1 passed")
+    );
+    // util-linux script allocates a PTY for the shell and returns its exit code.
+    fs::write(
+        p.home.join("terminal-input"),
+        "test -t 0 && test -t 1 && test -t 2 && exit 23\nexit 1\n",
+    )?;
+    let terminal = p
+        .command("timeout")
+        .args([
+            "--kill-after=5",
+            "30",
+            "script",
+            "-qec",
+            r#""$SSHPOD_BINARY" ssh "$SSHPOD_WORKSPACE""#,
+            "/dev/null",
+        ])
+        .env("SSHPOD_BINARY", BINARY)
+        .env("SSHPOD_WORKSPACE", &p.name)
+        .stdin(Stdio::from(fs::File::open(p.home.join("terminal-input"))?))
+        .output()?;
+    assert_eq!(
+        terminal.status.code(),
+        Some(23),
+        "{}",
+        String::from_utf8_lossy(&terminal.stdout)
+    );
+    assert!(p.up()?.contains("reused"));
+    checked(&mut p.cli("down", &[]))?;
+    assert!(checked(&mut p.cli("status", &[]))?.contains("State: exited"));
+    fs::write(p.dir.join("source-edit"), "edited on host while stopped")?;
+    assert!(p.up()?.contains("started"));
+    assert_eq!(
+        p.exec(&["cat", "source-edit"])?,
+        "edited on host while stopped"
+    );
+    assert_eq!(p.container_id()?, id);
+    assert_eq!(p.exec(&["cat", "/tmp/sshpod-state"])?, "persistent\n");
+    assert_eq!(p.exec(&["sh", "-c", "cat ~/.gitconfig"])?, GIT_CONFIG);
+    assert_eq!(
+        p.exec(&["./target/debug/hello-sshpod"])?,
+        "Hello from sshpod\n"
+    );
+    p.host_config_unchanged()
+}
+
+#[test]
+#[ignore = "use just test-integration for an isolated Podman store and network access"]
+fn dockerfile_builds_from_project_context_once_and_recovers_from_error() -> Result<()> {
+    let p = Project::new("dockerfile")?;
+    let path = p.dir.join(".devcontainer/Dockerfile");
+    let original = fs::read(&path)?;
+    fs::write(&path, "INVALID_FIXTURE_INSTRUCTION\n")?;
+    let failure = p.cli("up", &[]).output()?;
+    assert!(!failure.status.success());
+    let diagnostic = String::from_utf8(failure.stderr)?;
+    assert!(
+        diagnostic.contains(path.to_str().context("expected a UTF-8 path")?),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.to_lowercase().contains("from"), "{diagnostic}");
+    fs::write(&path, original)?;
+    p.up()?;
+    let id = p.container_id()?;
+    assert_eq!(
+        p.exec(&["/usr/local/bin/hello-sshpod"])?,
+        "Hello from the Dockerfile\n"
+    );
+    assert!(p.up()?.contains("reused"));
+    checked(&mut p.cli("down", &[]))?;
+    p.up()?;
+    assert_eq!(p.container_id()?, id);
+    assert_eq!(p.exec(&["hello-sshpod"])?, "Hello from the Dockerfile\n");
+    assert_eq!(fs::read_to_string(p.root.join("builds"))?, "build\nbuild\n");
+    p.host_config_unchanged()
+}
