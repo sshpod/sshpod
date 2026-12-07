@@ -42,7 +42,7 @@ pub(super) fn bindings(ports: &PortsConfig, mapping: Option<&str>) -> Result<Vec
         !desired.is_empty(),
         "specify [LOCAL:]REMOTE or configure forwardPorts"
     );
-    let mut result = Vec::new();
+    let mut result: Vec<Binding> = Vec::new();
     for (host, port, local) in desired {
         ensure!(
             port != 0,
@@ -72,13 +72,21 @@ pub(super) fn bindings(ports: &PortsConfig, mapping: Option<&str>) -> Result<Vec
             Some(PortProtocol::Https) => "https",
             None => "tcp",
         };
+        let exact = mapping.is_some() || attrs.is_some_and(|a| a.require_local_port == Some(true));
+        if exact && let Some(previous) = result.iter().find(|b| b.exact && b.local == local) {
+            bail!(
+                "{}:{} and {host}:{port} both require local port {local}; choose one destination or allow a fallback port",
+                previous.host,
+                previous.port
+            );
+        }
         result.push(Binding {
             host: host.into(),
             port,
             local,
             scheme,
             label: attrs.and_then(|a| a.label.clone()),
-            exact: mapping.is_some() || attrs.is_some_and(|a| a.require_local_port == Some(true)),
+            exact,
             elevate: attrs.is_some_and(|a| a.elevate_if_needed == Some(true)),
             silent: mapping.is_none() && action == Some(AutoForwardAction::Silent),
         });
@@ -87,6 +95,8 @@ pub(super) fn bindings(ports: &PortsConfig, mapping: Option<&str>) -> Result<Vec
         !result.is_empty(),
         "all configured ports have onAutoForward set to ignore"
     );
+    // A flexible mapping must not occupy a later mapping's required port.
+    result.sort_by_key(|binding| !binding.exact);
     Ok(result)
 }
 
@@ -107,6 +117,17 @@ fn valid_host(host: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
 }
 
+fn selector_port(value: &str) -> Option<u16> {
+    if !value
+        .as_bytes()
+        .first()
+        .is_some_and(|byte| matches!(*byte, b'1'..=b'9'))
+    {
+        return None;
+    }
+    value.parse().ok()
+}
+
 fn attributes<'a>(
     ports: &'a PortsConfig,
     host: &str,
@@ -114,17 +135,17 @@ fn attributes<'a>(
 ) -> Result<Option<&'a PortAttributes>> {
     let mut matched_range = None;
     for (key, attr) in &ports.attributes {
-        if key.parse::<u16>().is_ok()
+        if selector_port(key).is_some()
             || key
                 .rsplit_once(':')
-                .is_some_and(|(h, p)| valid_host(h) && p.parse::<u16>().is_ok())
+                .is_some_and(|(h, p)| valid_host(h) && selector_port(p).is_some())
         {
             continue;
         }
         let range = key
             .split_once('-')
-            .and_then(|(l, r)| Some((l.parse::<u16>().ok()?, r.parse::<u16>().ok()?)));
-        let (low, high) = range.with_context(|| format!("unsupported port attribute selector {key:?}; use a port number, host:port or numeric range"))?;
+            .and_then(|(l, r)| Some((selector_port(l)?, selector_port(r)?)));
+        let (low, high) = range.with_context(|| format!("unsupported port attribute selector {key:?}; use a port number, host:port or numeric range with canonical decimal ports 1 through 65535"))?;
         ensure!(low <= high, "invalid port attribute range {key:?}");
         if (low..=high).contains(&port) {
             matched_range.get_or_insert(attr);
@@ -171,6 +192,37 @@ mod tests {
         };
         assert!(entry.exact);
         assert_eq!(entry.local, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_ambiguous_selectors_and_conflicting_required_ports() -> Result<()> {
+        for selector in [
+            "080", "+80", "web:080", "web:+80", "080-90", "80-090", "0-80",
+        ] {
+            let json = serde_json::json!({
+                "image":"alpine", "forwardPorts":[80], "portsAttributes":{selector: {}, "80":{}}
+            });
+            assert!(
+                bindings(&parse(&serde_json::to_vec(&json)?)?, None).is_err(),
+                "{selector}"
+            );
+        }
+        let ports = parse(br#"{"image":"alpine","forwardPorts":[8000,"db:8000"],"portsAttributes":{"8000":{"requireLocalPort":true}}}"#)?;
+        assert!(
+            bindings(&ports, None)
+                .err()
+                .context("expected collision")?
+                .to_string()
+                .contains("both require local port")
+        );
+        let ports = parse(br#"{"image":"alpine","forwardPorts":[8000,"db:8000"],"portsAttributes":{"db:8000":{"requireLocalPort":true}}}"#)?;
+        let selected = bindings(&ports, None)?;
+        let [required, flexible] = selected.as_slice() else {
+            bail!("unexpected bindings")
+        };
+        assert!(required.exact && !flexible.exact);
+        assert_eq!(required.host, "db");
         Ok(())
     }
 
