@@ -210,48 +210,23 @@ fn resolve_up_target(
     requested_provider: Option<&str>,
     current_directory: &Path,
 ) -> Result<ResolvedTarget> {
-    if let Some(provider_name) = requested_provider {
-        let provider = config
-            .providers
-            .get(provider_name)
-            .with_context(|| format!("provider {provider_name:?} does not exist"))?
-            .clone();
-        if let Some(target) = config
-            .workspaces
-            .get(workspace_name)
-            .and_then(|workspace| workspace.targets.get(provider_name))
-        {
-            return Ok(ResolvedTarget {
-                provider_name: provider_name.to_owned(),
-                provider,
-                source: target.source.clone(),
-                devcontainer: target.devcontainer.clone(),
-            });
-        }
-        let source = infer_source(&provider, current_directory)?;
-        insert_target(config, workspace_name, provider_name, &source);
-        return Ok(ResolvedTarget {
-            provider_name: provider_name.to_owned(),
-            provider,
-            source,
-            devcontainer: None,
-        });
-    }
-
-    let candidates = if let Some(workspace) = config.workspaces.get(workspace_name) {
-        workspace.targets.keys().cloned().collect::<Vec<_>>()
+    let provider_name = if let Some(name) = requested_provider {
+        name.to_owned()
     } else {
-        config.providers.keys().cloned().collect::<Vec<_>>()
+        let candidates = config.workspaces.get(workspace_name).map_or_else(
+            || config.providers.keys().cloned().collect::<Vec<_>>(),
+            |workspace| workspace.targets.keys().cloned().collect(),
+        );
+        ensure!(
+            !candidates.is_empty(),
+            "no providers configured; run `sshpod provider add local --type local`"
+        );
+        selection::choose_provider(workspace_name, &candidates, preferred(config, &candidates))?
     };
-    ensure!(
-        !candidates.is_empty(),
-        "no providers configured; run `sshpod provider add local --type local`"
-    );
-    let provider_name = selection::choose_provider(workspace_name, &candidates, None)?;
     let provider = config
         .providers
         .get(&provider_name)
-        .context("selected provider disappeared from configuration")?
+        .with_context(|| format!("provider {provider_name:?} does not exist"))?
         .clone();
     if let Some(target) = config
         .workspaces
@@ -275,6 +250,13 @@ fn resolve_up_target(
     })
 }
 
+fn preferred<'a>(config: &'a Config, candidates: &[String]) -> Option<&'a str> {
+    config
+        .default_provider
+        .as_deref()
+        .filter(|name| candidates.iter().any(|candidate| candidate == name))
+}
+
 fn resolve_configured_target(
     config: &Config,
     workspace_name: &str,
@@ -285,8 +267,11 @@ fn resolve_configured_target(
         .get(workspace_name)
         .with_context(|| format!("workspace {workspace_name:?} is not configured"))?;
     let candidates = workspace.targets.keys().cloned().collect::<Vec<_>>();
-    let provider_name =
-        selection::choose_provider(workspace_name, &candidates, requested_provider)?;
+    let provider_name = selection::choose_provider(
+        workspace_name,
+        &candidates,
+        requested_provider.or_else(|| preferred(config, &candidates)),
+    )?;
     let provider = config
         .providers
         .get(&provider_name)
@@ -332,7 +317,12 @@ fn infer_source(provider: &Provider, current_directory: &Path) -> Result<String>
                 .context("Git origin URL is not valid UTF-8")?
                 .trim()
                 .to_owned();
-            ensure!(!source.is_empty(), "Git origin URL is empty");
+            ensure!(
+                is_git_source(&source)
+                    && !Path::new(&source).is_absolute()
+                    && !source.starts_with("file:"),
+                "automatic SSH checkout needs a network Git origin; configure an absolute remote source explicitly"
+            );
             Ok(source)
         }
     }
@@ -375,35 +365,68 @@ fn prepare_source(executor: &Executor, workspace: &str, target: &ResolvedTarget)
                 .parent()
                 .and_then(Path::to_str)
                 .context("invalid checkout path")?;
-            let probe = executor.run_status(
-                "git",
-                &[
-                    "-C".to_owned(),
-                    destination.clone(),
-                    "rev-parse".to_owned(),
-                    "--is-inside-work-tree".to_owned(),
-                ],
-            )?;
-            if !probe.status.success() {
-                executor.run("mkdir", &["-p".to_owned(), parent.to_owned()])?;
-                executor.run(
-                    "git",
-                    &[
-                        "clone".to_owned(),
-                        "--".to_owned(),
-                        target.source.clone(),
-                        destination.clone(),
-                    ],
-                )?;
+            let canonical =
+                executor.run("realpath", &["-m".into(), "--".into(), destination.clone()])?;
+            ensure!(
+                canonical == destination,
+                "remote checkout path traverses a symbolic link"
+            );
+            let probe = executor.run_status("test", &["-e".into(), destination.clone()])?;
+            match probe.status.code() {
+                Some(0) => {
+                    let root = executor.run(
+                        "git",
+                        &[
+                            "-C".into(),
+                            destination.clone(),
+                            "rev-parse".into(),
+                            "--show-toplevel".into(),
+                        ],
+                    )?;
+                    ensure!(
+                        root == destination,
+                        "existing checkout is not the expected repository root"
+                    );
+                    let origin = executor.run(
+                        "git",
+                        &[
+                            "-C".into(),
+                            destination.clone(),
+                            "config".into(),
+                            "--get".into(),
+                            "remote.origin.url".into(),
+                        ],
+                    )?;
+                    ensure!(
+                        origin == target.source,
+                        "existing remote checkout has a different Git origin; use a different workspace name"
+                    );
+                }
+                Some(1) => {
+                    executor.run("mkdir", &["-p".into(), "--".into(), parent.to_owned()])?;
+                    executor.run(
+                        "git",
+                        &[
+                            "clone".into(),
+                            "--".into(),
+                            target.source.clone(),
+                            destination.clone(),
+                        ],
+                    )?;
+                }
+                _ => bail!(
+                    "could not inspect the remote checkout on provider {:?} ({})",
+                    target.provider_name,
+                    probe.status
+                ),
             }
             Ok(destination)
         }
         Provider::Ssh { .. } => {
-            if Path::new(&target.source).exists() {
-                bail!(
-                    "local source cannot currently be used with SSH provider; local source synchronization to SSH providers is not implemented yet"
-                );
-            }
+            ensure!(
+                Path::new(&target.source).is_absolute(),
+                "SSH workspace source must be a Git URL or an absolute remote path"
+            );
             Ok(target.source.clone())
         }
     }
@@ -839,11 +862,17 @@ fn join_path(base: &str, relative: &str) -> String {
 }
 
 fn is_git_source(source: &str) -> bool {
-    source.contains("://")
-        || source.starts_with("git@")
-        || Path::new(source)
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("git"))
+    ["https://", "http://", "ssh://", "git://"]
+        .iter()
+        .any(|prefix| source.starts_with(prefix))
+        || source.split_once(':').is_some_and(|(host, path)| {
+            !path.is_empty()
+                && !path.starts_with(':')
+                && !host.is_empty()
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'.' | b'_' | b'-'))
+        })
 }
 
 #[cfg(test)]

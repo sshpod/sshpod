@@ -168,3 +168,58 @@ fn down_checks_ownership_and_status_distinguishes_absence() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn uses_the_default_bound_provider_and_reports_preflight_failures() -> Result<()> {
+    let f = Fixture::new()?;
+    let path = f.0.join("sshpod/config.yaml");
+    let config = fs::read_to_string(&path)?;
+    fs::write(&path, format!("defaultProvider: remote\n{config}"))?;
+    let ok = f
+        .command("remote")
+        .args(["exec", "demo", "--", "true"])
+        .output()?;
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let explicit = f
+        .command("local")
+        .args(["exec", "demo", "--provider", "local", "--", "true"])
+        .output()?;
+    assert!(explicit.status.success());
+    for (code, expected) in [(255, "unreachable"), (127, "not installed")] {
+        script(&f.0.join("ssh"), &format!("#!/bin/sh\nexit {code}\n"))?;
+        let out = f
+            .command("remote")
+            .args(["exec", "demo", "--", "true"])
+            .output()?;
+        assert!(!out.status.success());
+        assert!(String::from_utf8(out.stderr)?.contains(expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn rejects_ssh_arguments_that_replace_the_destination() -> Result<()> {
+    let f = Fixture::new()?;
+    for arg in ["other-host", "--", "-n", "-oRemoteCommand=other"] {
+        let out = f
+            .command("local")
+            .args([
+                "provider",
+                "add",
+                "other",
+                "--type",
+                "ssh",
+                "--host",
+                "alias",
+                "--ssh-arg",
+                arg,
+            ])
+            .output()?;
+        assert!(!out.status.success());
+    }
+    Ok(())
+}

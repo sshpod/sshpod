@@ -229,6 +229,12 @@ fn command_failure<T>(executor: &Executor, operation: &str, output: &CommandOutp
             diagnostic(output)
         );
     }
+    if matches!(executor.provider(), Provider::Ssh { .. }) && output.status.code() == Some(127) {
+        bail!(
+            "Podman is not installed or the configured executable cannot be found on provider {:?}",
+            executor.provider_name()
+        );
+    }
     bail!(
         "{operation} failed on provider {:?} ({}): {}",
         executor.provider_name(),

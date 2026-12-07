@@ -2,7 +2,7 @@ mod executor;
 
 use std::{borrow::Cow, path::PathBuf};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use executor::{CommandOutput, Executor};
@@ -79,14 +79,72 @@ impl Provider {
                     !podman.trim().is_empty(),
                     "SSH provider {name:?} requires a non-empty podman command"
                 );
-                ensure!(
-                    ssh_args.iter().all(|argument| !argument.trim().is_empty()),
-                    "SSH provider {name:?} contains an empty SSH argument"
-                );
+                validate_ssh_args(ssh_args)?;
             }
         }
         Ok(())
     }
+}
+
+/// Only connection options may precede the destination. Positional arguments
+/// would change the host or become part of the remote shell command.
+fn validate_ssh_args(args: &[String]) -> Result<()> {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if matches!(
+            arg.as_str(),
+            "-4" | "-6" | "-A" | "-a" | "-C" | "-q" | "-v" | "-vv" | "-vvv"
+        ) {
+            continue;
+        }
+        let (flag, attached) = arg
+            .split_at_checked(2)
+            .ok_or_else(|| anyhow::anyhow!("expected an SSH connection option"))?;
+        ensure!(
+            matches!(flag, "-F" | "-i" | "-J" | "-l" | "-o" | "-p"),
+            "unsupported SSH argument; use an identity, jump host, port, or connection option"
+        );
+        let value = if attached.is_empty() {
+            args.next()
+                .map(String::as_str)
+                .context("missing SSH option value")?
+        } else {
+            attached
+        };
+        ensure!(
+            !value.trim().is_empty()
+                && !value.starts_with('-')
+                && !value.chars().any(char::is_control),
+            "invalid SSH connection option value"
+        );
+        if flag == "-o" {
+            let key = value.split(['=', ' ']).next().unwrap_or_default();
+            ensure!(
+                [
+                    "AddressFamily",
+                    "BatchMode",
+                    "ConnectTimeout",
+                    "ConnectionAttempts",
+                    "IdentitiesOnly",
+                    "IdentityFile",
+                    "HostKeyAlias",
+                    "ProxyJump",
+                    "StrictHostKeyChecking",
+                    "UserKnownHostsFile",
+                    "ServerAliveInterval",
+                    "ServerAliveCountMax",
+                    "ForwardAgent",
+                    "LogLevel",
+                    "Port",
+                    "User"
+                ]
+                .iter()
+                .any(|allowed| key.eq_ignore_ascii_case(allowed)),
+                "unsupported sshArgs -o option; configure advanced connection settings in your OpenSSH host alias"
+            );
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn default_local_podman() -> PathBuf {
