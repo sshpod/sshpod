@@ -3,6 +3,8 @@ use std::{
     env,
     ffi::OsStr,
     fs,
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
@@ -45,6 +47,21 @@ pub(crate) struct WorkspaceTarget {
     pub(crate) source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) devcontainer: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "pendingHook"
+    )]
+    pub(crate) pending_hook: Option<Hook>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Hook {
+    OnCreate,
+    UpdateContent,
+    PostCreate,
+    PostStart,
 }
 
 /// A path-bound facade retained for existing workspace and CLI call sites.
@@ -70,6 +87,27 @@ impl Store {
 
     pub(crate) fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Serialize read/modify/write operations, including lifecycle checkpoints.
+    /// The OS releases this advisory lock if an operation is interrupted.
+    pub(crate) fn lock(&self) -> Result<fs::File> {
+        let parent = self.path.parent().context("config path has no parent")?;
+        let new = !parent.exists();
+        fs::create_dir_all(parent)?;
+        set_private_directory_permissions(parent, new)?;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(parent.join("config.lock"))
+            .context("open sshpod configuration lock")?;
+        file.try_lock().context(
+            "another sshpod operation holds the configuration lock; retry after it finishes",
+        )?;
+        Ok(file)
     }
 
     pub(crate) fn load(&self) -> Result<Config> {
@@ -119,11 +157,6 @@ impl Config {
         Ok(config)
     }
 
-    /// Save configuration to the XDG path.
-    pub(crate) fn save(&self) -> Result<()> {
-        Store::discover()?.save(self)
-    }
-
     /// Validate and atomically save configuration to an explicit path.
     pub(crate) fn save_to(&self, path: &Path) -> Result<()> {
         self.validate()
@@ -152,10 +185,34 @@ impl Config {
         let mut contents = String::with_capacity(DOCUMENT_START.len() + body.len());
         contents.push_str(DOCUMENT_START);
         contents.push_str(&body);
-        let temporary = path.with_extension("yaml.tmp");
-        write_private_file(&temporary, contents.as_bytes())?;
-        fs::rename(&temporary, path)
-            .with_context(|| format!("failed to replace configuration {}", path.display()))
+        // Exclusive creation prevents a stale file or symlink from redirecting
+        // the write. Sibling files keep the final rename on one filesystem.
+        for attempt in 0..128 {
+            let temporary = path.with_extension(format!("tmp.{}.{attempt}", std::process::id()));
+            let mut file = match fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&temporary)
+            {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e).context("create private temporary configuration"),
+            };
+            let result = file
+                .write_all(contents.as_bytes())
+                .and_then(|()| file.sync_all())
+                .and_then(|()| fs::rename(&temporary, path));
+            if result.is_err() {
+                // Best effort cleanup; preserve the original save failure.
+                let _cleanup = fs::remove_file(&temporary);
+            }
+            return result.with_context(|| format!("failed to save {}", path.display()));
+        }
+        bail!(
+            "cannot allocate a temporary configuration file in {}",
+            parent.display()
+        )
     }
 
     pub(crate) fn provider(&self, name: &str) -> Option<&Provider> {
@@ -270,27 +327,6 @@ fn set_private_directory_permissions(path: &Path, newly_created: bool) -> Result
 #[cfg(not(unix))]
 fn set_private_directory_permissions(_path: &Path, _newly_created: bool) -> Result<()> {
     Ok(())
-}
-
-#[cfg(unix)]
-fn write_private_file(path: &Path, contents: &[u8]) -> Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-
-    fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)
-        .and_then(|mut file| file.write_all(contents))
-        .with_context(|| format!("failed to write temporary configuration {}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn write_private_file(path: &Path, contents: &[u8]) -> Result<()> {
-    fs::write(path, contents)
-        .with_context(|| format!("failed to write temporary configuration {}", path.display()))
 }
 
 #[cfg(test)]

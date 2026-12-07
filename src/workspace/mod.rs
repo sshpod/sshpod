@@ -1,4 +1,7 @@
 mod lifecycle;
+mod startup;
+mod status;
+pub(crate) use status::status;
 mod selection;
 mod session;
 pub(crate) use session::enter;
@@ -17,16 +20,9 @@ use crate::{
         self, ConfigOrigin, ContainerSource, Diagnostic, LifecycleCommand, Mount,
         NormalizedDevContainer,
     },
-    podman::{self, ContainerSpec},
+    podman,
     provider::{Executor, Provider, validate_name},
 };
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ContainerState {
-    Running,
-    Stopped,
-    Missing,
-}
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum ObservedState {
@@ -54,7 +50,7 @@ pub(crate) struct UpResult {
     pub(crate) workspace: String,
     pub(crate) provider: String,
     pub(crate) container: String,
-    pub(crate) created: bool,
+    pub(crate) operation: &'static str,
     pub(crate) diagnostics: Vec<Diagnostic>,
 }
 
@@ -80,14 +76,12 @@ enum Project {
         root: PathBuf,
         config_directory: PathBuf,
         config_path: String,
-        persist_selection: bool,
         config: NormalizedDevContainer,
     },
     Remote {
         root: String,
         config_directory: String,
         config_path: String,
-        persist_selection: bool,
         config: NormalizedDevContainer,
     },
 }
@@ -117,17 +111,6 @@ impl Project {
         }
     }
 
-    const fn persist_selection(&self) -> bool {
-        match self {
-            Self::Local {
-                persist_selection, ..
-            }
-            | Self::Remote {
-                persist_selection, ..
-            } => *persist_selection,
-        }
-    }
-
     const fn config(&self) -> &NormalizedDevContainer {
         match self {
             Self::Local { config, .. } | Self::Remote { config, .. } => config,
@@ -143,6 +126,7 @@ pub(crate) fn up(
     current_directory: &Path,
 ) -> Result<UpResult> {
     validate_name(workspace_name, "workspace")?;
+    let _lock = store.lock()?;
     let mut config = store.load()?;
     let target = resolve_up_target(
         &mut config,
@@ -160,20 +144,8 @@ pub(crate) fn up(
         target.devcontainer.as_deref(),
     )?;
     ensure_runtime_supported(project.config())?;
-    if project.persist_selection() {
-        let configured_target = config
-            .workspaces
-            .get_mut(workspace_name)
-            .and_then(|workspace| workspace.targets.get_mut(&target.provider_name))
-            .context("selected workspace target disappeared before it could be saved")?;
-        configured_target.devcontainer = Some(project.config_path().to_owned());
-    }
     podman::check_available(&executor)?;
-    // Persist only after the source and its devcontainer configuration are valid.
-    // Saving before container creation still makes partial Podman failures visible
-    // to `list` and recoverable through `down`.
-    store.save(&config)?;
-    start_project(&executor, workspace_name, &target.provider_name, &project)
+    startup::start_project(store, &mut config, &executor, workspace_name, &project)
 }
 
 pub(crate) fn down(
@@ -182,20 +154,27 @@ pub(crate) fn down(
     requested_provider: Option<&str>,
 ) -> Result<DownResult> {
     validate_name(workspace_name, "workspace")?;
+    let _lock = store.lock()?;
     let config = store.load()?;
     let target = resolve_configured_target(&config, workspace_name, requested_provider)?;
     let executor = Executor::new(&target.provider_name, &target.provider);
     podman::check_available(&executor)?;
     let container = container_name(workspace_name, &target.provider_name);
-    let state = podman::container_status(&executor, &container)?;
-    ensure!(
-        state != ContainerState::Missing,
-        "workspace {workspace_name:?} has no container on provider {:?}",
-        target.provider_name
-    );
-    let already_stopped = state == ContainerState::Stopped;
+    let current =
+        podman::managed_container(&executor, &container, workspace_name)?.with_context(|| {
+            format!(
+                "workspace {workspace_name:?} has no container on provider {:?}",
+                target.provider_name
+            )
+        })?;
+    let already_stopped = current.is_stopped();
     if !already_stopped {
-        podman::stop(&executor, &container)?;
+        ensure!(
+            current.status == "running",
+            "container {container} is {}; cannot stop it",
+            current.status
+        );
+        podman::stop(&executor, &current.id)?;
     }
     Ok(DownResult {
         workspace: workspace_name.to_owned(),
@@ -370,6 +349,7 @@ fn insert_target(config: &mut Config, workspace: &str, provider: &str, source: &
             WorkspaceTarget {
                 source: source.to_owned(),
                 devcontainer: None,
+                pending_hook: None,
             },
         );
 }
@@ -465,7 +445,6 @@ fn load_local_project(
         root,
         config_directory,
         config_path: choice.path,
-        persist_selection: choice.persist,
         config,
     })
 }
@@ -492,7 +471,6 @@ fn load_remote_project(
         root: source.to_owned(),
         config_directory,
         config_path: choice.path,
-        persist_selection: choice.persist,
         config,
     })
 }
@@ -705,87 +683,6 @@ fn append_parallel_lifecycle(config: &NormalizedDevContainer, unsupported: &mut 
     }
 }
 
-fn start_project(
-    executor: &Executor,
-    workspace: &str,
-    provider: &str,
-    project: &Project,
-) -> Result<UpResult> {
-    let config = project.config();
-    let source = project.root();
-    let workspace_folder = substituted_workspace_folder(config, &source, workspace)?;
-    let container = container_name(workspace, provider);
-    let mounts = resolved_mounts(config, &source, &workspace_folder, workspace)?;
-    let container_environment = resolved_container_environment(
-        &config.environment.container,
-        &source,
-        &workspace_folder,
-        workspace,
-    )?;
-    let remote_environment = resolved_remote_environment(
-        &config.environment.remote,
-        &source,
-        &workspace_folder,
-        workspace,
-    )?;
-
-    lifecycle::run_host(executor, &source, config.lifecycle.initialize.as_ref())?;
-    let state = podman::container_status(executor, &container)?;
-    let created = state == ContainerState::Missing;
-    if created {
-        let image = resolve_image(executor, workspace, provider, project)?;
-        podman::create(
-            executor,
-            &ContainerSpec {
-                name: &container,
-                workspace,
-                provider,
-                image: &image,
-                mounts: &mounts,
-                environment: &container_environment,
-                user: config.environment.container_user.as_deref(),
-            },
-        )?;
-        podman::start(executor, &container)?;
-        for (name, command) in [
-            ("onCreateCommand", config.lifecycle.on_create.as_ref()),
-            (
-                "updateContentCommand",
-                config.lifecycle.update_content.as_ref(),
-            ),
-            ("postCreateCommand", config.lifecycle.post_create.as_ref()),
-        ] {
-            lifecycle::run_container(
-                executor,
-                &container,
-                &workspace_folder,
-                config.environment.remote_user.as_deref(),
-                &remote_environment,
-                name,
-                command,
-            )?;
-        }
-    } else if state == ContainerState::Stopped {
-        podman::start(executor, &container)?;
-    }
-    lifecycle::run_container(
-        executor,
-        &container,
-        &workspace_folder,
-        config.environment.remote_user.as_deref(),
-        &remote_environment,
-        "postStartCommand",
-        config.lifecycle.post_start.as_ref(),
-    )?;
-    Ok(UpResult {
-        workspace: workspace.to_owned(),
-        provider: provider.to_owned(),
-        container,
-        created,
-        diagnostics: config.diagnostics.clone(),
-    })
-}
-
 fn resolve_image(
     executor: &Executor,
     workspace: &str,
@@ -898,12 +795,16 @@ fn observe_target(config: &Config, workspace: &str, provider_name: &str) -> Obse
             ObservedState::Error
         };
     }
-    match podman::container_status(&executor, &container_name(workspace, provider_name)) {
-        Ok(ContainerState::Running) => ObservedState::Running,
-        Ok(ContainerState::Stopped) => ObservedState::Stopped,
-        Ok(ContainerState::Missing) => ObservedState::Missing,
+    match podman::managed_container(
+        &executor,
+        &container_name(workspace, provider_name),
+        workspace,
+    ) {
+        Ok(Some(container)) if container.status == "running" => ObservedState::Running,
+        Ok(Some(container)) if container.is_stopped() => ObservedState::Stopped,
+        Ok(None) => ObservedState::Missing,
         Err(error) if error.to_string().contains("unreachable") => ObservedState::Unreachable,
-        Err(_) => ObservedState::Error,
+        Ok(Some(_)) | Err(_) => ObservedState::Error,
     }
 }
 

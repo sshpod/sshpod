@@ -45,6 +45,7 @@ exec /bin/sh -c "$6"
             &dir.join("custom podman"),
             r#"#!/bin/sh
 case "$1 $2" in
+'--version ') echo 'podman version fixture';;
 'container exists') [ "$STATE" != missing ];;
 'container inspect') printf '[{"Id":"%s","State":{"Status":"%s"},"Config":{"Labels":{"sshpod.managed":"%s","sshpod.workspace":"demo","sshpod.provider":"%s"}}}]' "$CID" "$STATE" "$MANAGED" "$TARGET";;
 'exec -i')
@@ -141,6 +142,29 @@ fn refuses_missing_stopped_and_foreign_containers() -> Result<()> {
             .output()?;
         assert!(!out.status.success());
         assert!(String::from_utf8(out.stderr)?.contains(diagnostic));
+    }
+    Ok(())
+}
+
+#[test]
+fn down_checks_ownership_and_status_distinguishes_absence() -> Result<()> {
+    let f = Fixture::new()?;
+    let out = f
+        .command("local")
+        .env("MANAGED", "false")
+        .args(["down", "demo", "--provider", "local"])
+        .output()?;
+    // The availability probe precedes inspection.
+    assert!(!out.status.success());
+    assert!(String::from_utf8(out.stderr)?.contains("unmanaged"));
+    for state in ["missing", "exited", "running"] {
+        let out = f
+            .command("local")
+            .env("STATE", state)
+            .args(["status", "demo", "--provider", "local"])
+            .output()?;
+        assert!(out.status.success());
+        assert!(String::from_utf8(out.stdout)?.contains(&format!("State: {state}")));
     }
     Ok(())
 }

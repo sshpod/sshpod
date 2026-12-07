@@ -157,7 +157,7 @@ if [ "$1" = "--version" ]; then
 elif [ "$1" = "container" ] && [ "$2" = "exists" ]; then
     exit 0
 elif [ "$1" = "container" ] && [ "$2" = "inspect" ]; then
-    echo "running"
+    echo '[{"Id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","State":{"Status":"running"},"Config":{"Labels":{"sshpod.managed":"true","sshpod.workspace":"demo","sshpod.provider":"local"}}}]'
 else
     exit 64
 fi

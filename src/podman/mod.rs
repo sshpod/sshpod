@@ -8,9 +8,7 @@ pub(crate) use inspect::managed_container;
 use anyhow::{Context, Result, bail, ensure};
 use std::process::{Command, Output, Stdio};
 
-pub(crate) use commands::{
-    ContainerSpec, build_image, check_available, container_status, create, exec, start, stop,
-};
+pub(crate) use commands::{ContainerSpec, build_image, check_available, create, exec, start, stop};
 
 /// Execute `podman --version` and return Podman's version text.
 ///

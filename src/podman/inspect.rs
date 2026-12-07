@@ -31,6 +31,15 @@ pub(crate) struct ManagedContainer {
     pub(crate) status: String,
 }
 
+impl ManagedContainer {
+    pub(crate) fn is_stopped(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "created" | "configured" | "exited" | "stopped"
+        )
+    }
+}
+
 pub(crate) fn managed_container(
     executor: &Executor,
     name: &str,

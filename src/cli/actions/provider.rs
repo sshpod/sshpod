@@ -63,14 +63,15 @@ pub fn add(
         ("ssh", None) => bail!("SSH provider {name:?} requires --host <SSH_CONFIG_HOST>"),
         (kind, _) => bail!("unsupported provider type {kind:?}; expected local or ssh"),
     };
-    let mut config = Config::load()?;
+    let store = Store::discover()?;
+    let _lock = store.lock()?;
+    let mut config = store.load()?;
     config.add_provider(name, provider)?;
-    config.save()?;
-    let path = Store::discover()?;
+    store.save(&config)?;
     writeln!(
         io::stdout().lock(),
         "Added provider {name:?} to {}",
-        path.path().display()
+        store.path().display()
     )
     .context("failed to write provider result")
 }
@@ -81,9 +82,11 @@ pub fn add(
 ///
 /// Returns an error when the provider is missing or configuration cannot be saved.
 pub fn delete(name: &str) -> Result<()> {
-    let mut config = Config::load()?;
+    let store = Store::discover()?;
+    let _lock = store.lock()?;
+    let mut config = store.load()?;
     config.delete_provider(name)?;
-    config.save()?;
+    store.save(&config)?;
     writeln!(
         io::stdout().lock(),
         "Deleted provider {name:?}; existing containers and source directories were not deleted"

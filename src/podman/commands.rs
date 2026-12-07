@@ -2,10 +2,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
 
-use crate::{
-    provider::{CommandOutput, Executor, Provider},
-    workspace::ContainerState,
-};
+use crate::provider::{CommandOutput, Executor, Provider};
 
 pub(crate) struct ContainerSpec<'a> {
     pub(crate) name: &'a str,
@@ -84,27 +81,6 @@ pub(crate) fn container_exists(executor: &Executor, name: &str) -> Result<bool> 
     }
 }
 
-pub(crate) fn container_status(executor: &Executor, name: &str) -> Result<ContainerState> {
-    if !container_exists(executor, name)? {
-        return Ok(ContainerState::Missing);
-    }
-    let status = executor.run(
-        &executor.provider().podman(),
-        &[
-            "container".to_owned(),
-            "inspect".to_owned(),
-            "--format".to_owned(),
-            "{{.State.Status}}".to_owned(),
-            name.to_owned(),
-        ],
-    )?;
-    if status == "running" {
-        Ok(ContainerState::Running)
-    } else {
-        Ok(ContainerState::Stopped)
-    }
-}
-
 pub(crate) fn build_image(
     executor: &Executor,
     tag: &str,
@@ -125,9 +101,13 @@ pub(crate) fn build_image(
     Ok(())
 }
 
-pub(crate) fn create(executor: &Executor, spec: &ContainerSpec<'_>) -> Result<()> {
-    executor.run(&executor.provider().podman(), &create_args(spec))?;
-    Ok(())
+pub(crate) fn create(executor: &Executor, spec: &ContainerSpec<'_>) -> Result<String> {
+    let id = executor.run(&executor.provider().podman(), &create_args(spec))?;
+    anyhow::ensure!(
+        id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Podman create returned an invalid container ID"
+    );
+    Ok(id)
 }
 
 pub(crate) fn start(executor: &Executor, name: &str) -> Result<()> {
@@ -209,7 +189,7 @@ fn create_args(spec: &ContainerSpec<'_>) -> Vec<String> {
         "/bin/sh".to_owned(),
         spec.image.to_owned(),
         "-c".to_owned(),
-        "while sleep 1000; do :; done".to_owned(),
+        "trap 'exit 0' TERM INT; while :; do sleep 1000 & wait $!; done".to_owned(),
     ]);
     args
 }

@@ -13,7 +13,6 @@ pub(crate) enum Selection {
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct ConfigChoice {
     pub(crate) path: String,
-    pub(crate) persist: bool,
 }
 
 pub(crate) fn choose_config(
@@ -39,7 +38,7 @@ pub(crate) fn choose_config(
         );
     }
 
-    let mut stdout = io::stdout().lock();
+    let mut stdout = io::stderr().lock();
     writeln!(
         stdout,
         "Multiple Dev Container configurations found in {source:?}:\n"
@@ -76,28 +75,19 @@ pub(crate) fn select_config(
             .iter()
             .find(|candidate| candidate.as_str() == requested)
             .with_context(|| selection_error("requested", requested, source, candidates))?;
-        return Ok(ConfigChoice {
-            path: path.clone(),
-            persist: true,
-        });
+        return Ok(ConfigChoice { path: path.clone() });
     }
     if let Some(persisted) = persisted {
         let path = candidates
             .iter()
             .find(|candidate| candidate.as_str() == persisted)
             .with_context(|| selection_error("saved", persisted, source, candidates))?;
-        return Ok(ConfigChoice {
-            path: path.clone(),
-            persist: true,
-        });
+        return Ok(ConfigChoice { path: path.clone() });
     }
     if let Some(path) = candidates.first()
         && (is_standard_path(path) || candidates.len() == 1)
     {
-        return Ok(ConfigChoice {
-            path: path.clone(),
-            persist: false,
-        });
+        return Ok(ConfigChoice { path: path.clone() });
     }
     match selection {
         Selection::NonInteractive => bail!(
@@ -116,10 +106,7 @@ pub(crate) fn select_config(
                     candidates.len()
                 )
             })?;
-            Ok(ConfigChoice {
-                path: path.clone(),
-                persist: true,
-            })
+            Ok(ConfigChoice { path: path.clone() })
         }
     }
 }
@@ -147,7 +134,7 @@ pub(crate) fn choose_provider(
         return select_provider(workspace, candidates, None, Selection::NonInteractive);
     }
 
-    let mut stdout = io::stdout().lock();
+    let mut stdout = io::stderr().lock();
     writeln!(stdout, "Multiple providers available for {workspace:?}:\n")?;
     for (index, provider) in candidates.iter().enumerate() {
         writeln!(stdout, "  {}. {provider}", index + 1)?;
@@ -272,11 +259,9 @@ mod tests {
             Selection::NonInteractive,
         )?;
         assert_eq!(requested.path, ".devcontainer/rust/devcontainer.json");
-        assert!(requested.persist);
 
         let interactive = select_config("/workspace", &configs, None, None, Selection::Index(1))?;
         assert_eq!(interactive.path, ".devcontainer/go/devcontainer.json");
-        assert!(interactive.persist);
         assert!(
             select_config(
                 "/workspace",

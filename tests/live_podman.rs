@@ -65,7 +65,9 @@ fn local_image_workspace_vertical_slice() -> anyhow::Result<()> {
         r#"{
             // Exercise JSONC and a lifecycle command.
             "image": "docker.io/library/alpine:latest",
-            "postCreateCommand": ["sh", "-c", "test -d ."]
+            "onCreateCommand": "cat gitconfig.fixture > ~/.gitconfig && echo create >> history",
+            "postCreateCommand": ["test", "-f", "continue"],
+            "postStartCommand": "echo start >> history"
         }"#,
     )?;
     let _cleanup = Cleanup {
@@ -80,7 +82,20 @@ fn local_image_workspace_vertical_slice() -> anyhow::Result<()> {
         &project,
         &["provider", "add", "local", "--type", "local"],
     )?;
+    let gitconfig = "[user]\n signingkey = ssh-ed25519 fixture-public\n[gpg \"ssh\"]\n program = /usr/bin/ssh-keygen\n allowedSignersFile = ~/.config/git/signers\n";
+    fs::write(project.join("gitconfig.fixture"), gitconfig)?;
+    let err = run(binary, &xdg, &project, &["up", &workspace])
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("hook should fail"))?;
+    assert!(err.to_string().contains("postCreateCommand"));
+    assert!(run(binary, &xdg, &project, &["status", &workspace])?.contains("Setup: incomplete"));
+    fs::write(project.join("continue"), "")?;
     run(binary, &xdg, &project, &["up", &workspace])?;
+    run(binary, &xdg, &project, &["up", &workspace])?;
+    assert_eq!(
+        fs::read_to_string(project.join("history"))?,
+        "create\nstart\n"
+    );
     let directory = run(binary, &xdg, &project, &["exec", &workspace, "--", "pwd"])?;
     assert_eq!(directory.trim(), format!("/workspaces/{workspace}"));
     assert_eq!(
@@ -95,5 +110,20 @@ fn local_image_workspace_vertical_slice() -> anyhow::Result<()> {
     let listed = run(binary, &xdg, &project, &[])?;
     anyhow::ensure!(listed.contains(&format!("{workspace}\tlocal\trunning:local")));
     run(binary, &xdg, &project, &["down", &workspace])?;
+    assert!(run(binary, &xdg, &project, &["status", &workspace])?.contains("State: exited"));
+    run(binary, &xdg, &project, &["up", &workspace])?;
+    assert_eq!(
+        fs::read_to_string(project.join("history"))?,
+        "create\nstart\nstart\n"
+    );
+    assert_eq!(
+        run(
+            binary,
+            &xdg,
+            &project,
+            &["exec", &workspace, "--", "sh", "-c", "cat ~/.gitconfig"]
+        )?,
+        gitconfig
+    );
     Ok(())
 }

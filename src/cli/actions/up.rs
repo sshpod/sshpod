@@ -35,15 +35,11 @@ pub fn execute(
         )
         .context("failed to write Dev Container warning")?;
     }
-    let operation = if result.created {
-        "created and started"
-    } else {
-        "started"
-    };
     writeln!(
         io::stdout().lock(),
-        "Workspace {:?} {operation} on provider {:?} ({})",
+        "Workspace {:?} {} on provider {:?} ({})",
         result.workspace,
+        result.operation,
         result.provider,
         result.container
     )

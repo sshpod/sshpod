@@ -3,6 +3,7 @@ pub mod down;
 pub mod list;
 pub mod provider;
 pub mod session;
+pub mod status;
 pub mod up;
 
 /// An operation selected through the command-line interface.
@@ -15,6 +16,11 @@ pub enum Action {
         workspace: String,
         provider: Option<String>,
         devcontainer: Option<String>,
+    },
+    /// Inspect one workspace target.
+    Status {
+        workspace: String,
+        provider: Option<String>,
     },
     /// Stop one workspace target.
     Down {
