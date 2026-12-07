@@ -84,39 +84,6 @@ pub(crate) fn container_exists(executor: &Executor, name: &str) -> Result<bool> 
     }
 }
 
-pub(crate) fn build_image(
-    executor: &Executor,
-    dockerfile: &str,
-    context: &str,
-    target: Option<&str>,
-    arguments: &BTreeMap<String, String>,
-) -> Result<String> {
-    let mut args = vec![
-        "build".into(),
-        "--quiet".into(),
-        "--file".into(),
-        dockerfile.into(),
-    ];
-    if let Some(stage) = target {
-        args.extend(["--target".into(), stage.into()]);
-    }
-    for (key, value) in arguments {
-        args.extend(["--build-arg".into(), format!("{key}={value}")]);
-    }
-    args.extend(["--".into(), context.into()]);
-    let id = executor
-        .run(&executor.provider().podman(), &args)
-        .with_context(|| {
-            format!("could not build Dockerfile {dockerfile:?} with context {context:?}")
-        })?;
-    let hex = id.strip_prefix("sha256:").unwrap_or(&id);
-    anyhow::ensure!(
-        hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
-        "Podman build returned an invalid image ID"
-    );
-    Ok(id)
-}
-
 pub(crate) fn create(executor: &Executor, spec: &ContainerSpec<'_>) -> Result<String> {
     let id = executor.run(&executor.provider().podman(), &create_args(spec))?;
     anyhow::ensure!(

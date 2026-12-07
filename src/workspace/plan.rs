@@ -44,6 +44,10 @@ enum Image {
         checksum: String,
         args: BTreeMap<String, String>,
         target: Option<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        cache_from: Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        options: Vec<String>,
     },
 }
 
@@ -106,12 +110,26 @@ impl<'a> CreationPlan<'a> {
                     "invalid Dockerfile build argument name"
                 );
                 let target = build.target.as_deref().map(resolve).transpose()?;
+                let cache_from = build
+                    .cache_from
+                    .iter()
+                    .map(|v| resolve(v))
+                    .collect::<Result<Vec<_>>>()?;
+                let options = build
+                    .options
+                    .iter()
+                    .map(|v| resolve(v))
+                    .collect::<Result<Vec<_>>>()?;
+                let options = podman::build_options(&options)?;
+                podman::validate_cache_sources(&cache_from)?;
                 Image::Dockerfile {
                     file,
                     context,
                     checksum,
                     args,
                     target,
+                    cache_from,
+                    options,
                 }
             }
             _ => bail!("workspace needs an image or Dockerfile"),
@@ -150,8 +168,18 @@ impl<'a> CreationPlan<'a> {
                 context,
                 args,
                 target,
+                cache_from,
+                options,
                 ..
-            } => podman::build_image(executor, file, context, target.as_deref(), args),
+            } => podman::build_image(
+                executor,
+                file,
+                context,
+                target.as_deref(),
+                args,
+                cache_from,
+                options,
+            ),
         }
     }
 }

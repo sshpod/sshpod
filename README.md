@@ -268,6 +268,12 @@ so the runtime planner can apply the specification's path semantics later.
 - Use an image with `/bin/sh` and `sleep`, or build a Dockerfile with a
   configuration-relative path and context. Dockerfile builds support
   `build.args` and `build.target`. sshpod uses the resulting image ID.
+  `build.cacheFrom` accepts untagged Buildah cache repositories populated
+  with `podman build --layers --cache-to`. Docker inline cache tags use a
+  different format. Supported `build.options` are `--add-host`, `--platform`,
+  `--label`, `--network` (none/default/private), `--no-cache` and `--pull`.
+  Specify each argument as an array entry. Unsupported flags fail before
+  the build starts.
 - The default source bind mount targets `/workspaces/<workspace>` or the
   configured `workspaceFolder`. String-form `workspaceMount` and string or object entries in `mounts`
   can override or extend it. Rootless Linux users can specify
@@ -327,7 +333,7 @@ outside its coverage. Changes to per-session environment and user settings
 take effect on the next session. Automated replacement is a future feature.
 
 Current runtime exclusions include Compose, Features, generic `runArgs`,
-build cache/options, port forwarding, `waitFor`, user UID updates, and environment
+port forwarding, `waitFor`, user UID updates, and environment
 probing. Customizations, secrets metadata and unknown extensions remain inert.
 
 ## Direction and scope
@@ -362,7 +368,7 @@ distinguish automated loopback SSH coverage from the separate-host Rust run.
 
 - [x] Start an `image` workspace from a pinned registry reference
 - [x] Build a Dockerfile with a configuration-relative file and context, `build.args`, and `build.target`
-- [ ] Support `build.cacheFrom` and `build.options`
+- [x] Use Podman cache repositories and supported `build.options` for Dockerfile builds
 - [x] Set `containerEnv` at creation and string-valued `remoteEnv` for sessions
 - [x] Unset an inherited variable for sessions and container hooks with a null `remoteEnv` entry
 - [x] Bind the project using a string-form `workspaceMount` and enter the configured `workspaceFolder`

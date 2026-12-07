@@ -641,12 +641,6 @@ fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
     match &config.source {
         ContainerSource::Image(_) => {}
         ContainerSource::Build(build) => {
-            if !build.cache_from.is_empty() {
-                unsupported.push("build.cacheFrom");
-            }
-            if !build.options.is_empty() {
-                unsupported.push("build.options");
-            }
             if !build.extensions.is_empty() {
                 unsupported.push("unknown legacy build options");
             }

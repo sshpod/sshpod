@@ -279,6 +279,17 @@ fn builds_and_resumes_the_generated_rust_template() -> Result<()> {
 #[ignore = "use just test-integration for an isolated Podman store and network access"]
 fn dockerfile_builds_from_project_context_once_and_recovers_from_error() -> Result<()> {
     let p = Project::new("dockerfile")?;
+    let config_path = p.dir.join(".devcontainer/devcontainer.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&config_path)?)?;
+    config
+        .get_mut("build")
+        .and_then(serde_json::Value::as_object_mut)
+        .context("fixture build object")?
+        .insert(
+            "options".into(),
+            serde_json::json!(["--label", "sshpod.test=two words"]),
+        );
+    fs::write(config_path, serde_json::to_vec(&config)?)?;
     let path = p.dir.join(".devcontainer/Dockerfile");
     let original = fs::read(&path)?;
     fs::write(&path, "INVALID_FIXTURE_INSTRUCTION\n")?;
@@ -293,6 +304,18 @@ fn dockerfile_builds_from_project_context_once_and_recovers_from_error() -> Resu
     fs::write(&path, original)?;
     p.up()?;
     let id = p.container_id()?;
+    let podman = p.root.join("bin/podman");
+    assert_eq!(
+        checked(Command::new(podman).args([
+            "container",
+            "inspect",
+            "--format",
+            r#"{{index .Config.Labels "sshpod.test"}}"#,
+            id.trim()
+        ]))?
+        .trim_end(),
+        "two words"
+    );
     assert_eq!(
         p.exec(&["/usr/local/bin/hello-sshpod"])?,
         "Hello from the Dockerfile\n"

@@ -1,6 +1,8 @@
 //! Podman CLI integration.
 
+mod build;
 mod commands;
+pub(crate) use build::{build_image, build_options, validate_cache_sources};
 mod inspect;
 pub(crate) use commands::{remove, session};
 pub(crate) use inspect::{environment, managed_container};
@@ -8,7 +10,7 @@ pub(crate) use inspect::{environment, managed_container};
 use anyhow::{Context, Result, bail, ensure};
 use std::process::{Command, Output, Stdio};
 
-pub(crate) use commands::{ContainerSpec, build_image, check_available, create, exec, start, stop};
+pub(crate) use commands::{ContainerSpec, check_available, create, exec, start, stop};
 
 /// Execute `podman --version` and return Podman's version text.
 ///
