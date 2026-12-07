@@ -240,6 +240,13 @@ pub(super) fn exec_args(
         }
     }
     args.push(container.to_owned());
+    if environment.values().any(Option::is_none) {
+        args.push("env".into());
+        for (name, _) in environment.iter().filter(|(_, value)| value.is_none()) {
+            args.extend(["-u".into(), name.clone()]);
+        }
+        args.push("--".into());
+    }
     args.push(program.to_owned());
     args.extend_from_slice(command_args);
     args

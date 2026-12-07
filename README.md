@@ -262,7 +262,7 @@ so the runtime planner can apply the specification's path semantics later.
   configuration-relative path and context. Dockerfile builds support
   `build.args` and `build.target`. sshpod uses the resulting image ID.
 - The default source bind mount targets `/workspaces/<workspace>` or the
-  configured `workspaceFolder`. String-form `workspaceMount` and `mounts`
+  configured `workspaceFolder`. String-form `workspaceMount` and string or object entries in `mounts`
   can override or extend it. Rootless Linux users can specify
   `"runArgs": ["--userns=keep-id"]`.
 - `containerEnv` and `containerUser` apply at creation. `remoteEnv` and
@@ -317,7 +317,7 @@ outside its coverage. Changes to per-session environment and user settings
 take effect on the next session. Automated replacement is a future feature.
 
 Current runtime exclusions include Compose, Features, generic `runArgs`,
-build cache/options, object-form mounts, port forwarding, parallel lifecycle
+build cache/options, port forwarding, parallel lifecycle
 commands, `postAttachCommand`, `waitFor`, user UID updates, and environment
 probing. Customizations, secrets metadata and unknown extensions remain inert.
 
@@ -355,10 +355,10 @@ distinguish automated loopback SSH coverage from the separate-host Rust run.
 - [x] Build a Dockerfile with a configuration-relative file and context, `build.args`, and `build.target`
 - [ ] Support `build.cacheFrom` and `build.options`
 - [x] Set `containerEnv` at creation and string-valued `remoteEnv` for sessions
-- [ ] Unset an environment variable with a null `remoteEnv` entry
+- [x] Unset an inherited variable for sessions and container hooks with a null `remoteEnv` entry
 - [x] Bind the project using a string-form `workspaceMount` and enter the configured `workspaceFolder`
 - [x] Attach a named volume using a string-form `mounts` entry
-- [ ] Support object-form `mounts` entries
+- [x] Support object-form bind and volume `mounts` entries
 - [x] Run a session as an explicitly configured numeric `remoteUser`
 - [x] Use distinct non-root container and session users with a writable checkout across a restart
 - [ ] `forwardPorts`

@@ -1,3 +1,8 @@
+mod environment;
+use environment::{
+    resolved_container_environment, resolved_mounts, resolved_remote_environment,
+    substituted_workspace_folder,
+};
 mod lifecycle;
 mod plan;
 mod startup;
@@ -8,7 +13,6 @@ mod session;
 pub(crate) use session::enter;
 
 use std::{
-    collections::BTreeMap,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -18,8 +22,7 @@ use anyhow::{Context, Result, bail, ensure};
 use crate::{
     config::{Config, Store, WorkspaceTarget},
     devcontainer::{
-        self, ConfigOrigin, ContainerSource, Diagnostic, LifecycleCommand, Mount,
-        NormalizedDevContainer,
+        self, ConfigOrigin, ContainerSource, Diagnostic, LifecycleCommand, NormalizedDevContainer,
     },
     podman,
     provider::{Executor, Provider, validate_name},
@@ -673,14 +676,6 @@ fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
     if !config.runtime.security_opt.is_empty() {
         unsupported.push("securityOpt");
     }
-    if config
-        .workspace
-        .mounts
-        .iter()
-        .any(|mount| matches!(mount, Mount::Object { .. }))
-    {
-        unsupported.push("object-form mounts");
-    }
     if !config.ports.forward.is_empty()
         || !config.ports.attributes.is_empty()
         || config.ports.other_attributes.is_some()
@@ -708,9 +703,6 @@ fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
     if config.explicitly_set.contains("userEnvProbe") {
         unsupported.push("userEnvProbe");
     }
-    if config.environment.remote.values().any(Option::is_none) {
-        unsupported.push("null remoteEnv values");
-    }
     append_parallel_lifecycle(config, &mut unsupported);
 
     ensure!(
@@ -736,133 +728,6 @@ fn append_parallel_lifecycle(config: &NormalizedDevContainer, unsupported: &mut 
             unsupported.push(name);
         }
     }
-}
-
-fn substituted_workspace_folder(
-    executor: &Executor,
-    config: &NormalizedDevContainer,
-    source: &str,
-    workspace: &str,
-) -> Result<String> {
-    let default = format!("/workspaces/{}", sanitize(workspace));
-    let value = config.workspace.folder.as_deref().unwrap_or(&default);
-    devcontainer::substitute(
-        value,
-        source,
-        &default,
-        workspace,
-        |key| executor.environment(key),
-        None,
-    )
-}
-
-fn resolved_mounts(
-    executor: &Executor,
-    config: &NormalizedDevContainer,
-    source: &str,
-    workspace_folder: &str,
-    workspace: &str,
-) -> Result<Vec<String>> {
-    ensure!(
-        !source.contains(','),
-        "workspace source paths containing commas are not supported yet"
-    );
-    let workspace_mount = if let Some(mount) = &config.workspace.mount {
-        devcontainer::substitute(
-            mount,
-            source,
-            workspace_folder,
-            workspace,
-            |key| executor.environment(key),
-            None,
-        )?
-    } else {
-        format!("type=bind,source={source},target={workspace_folder}")
-    };
-    let mut mounts = vec![workspace_mount];
-    for mount in &config.workspace.mounts {
-        let Mount::String(mount) = mount else {
-            bail!("object-form mounts are not supported by the runtime yet");
-        };
-        mounts.push(devcontainer::substitute(
-            mount,
-            source,
-            workspace_folder,
-            workspace,
-            |key| executor.environment(key),
-            None,
-        )?);
-    }
-    Ok(mounts)
-}
-
-fn resolved_container_environment(
-    executor: &Executor,
-    environment: &BTreeMap<String, String>,
-    source: &str,
-    workspace_folder: &str,
-    workspace: &str,
-) -> Result<BTreeMap<String, String>> {
-    environment
-        .iter()
-        .map(|(key, value)| {
-            Ok((
-                key.clone(),
-                devcontainer::substitute(
-                    value,
-                    source,
-                    workspace_folder,
-                    workspace,
-                    |key| executor.environment(key),
-                    None,
-                )?,
-            ))
-        })
-        .collect()
-}
-
-fn resolved_remote_environment(
-    executor: &Executor,
-    id: &str,
-    environment: &BTreeMap<String, Option<String>>,
-    source: &str,
-    workspace_folder: &str,
-    workspace: &str,
-) -> Result<BTreeMap<String, Option<String>>> {
-    ensure!(
-        environment.values().all(Option::is_some),
-        "null remoteEnv values are not supported"
-    );
-    let container_env = if environment
-        .values()
-        .flatten()
-        .any(|v| v.contains("${containerEnv:"))
-    {
-        podman::environment(executor, id)?
-    } else {
-        Vec::new()
-    };
-    environment
-        .iter()
-        .map(|(key, value)| {
-            Ok((
-                key.clone(),
-                value
-                    .as_deref()
-                    .map(|value| {
-                        devcontainer::substitute(
-                            value,
-                            source,
-                            workspace_folder,
-                            workspace,
-                            |key| executor.environment(key),
-                            Some(&container_env),
-                        )
-                    })
-                    .transpose()?,
-            ))
-        })
-        .collect()
 }
 
 fn observe_target(config: &Config, workspace: &str, provider_name: &str) -> ObservedState {

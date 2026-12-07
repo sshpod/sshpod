@@ -1,7 +1,10 @@
 {
     "name": "Lifecycle and volume checks",
     "image": "mcr.microsoft.com/devcontainers/base@sha256:88171bb581e19bbb45db77a16a3a5475e2f9ddce025b044c2e5a69a6a1e24fa1",
-    "mounts": ["type=volume,source=${containerWorkspaceFolderBasename}-data,target=/hook-data"],
+    "mounts": ["type=volume,source=${containerWorkspaceFolderBasename}-data,target=/hook-data",
+               {"type": "bind", "source": "${localWorkspaceFolder}", "target": "/second project"}],
+    "containerEnv": {"FIXTURE_SCOPE": "container"},
+    "remoteEnv": {"FIXTURE_SCOPE": null},
     "initializeCommand": ["sh", ".devcontainer/record-hook.sh", "initializeCommand"],
     "onCreateCommand": ["sh", ".devcontainer/record-hook.sh", "onCreateCommand"],
     "updateContentCommand": ["sh", ".devcontainer/record-hook.sh", "updateContentCommand"],

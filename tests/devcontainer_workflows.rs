@@ -139,6 +139,17 @@ fn orders_hooks_and_preserves_a_named_volume_across_restarts() -> Result<()> {
 
     p.up()?;
     let id = p.container_id()?;
+    assert_eq!(p.exec(&["cat", "/second project/hook-trace"])?, expected);
+    p.exec(&["sh", "-ec", "test -z \"${FIXTURE_SCOPE+x}\""])?;
+    assert_eq!(
+        checked(Command::new(p.root.join("bin/podman")).args([
+            "exec",
+            id.trim(),
+            "printenv",
+            "FIXTURE_SCOPE"
+        ]))?,
+        "container\n"
+    );
     assert_eq!(fs::read_to_string(&trace)?, expected);
     p.up()?;
     expected.push_str(&initialize);
