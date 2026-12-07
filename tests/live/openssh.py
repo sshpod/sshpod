@@ -1,5 +1,6 @@
 """Opt-in Linux integration test. Pass the path to a locally built sshpod binary."""
 
+import argparse
 import contextlib
 import json
 import os
@@ -79,7 +80,7 @@ def tty_shell(args, cwd, env):
         os.close(master)
 
 
-def test(binary, root):
+def test(binary, root, rust):
     git_port, ssh_port = port(), port()
     while ssh_port == git_port:
         ssh_port = port()
@@ -97,7 +98,8 @@ def test(binary, root):
     env.pop("GIT_CONFIG_GLOBAL", None)
 
     def run(*args, **kwargs):
-        return sp.run(args, cwd=repo, env=env, capture_output=True, timeout=90, **kwargs)
+        kwargs.setdefault("timeout", 90)
+        return sp.run(args, cwd=repo, env=env, capture_output=True, **kwargs)
 
     def ok(*args, **kwargs):
         result = run(*args, **kwargs)
@@ -120,8 +122,12 @@ def test(binary, root):
 """)
     # Keep the remote checkout beneath the fixture. Podman uses the current
     # user's normal rootless runtime; only the unique test container is removed.
+    server_git = b"# server settings\n" + client_git
+    (remote / ".gitconfig").write_bytes(server_git)
     wrapper = root / "remote-shell"
     wrapper.write_text(f"#!/bin/sh\ncd {shlex.quote(str(remote))} || exit 1\n" +
+                       'export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"\n' +
+                       f"export HOME={shlex.quote(str(remote))}\n" +
                        'export SSHPOD_FIXTURE_SIDE=provider\nexec /bin/sh -c "$SSH_ORIGINAL_COMMAND"\n')
     wrapper.chmod(0o700)
     config = root / "sshd-config"
@@ -140,12 +146,22 @@ DisableForwarding yes
 ForceCommand {wrapper}
 """)
     ok("git", "init", "-q")
-    (repo / ".devcontainer.json").write_text(json.dumps({
-        "image": "docker.io/library/alpine:latest",
+    if rust:
+        fixture = Path(__file__).resolve().parents[1] / "fixtures/workflows/rust"
+        for item in ["src", ".devcontainer"]:
+            shutil.copytree(fixture / item, repo / item)
+        shutil.copyfile(fixture / "Cargo.toml", repo / "Cargo.toml")
+        config_path = repo / ".devcontainer/devcontainer.json"
+        project_config = json.loads(config_path.read_text())
+    else:
+        config_path = repo / ".devcontainer.json"
+        project_config = {"image": "docker.io/library/alpine:latest"}
+    project_config.update({
         "onCreateCommand": "cp gitconfig.fixture ~/.gitconfig",
         "workspaceFolder": "/project",
         "remoteEnv": {"SIDE": "${localEnv:SSHPOD_FIXTURE_SIDE}"},
-    }))
+    })
+    config_path.write_text(json.dumps(project_config))
     # Only a generated public key reaches the container. No agent is needed.
     gitconfig = client_git + b"[user]\n signingkey = " + (root / "identity.pub").read_bytes()
     (repo / "gitconfig.fixture").write_bytes(gitconfig)
@@ -162,11 +178,17 @@ ForceCommand {wrapper}
         try:
             ok(binary, "provider", "add", "sandbox", "--type", "ssh", "--host", "fixture",
                "--ssh-arg=-F", "--ssh-arg", alias)
-            ok(binary, "up", workspace, "--provider", "sandbox")
+            ok(binary, "up", workspace, "--provider", "sandbox", timeout=1200 if rust else 90)
             cid = sp.check_output(["podman", "container", "inspect", "--format", "{{.ID}}", container]).strip().decode()
             assert b"State: running" in ok(binary, "status", workspace)
             assert ok(binary, "exec", workspace, "--", "pwd") == b"/project\n"
             assert ok(binary, "exec", workspace, "--", "printenv", "SIDE") == b"provider\n"
+            if rust:
+                ok(binary, "exec", workspace, "--", "cargo", "build", "--offline")
+                assert ok(binary, "exec", workspace, "--", "cargo", "run", "--offline", "--quiet") == b"Hello from sshpod\n"
+                assert b"1 passed" in ok(binary, "exec", workspace, "--", "cargo", "test", "--offline")
+                ok(binary, "exec", workspace, "--", "touch", "remote-checkout-marker")
+                assert not (repo / "remote-checkout-marker").exists()
             data = bytes(range(256))
             result = run(binary, "exec", workspace, "--", "sh", "-c",
                          'cat; printf "%s" "$1" >&2; exit 37', "sh", "two ' $ ; *", input=data)
@@ -179,13 +201,18 @@ ForceCommand {wrapper}
             ok(binary, "up", workspace)
             assert ok(binary, "exec", workspace, "--", "cat", "/tmp/fixture-data") == b"persistent\n"
             assert ok(binary, "exec", workspace, "--", "sh", "-c", 'cat ~/.gitconfig') == gitconfig
+            if rust:
+                ok(binary, "exec", workspace, "--", "test", "-f", "remote-checkout-marker")
+                assert ok(binary, "exec", workspace, "--", "./target/debug/hello-sshpod") == b"Hello from sshpod\n"
             if os.environ.get("SSHPOD_TEST_SIGNING") == "1":
                 # The ephemeral agent and both keys live solely in this container.
-                ok(binary, "exec", workspace, "--", "apk", "add", "--no-cache", "git", "openssh-client")
+                if not rust:
+                    ok(binary, "exec", workspace, "--", "apk", "add", "--no-cache", "git", "openssh-client")
                 payload = Path(__file__).with_name("signing.sh").read_bytes()
                 ok(binary, "exec", workspace, "--", "ssh-agent", "sh", "-s", input=payload)
                 assert ok(binary, "exec", workspace, "--", "sh", "-c", 'cat ~/.gitconfig') == gitconfig
             assert (home / ".gitconfig").read_bytes() == client_git
+            assert (remote / ".gitconfig").read_bytes() == server_git
         finally:
             if not cid:
                 # Up can fail after creation. Only clean the labeled fixture ID.
@@ -201,6 +228,10 @@ ForceCommand {wrapper}
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--rust", action="store_true", help="build and test the pinned Rust example")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        test(str(Path(sys.argv[1]).resolve()), Path(temp))
+        test(str(args.binary.resolve()), Path(temp), args.rust)
     print("Passed loopback OpenSSH clone, terminal, streams, exit status, Git configuration and resume")
