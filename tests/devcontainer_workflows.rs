@@ -694,3 +694,93 @@ if [ "$1" = "${INTERRUPT_AFTER:-}" ]; then kill -KILL "$PPID"; fi
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "use just test-integration with @devcontainers/cli on PATH"]
+fn installs_ordered_features_and_tracks_local_inputs() -> Result<()> {
+    let p = Project::new("features")?;
+    let lock = p.dir.join(".devcontainer/devcontainer-lock.json");
+    fs::remove_file(&lock)?;
+    p.up()?;
+    assert_eq!(p.exec(&["color"])?, "my favorite color is green\n");
+    assert_eq!(
+        p.exec(&["cat", "/feature-message"])?,
+        "with two words features project\n"
+    );
+    assert_eq!(
+        p.exec(&["printenv", "FEATURE_BAKED_ENV"])?,
+        "from Feature\n"
+    );
+    let id = p.container_id()?;
+    assert!(p.up()?.contains("reused"));
+    let link = p.dir.join(".devcontainer/check-color/linked-script");
+    std::os::unix::fs::symlink(p.home.join(".gitconfig"), &link)?;
+    let output = p.cli("up", &[]).output()?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("symlink or special file"));
+    fs::remove_file(link)?;
+    fs::write(
+        p.dir.join(".devcontainer/check-color/install.sh"),
+        "#!/bin/sh\nexit 1\n",
+    )?;
+    let result = p.cli("up", &[]).output()?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("configuration drift"));
+    assert_eq!(p.container_id()?, id);
+    assert!(!lock.exists());
+    p.host_config_unchanged()
+}
+
+#[test]
+#[ignore = "needs the upstream Dev Container CLI, Podman and a registry"]
+fn installs_ordered_features_with_a_frozen_lockfile_and_checks_runtime_metadata() -> Result<()> {
+    let p = Project::from_fixture("locked-features", "features")?;
+    let lock = p.dir.join(".devcontainer/devcontainer-lock.json");
+    let original = fs::read(&lock)?;
+    p.up()?;
+    assert_eq!(p.exec(&["color"])?, "my favorite color is green\n");
+    assert_eq!(fs::read(&lock)?, original);
+
+    fs::write(&lock, br#"{"features":{}}"#)?;
+    let stale = format!("stale-{}", p.name);
+    let output = p.command(BINARY).args(["up", &stale]).output()?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Feature build failed"));
+    assert_eq!(fs::read(&lock)?, br#"{"features":{}}"#);
+    fs::write(&lock, &original)?;
+
+    let manifest = p
+        .dir
+        .join(".devcontainer/check-color/devcontainer-feature.json");
+    let mut metadata: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(&fs::read(&manifest)?)?;
+    metadata.insert("privileged".into(), true.into());
+    fs::write(manifest, serde_json::to_vec(&metadata)?)?;
+    let name = format!("rejected-{}", p.name);
+    let output = p.command(BINARY).args(["up", &name]).output()?;
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("unsupported runtime metadata property \"privileged\"")
+    );
+    let podman = p.root.join("bin/podman");
+    assert_eq!(
+        Command::new(&podman)
+            .args(["container", "exists", &format!("sshpod-{name}-local")])
+            .status()?
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        checked(Command::new(&podman).args([
+            "images",
+            "--filter",
+            "reference=localhost/sshpod-feature-*:build",
+            "--format",
+            "{{.ID}}"
+        ]))?,
+        ""
+    );
+    assert_eq!(fs::read(&lock)?, original);
+    p.host_config_unchanged()
+}

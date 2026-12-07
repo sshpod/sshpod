@@ -1,0 +1,11 @@
+{
+    "image": "docker.io/library/alpine@sha256:2d8a11041a92082ba21e364dec73559ce44f1de69b60fa68315f6d3774e59117",
+    "features": {
+        "./check-color": { "message": "with two words ${localWorkspaceFolderBasename}" },
+        "ghcr.io/devcontainers/feature-starter/color@sha256:328da2cc8c0c8008842f4b2e6d205ee865456c42dadace9c84f4d1e620fe1dee": { "favorite": "green" }
+    },
+    "overrideFeatureInstallOrder": [
+        "ghcr.io/devcontainers/feature-starter/color",
+        "./check-color"
+    ]
+}

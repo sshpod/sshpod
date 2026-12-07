@@ -47,6 +47,12 @@ may be combined or rewritten as the prototype evolves.
 - `delete` removes a managed container and its selected provider target while
   keeping the checkout and named volumes.
 
+- Build-time OCI and local Dev Container Features with options, install order,
+  frozen project lockfiles and local input drift detection. Projects using
+  Features need the optional upstream Dev Container CLI on their provider.
+- Dockerfile builds accept Podman layer cache repositories and validated build
+  options for host entries, labels, platform, network, pulling and cache reuse.
+
 - Reproducible Ubuntu, Rust and Dockerfile workflows in `just test-integration`
   with pinned images and disposable Podman storage. The loopback OpenSSH test
   can also clone, build, test and resume the Rust project with `--rust`.
@@ -75,6 +81,6 @@ may be combined or rewritten as the prototype evolves.
 
 ### Known limitations
 
-- Compose execution, Features, port forwarding, advanced build options,
+- Compose execution, Feature-defined runtime metadata, port forwarding, unrestricted build options,
   object-form mounts, and several advanced lifecycle and user behaviors are
   parsed but not yet executed by the runtime.

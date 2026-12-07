@@ -3,6 +3,7 @@ use environment::{
     resolved_container_environment, resolved_mounts, resolved_remote_environment,
     substituted_workspace_folder,
 };
+mod features;
 mod lifecycle;
 mod plan;
 mod startup;
@@ -694,10 +695,9 @@ fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
     {
         unsupported.push("port configuration");
     }
-    if !config.features.declarations.is_empty()
-        || !config.features.override_install_order.is_empty()
+    if config.features.declarations.is_empty() && !config.features.override_install_order.is_empty()
     {
-        unsupported.push("Features");
+        unsupported.push("overrideFeatureInstallOrder without features");
     }
     if config.host_requirements.is_some() {
         unsupported.push("hostRequirements");
@@ -789,8 +789,6 @@ fn is_git_source(source: &str) -> bool {
 mod tests {
     use std::path::PathBuf;
 
-    use anyhow::Context;
-
     use crate::devcontainer::{ConfigOrigin, parse_bytes};
 
     use super::{container_name, ensure_runtime_supported, is_git_source, parse_nested_candidates};
@@ -853,7 +851,7 @@ mod tests {
     }
 
     #[test]
-    fn runtime_gate_accepts_simple_images_and_rejects_parsed_features() -> anyhow::Result<()> {
+    fn runtime_gate_accepts_simple_images_and_feature_builds() -> anyhow::Result<()> {
         let simple = parse_bytes(
             ConfigOrigin::from_path(PathBuf::from("simple.jsonc"), None),
             br#"{"image":"alpine"}"#,
@@ -866,10 +864,7 @@ mod tests {
             br#"{"image":"alpine","features":{"example/feature:1":{}}}"#,
         )?
         .validate()?;
-        let error = ensure_runtime_supported(&features)
-            .err()
-            .context("Features should be rejected by the runtime gate")?;
-        assert!(error.to_string().contains("Features"));
+        ensure_runtime_supported(&features)?;
         Ok(())
     }
 }

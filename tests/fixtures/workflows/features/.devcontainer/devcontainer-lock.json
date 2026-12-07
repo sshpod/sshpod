@@ -1,0 +1,9 @@
+{
+  "features": {
+    "ghcr.io/devcontainers/feature-starter/color@sha256:328da2cc8c0c8008842f4b2e6d205ee865456c42dadace9c84f4d1e620fe1dee": {
+      "version": "1.0.3",
+      "resolved": "ghcr.io/devcontainers/feature-starter/color@sha256:328da2cc8c0c8008842f4b2e6d205ee865456c42dadace9c84f4d1e620fe1dee",
+      "integrity": "sha256:328da2cc8c0c8008842f4b2e6d205ee865456c42dadace9c84f4d1e620fe1dee"
+    }
+  }
+}

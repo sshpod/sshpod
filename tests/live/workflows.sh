@@ -42,4 +42,9 @@ cleanup() {
 trap 'status=$?; cleanup || exit 1; exit "$status"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-cargo test --locked --test devcontainer_workflows -- --ignored --nocapture --test-threads=1
+filters=()
+if ! command -v devcontainer >/dev/null; then
+    echo 'SKIP: Feature installation needs the optional Dev Container CLI on PATH.' >&2
+    filters+=(--skip installs_ordered_features)
+fi
+cargo test --locked --test devcontainer_workflows -- --ignored --nocapture --test-threads=1 "${filters[@]}"

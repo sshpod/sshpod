@@ -1,0 +1,7 @@
+{
+    "id": "check-color",
+    "version": "1.0.0",
+    "name": "Check installed color command",
+    "options": { "message": { "type": "string", "default": "unset" } },
+    "containerEnv": { "FEATURE_BAKED_ENV": "from Feature" }
+}

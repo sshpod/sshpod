@@ -308,6 +308,21 @@ so the runtime planner can apply the specification's path semantics later.
   `--label`, `--network` (none/default/private), `--no-cache` and `--pull`.
   Specify each argument as an array entry. Unsupported flags fail before
   the build starts.
+- For `features`, install the upstream Dev Container CLI on the provider
+  (tested with `npm install --global @devcontainers/cli@0.92.0` and
+  rootless Podman 5.4.2). sshpod calls its build command through the
+  configured Podman executable. A fully qualified OCI reference or a
+  relative directory beneath `.devcontainer` can supply a Feature.
+  Local Feature directories require Bash, GNU tar, coreutils and findutils
+  and must contain only regular files and directories. Options and
+  `overrideFeatureInstallOrder` follow the upstream resolver. The project's
+  existing lockfile is enforced and kept byte-identical. Without a lockfile,
+  use digest-pinned OCI references for repeatable builds.
+- Feature installers run as root during the image build. Review the Feature
+  and its dependencies before starting the project. Image-baked tools and
+  environment variables work. If Feature metadata requests additional
+  runtime behavior such as a mount, capability or lifecycle hook, sshpod
+  reports the unsupported property before creating the workspace container.
 - The default source bind mount targets `/workspaces/<workspace>` or the
   configured `workspaceFolder`. String-form `workspaceMount` and string or object entries in `mounts`
   can override or extend it. Rootless Linux users can specify
@@ -333,6 +348,7 @@ so the runtime planner can apply the specification's path semantics later.
 | Generated Rust Trixie template, source mount, Cargo build/run/test | Passed with offline Cargo | Passed from a remote Git clone |
 | Interactive shell, command exit status, stop/start persistence | Verified with a PTY and the original container ID | Verified with a PTY, Ctrl-C, checkout edits and container state |
 | Dockerfile relative to config, project-root build context, repeat start | Compiled and ran the image binary, retried an invalid Dockerfile, counted builds | Unverified |
+| Ordered OCI and local Features | Checked tool output, options, environment, input drift and lockfile handling | Unverified |
 | Startup hooks and an additional named volume | Traced all five hooks across creation, reuse and restart. A second container read the volume while the workspace was stopped. | Full sequence and volume unverified |
 | Git signing settings across repeated workspace access | Compared host and container Git config bytes | Compared config bytes and exercised native signing with a disposable in-container agent |
 
@@ -398,7 +414,7 @@ interrupted, run the same rebuild command from the same client configuration
 to recover. It reports whether it restored the old container or finished
 cleaning up an already committed replacement.
 
-Current runtime exclusions include Compose, Features, generic `runArgs`,
+Current runtime exclusions include Compose, Feature-defined runtime properties, generic `runArgs`,
 port forwarding, `waitFor`, user UID updates, and environment
 probing. Secrets metadata and unknown extensions remain inert.
 
@@ -444,7 +460,7 @@ distinguish automated loopback SSH coverage from the separate-host Rust run.
 - [x] Use distinct non-root container and session users with a writable checkout across a restart
 - [ ] `forwardPorts`
 - [ ] `portsAttributes`
-- [ ] `features`
+- [x] Install build-time OCI and local Features with options and explicit install order
 - [x] Expose project `customizations` as JSON for the consuming tool
 - [x] Resolve the seven Dev Container variables in supported runtime settings and tool customizations
 
@@ -500,7 +516,9 @@ Run `just test-integration` for the Ubuntu, Rust, Dockerfile and lifecycle tests
 This opt-in suite starts with an empty, private Podman store. It needs Linux,
 registry access, disk space for the images, util-linux `script`, and GNU
 `timeout`. It removes its containers, images and temporary projects on success
-or failure. An unavailable local Podman runtime prints a skip reason.
+or failure. An unavailable local Podman runtime prints a skip reason. The
+Feature cases additionally require `devcontainer` on PATH and access to GHCR
+and Docker Hub. The suite reports their skip when the CLI is unavailable.
 
 The additional opt-in Alpine runtime tests use the normal rootless Podman store. The OpenSSH test
 also requires Python 3, Git, OpenSSH client/server tools and available loopback

@@ -24,6 +24,8 @@ use crate::{
 #[derive(Serialize)]
 pub(super) struct CreationPlan<'a> {
     image: Image,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    features: Option<super::features::FeaturePlan<'a>>,
     pub(super) mounts: Vec<String>,
     pub(super) environment: BTreeMap<String, String>,
     pub(super) user: Option<&'a str>,
@@ -136,6 +138,7 @@ impl<'a> CreationPlan<'a> {
         let hooks = &config.lifecycle;
         Ok(Self {
             image,
+            features: super::features::FeaturePlan::resolve(executor, project, resolve)?,
             mounts,
             environment,
             user: config.environment.container_user.as_deref(),
@@ -189,7 +192,7 @@ impl<'a> CreationPlan<'a> {
     }
 
     pub(super) fn image(&self, executor: &Executor) -> Result<String> {
-        match &self.image {
+        let base = match &self.image {
             Image::Registry(image) => Ok(image.clone()),
             Image::Dockerfile {
                 file,
@@ -208,6 +211,11 @@ impl<'a> CreationPlan<'a> {
                 cache_from,
                 options,
             ),
+        }?;
+        if let Some(features) = &self.features {
+            features.build(executor, &base)
+        } else {
+            Ok(base)
         }
     }
 }
