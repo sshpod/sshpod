@@ -614,9 +614,6 @@ fn is_nested_config_path(path: &str) -> bool {
     )
 }
 
-/// Keep schema support separate from runtime support. Parsing a valid Dev
-/// Container configuration must not silently discard behavior that the current
-/// Podman orchestration layer cannot honor yet.
 fn supported_user_namespace(args: &[String]) -> bool {
     let [option] = args else {
         return args.is_empty();
@@ -635,6 +632,9 @@ fn supported_user_namespace(args: &[String]) -> bool {
     })
 }
 
+/// Keep schema support separate from runtime support. Parsing a valid Dev
+/// Container configuration must not silently discard behavior that the current
+/// Podman orchestration layer cannot honor yet.
 fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
     let mut unsupported = Vec::new();
 
