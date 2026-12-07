@@ -34,6 +34,8 @@ pub fn new() -> Command {
         .subcommand(workspace_command("ssh", "Open a shell in a running workspace", false))
         .subcommand(workspace_command("status", "Inspect a workspace target", false))
         .subcommand(workspace_command("delete", "Remove the workspace container and target binding; keep the checkout and volumes", false))
+        .subcommand(workspace_command("customizations", "Print project tool customizations as JSON", false)
+            .arg(Arg::new("tool").long("tool").value_name("NAME")))
         .subcommand(provider_command())
         .subcommand(Command::new("doctor").about(
             "Check that the local Podman CLI can run and report its version",

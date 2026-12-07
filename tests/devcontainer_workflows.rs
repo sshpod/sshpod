@@ -473,3 +473,63 @@ fn delete_removes_only_one_target_and_preserves_its_data() -> Result<()> {
     assert!(!checked(p.command(BINARY).arg("list"))?.contains(&p.name));
     Ok(())
 }
+
+#[test]
+#[ignore = "use just test-integration for an isolated Podman store"]
+fn exposes_resolved_tool_settings_and_uses_the_same_id_in_hooks_and_sessions() -> Result<()> {
+    let p = Project::from_fixture("vars", "ubuntu")?;
+    let path = p.dir.join(".devcontainer/devcontainer.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let fields = config.as_object_mut().context("expected fixture object")?;
+    fields.insert(
+        "remoteUser".into(),
+        "${localEnv:SSHPOD_FIXTURE_UID:0}".into(),
+    );
+    fields.insert(
+        "workspaceFolder".into(),
+        "/project/${devcontainerId}".into(),
+    );
+    fields.insert(
+        "remoteEnv".into(),
+        serde_json::json!({"WORK_ID":"${devcontainerId}"}),
+    );
+    fields.insert(
+        "postCreateCommand".into(),
+        serde_json::json!([
+            "sh",
+            "-c",
+            "printf '%s' \"$1\" > named-id; printf '%s' \"$2\" > source-path",
+            "sh",
+            "${devcontainerId}",
+            "${localWorkspaceFolder}"
+        ]),
+    );
+    fields.insert("customizations".into(),serde_json::json!({
+        "demo":{"nested":[{"id":"${devcontainerId}","folder":"${containerWorkspaceFolder}"}],"enabled":true}
+    }));
+    fs::write(path, serde_json::to_vec(&config)?)?;
+    p.up()?;
+    let id = fs::read_to_string(p.dir.join("named-id"))?;
+    assert_eq!(id.len(), 64);
+    assert_eq!(p.exec(&["printenv", "WORK_ID"])?.trim(), id);
+    assert_eq!(
+        fs::read_to_string(p.dir.join("source-path"))?,
+        p.dir.display().to_string()
+    );
+    checked(&mut p.cli("down", &[]))?;
+    let settings: serde_json::Value =
+        serde_json::from_str(&checked(&mut p.cli("customizations", &["--tool", "demo"]))?)?;
+    assert_eq!(
+        settings,
+        serde_json::json!({"nested":[{"id":id,"folder":format!("/project/{id}")}],"enabled":true})
+    );
+    assert!(
+        !p.cli("customizations", &["--tool", "absent"])
+            .output()?
+            .status
+            .success()
+    );
+    p.up()?;
+    assert_eq!(p.exec(&["printenv", "WORK_ID"])?.trim(), id);
+    Ok(())
+}

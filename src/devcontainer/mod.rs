@@ -35,7 +35,7 @@ pub use parser::{load_candidate, parse_bytes};
 pub use port::{
     AppPort, AutoForwardAction, ForwardPort, PortAttributes, PortProtocol, RawForwardPort,
 };
-pub(crate) use variables::substitute;
+pub(crate) use variables::Variables;
 
 /// Parse JSONC into the schema-shaped model without applying semantic defaults.
 ///

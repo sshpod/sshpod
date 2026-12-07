@@ -1,3 +1,4 @@
+pub mod customizations;
 pub mod delete;
 pub mod doctor;
 pub mod down;
@@ -43,6 +44,12 @@ pub enum Action {
     Shell {
         workspace: String,
         provider: Option<String>,
+    },
+    /// Print tool-specific settings from the selected project.
+    Customizations {
+        workspace: String,
+        provider: Option<String>,
+        tool: Option<String>,
     },
     /// Show configured providers.
     ProviderList,

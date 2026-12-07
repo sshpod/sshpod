@@ -73,14 +73,13 @@ impl<'a> CreationPlan<'a> {
             workspace,
         )?;
         let resolve = |value: &str| {
-            devcontainer::substitute(
-                value,
-                &source,
-                &folder,
+            devcontainer::Variables {
+                source: &source,
+                folder: &folder,
                 workspace,
-                |key| executor.environment(key),
-                None,
-            )
+                provider: executor.provider_name(),
+            }
+            .substitute(value, |key| executor.environment(key), None)
         };
         let image = match &config.source {
             ContainerSource::Image(reference) => {

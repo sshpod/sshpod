@@ -6,6 +6,8 @@ use environment::{
 mod lifecycle;
 mod plan;
 mod startup;
+mod substitution;
+pub(crate) use substitution::customizations;
 mod status;
 pub(crate) use status::status;
 mod removal;
@@ -147,6 +149,7 @@ pub(crate) fn up(
         &source,
         requested_devcontainer,
         target.devcontainer.as_deref(),
+        workspace_name,
     )?;
     ensure_runtime_supported(project.config())?;
     podman::check_available(&executor)?;
@@ -442,11 +445,17 @@ fn load_project(
     source: &str,
     requested: Option<&str>,
     persisted: Option<&str>,
+    workspace: &str,
 ) -> Result<Project> {
-    match executor.provider() {
+    let mut project = match executor.provider() {
         Provider::Local { .. } => load_local_project(source, requested, persisted),
         Provider::Ssh { .. } => load_remote_project(executor, source, requested, persisted),
-    }
+    }?;
+    let config = match &mut project {
+        Project::Local { config, .. } | Project::Remote { config, .. } => config,
+    };
+    substitution::resolve_project_fields(config, executor, source, workspace)?;
+    Ok(project)
 }
 
 fn load_local_project(
@@ -777,6 +786,29 @@ mod tests {
     use crate::devcontainer::{ConfigOrigin, parse_bytes};
 
     use super::{container_name, ensure_runtime_supported, is_git_source, parse_nested_candidates};
+
+    #[test]
+    fn accepts_only_bounded_numeric_keep_id_mappings() {
+        for invalid in [
+            "--userns=host",
+            "--userns=keep-id:uid=1,gid=2,size=3",
+            "--userns=keep-id:uid=,gid=2",
+            "--userns=keep-id:uid=-1,gid=2",
+            "--userns=keep-id:uid=4294967296,gid=0",
+        ] {
+            assert!(
+                !super::supported_user_namespace(&[invalid.into()]),
+                "{invalid}"
+            );
+        }
+        assert!(!super::supported_user_namespace(&[
+            "--userns=keep-id".into(),
+            "--privileged".into()
+        ]));
+        assert!(super::supported_user_namespace(&[
+            "--userns=keep-id:uid=1234,gid=5678".into()
+        ]));
+    }
 
     #[test]
     fn deterministic_container_names_include_provider() {

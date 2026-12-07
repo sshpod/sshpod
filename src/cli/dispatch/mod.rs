@@ -34,6 +34,11 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
         }),
+        Some(("customizations", args)) => Ok(Action::Customizations {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            tool: args.get_one::<String>("tool").cloned(),
+        }),
         Some(("provider", arguments)) => provider_action(arguments),
         Some(("doctor", _)) => Ok(Action::Doctor),
         Some((name, _)) => bail!("unsupported command: {name}"),

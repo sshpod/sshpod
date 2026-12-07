@@ -39,7 +39,13 @@ pub(crate) fn enter(
         target.provider_name
     );
     let source = checkout_path(&executor, workspace, &target)?;
-    let project = load_project(&executor, &source, None, target.devcontainer.as_deref())?;
+    let project = load_project(
+        &executor,
+        &source,
+        None,
+        target.devcontainer.as_deref(),
+        workspace,
+    )?;
     let config = project.config();
     let folder = match container.folder {
         Some(folder) => folder,

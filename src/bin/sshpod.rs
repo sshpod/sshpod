@@ -32,6 +32,13 @@ fn main() -> Result<()> {
             workspace,
             provider,
         } => cli::actions::status::execute(&workspace, provider.as_deref()),
+        cli::actions::Action::Customizations {
+            workspace,
+            provider,
+            tool,
+        } => {
+            cli::actions::customizations::execute(&workspace, provider.as_deref(), tool.as_deref())
+        }
         cli::actions::Action::ProviderList => cli::actions::provider::list(),
         cli::actions::Action::ProviderAdd {
             name,

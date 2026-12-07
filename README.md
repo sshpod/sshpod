@@ -185,6 +185,7 @@ sshpod provider list
 sshpod provider add <name> --type local [--podman <command>]
 sshpod provider add <name> --type ssh --host <ssh-config-host> [--podman <command>] [--ssh-arg <arg>]...
 sshpod provider delete <name>
+sshpod customizations <workspace> [--provider <name>] [--tool <tool-name>]
 sshpod doctor
 ```
 
@@ -317,6 +318,22 @@ advertises `remoteUser: vscode` this way, while its OCI user is root. Specify
 `remoteUser` in the project config when the session needs a particular user, and
 ensure that user can write the bind mount. [Fixture sources and exact digests](tests/fixtures/workflows/README.md)
 
+### Variables and tool settings
+
+The planner resolves `${localWorkspaceFolder}`, `${containerWorkspaceFolder}`,
+their `Basename` variants, `${localEnv:NAME}` and `${devcontainerId}`.
+The ID identifies a workspace, provider and checkout and survives rebuilds.
+Session environment values can also use `${containerEnv:NAME}`. An unset
+environment variable expands to an empty string or to the fallback after a
+second colon. Substitution preserves argument boundaries in array-form hooks.
+Use that form when a value can contain whitespace or shell syntax. Shell-form
+hooks accept simple substituted words and preserve native shell expressions.
+
+Tool settings belong to the client that consumes them. For example, run
+`sshpod customizations myproject --tool vscode` to print that project's
+resolved VS Code settings as JSON. Omit `--tool` to print all project tool
+namespaces. This command also works when the container is stopped.
+
 ### Configuration changes
 
 New containers carry a SHA-256 fingerprint of creation settings, including
@@ -334,7 +351,7 @@ take effect on the next session. Automated replacement is a future feature.
 
 Current runtime exclusions include Compose, Features, generic `runArgs`,
 port forwarding, `waitFor`, user UID updates, and environment
-probing. Customizations, secrets metadata and unknown extensions remain inert.
+probing. Secrets metadata and unknown extensions remain inert.
 
 ## Direction and scope
 
@@ -379,8 +396,8 @@ distinguish automated loopback SSH coverage from the separate-host Rust run.
 - [ ] `forwardPorts`
 - [ ] `portsAttributes`
 - [ ] `features`
-- [ ] `customizations`
-- [ ] Full Dev Container variable substitution
+- [x] Expose project `customizations` as JSON for the consuming tool
+- [x] Resolve the seven Dev Container variables in supported runtime settings and tool customizations
 
 ### Lifecycle
 

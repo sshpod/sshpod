@@ -15,14 +15,13 @@ pub(super) fn substituted_workspace_folder(
 ) -> Result<String> {
     let default = format!("/workspaces/{}", sanitize(workspace));
     let value = config.workspace.folder.as_deref().unwrap_or(&default);
-    devcontainer::substitute(
-        value,
+    devcontainer::Variables {
         source,
-        &default,
+        folder: &default,
         workspace,
-        |key| executor.environment(key),
-        None,
-    )
+        provider: executor.provider_name(),
+    }
+    .substitute(value, |key| executor.environment(key), None)
 }
 
 pub(super) fn resolved_mounts(
@@ -37,14 +36,13 @@ pub(super) fn resolved_mounts(
         "workspace source paths containing commas are not supported yet"
     );
     let resolve = |value: &str| {
-        devcontainer::substitute(
-            value,
+        devcontainer::Variables {
             source,
-            workspace_folder,
+            folder: workspace_folder,
             workspace,
-            |key| executor.environment(key),
-            None,
-        )
+            provider: executor.provider_name(),
+        }
+        .substitute(value, |key| executor.environment(key), None)
     };
     let workspace_mount = if let Some(mount) = &config.workspace.mount {
         resolve(mount)?
@@ -64,7 +62,7 @@ pub(super) fn resolved_mounts(
                 let field = |s: &str| -> Result<String> {
                     let resolved = resolve(s)?;
                     ensure!(
-                        !resolved.contains([',', '"', '\n', '\r']) && !resolved.is_empty(),
+                        !resolved.contains([',', '"', '\n', '\r', '\0']) && !resolved.is_empty(),
                         "invalid object mount field: empty value or unsupported CSV character"
                     );
                     Ok(resolved)
@@ -111,14 +109,13 @@ pub(super) fn resolved_container_environment(
         .map(|(key, value)| {
             Ok((
                 key.clone(),
-                devcontainer::substitute(
-                    value,
+                devcontainer::Variables {
                     source,
-                    workspace_folder,
+                    folder: workspace_folder,
                     workspace,
-                    |key| executor.environment(key),
-                    None,
-                )?,
+                    provider: executor.provider_name(),
+                }
+                .substitute(value, |key| executor.environment(key), None)?,
             ))
         })
         .collect()
@@ -155,11 +152,14 @@ pub(super) fn resolved_remote_environment(
                 value
                     .as_deref()
                     .map(|value| {
-                        devcontainer::substitute(
-                            value,
+                        devcontainer::Variables {
                             source,
-                            workspace_folder,
+                            folder: workspace_folder,
                             workspace,
+                            provider: executor.provider_name(),
+                        }
+                        .substitute(
+                            value,
                             |key| executor.environment(key),
                             Some(&container_env),
                         )
@@ -206,7 +206,15 @@ mod tests {
                 "type=volume,target=/anonymous"
             ]
         );
-        assert!(mounts("/cache,other=value").is_err());
+        for path in [
+            "/cache,other=value",
+            "/quote\"",
+            "/line\nnext",
+            "/nul\0",
+            "",
+        ] {
+            assert!(mounts(path).is_err(), "{path:?}");
+        }
         assert!(mounts("relative").is_err());
         Ok(())
     }
