@@ -27,4 +27,6 @@ CLI-generated lockfile pin the artifact. The source inspected was
 The local `check-color` Feature is an sshpod fixture. Its installer checks
 that the OCI Feature is already installed, receives an option containing
 spaces, and writes a marker. It also defines an image environment variable.
-The live tests exercise both frozen-lockfile and lockfile-free builds.
+The live tests exercise both frozen-lockfile and lockfile-free builds. The
+frozen-lockfile test generates a Dockerfile from the same pinned Alpine image
+and verifies the Dockerfile marker and the installed Feature in one container.

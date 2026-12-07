@@ -383,7 +383,7 @@ so the runtime planner can apply the specification's path semantics later.
 | Generated Rust Trixie template, source mount, Cargo build/run/test | Passed with offline Cargo | Passed from a remote Git clone |
 | Interactive shell, command exit status, stop/start persistence | Verified with a PTY and the original container ID | Verified with a PTY, Ctrl-C, checkout edits and container state |
 | Dockerfile relative to config, project-root build context, repeat start | Compiled and ran the image binary, retried an invalid Dockerfile, counted builds | Unverified |
-| Ordered OCI and local Features | Checked tool output, options, environment, input drift and lockfile handling | Unverified |
+| Ordered OCI and local Features | Checked image and Dockerfile builds, options, environment, input drift and frozen lockfiles | Unverified |
 | Startup hooks and an additional named volume | Traced all five hooks across creation, reuse and restart. A second container read the volume while the workspace was stopped. | Full sequence and volume unverified |
 | Foreground loopback TCP forwarding, port conflicts, binary streams and shutdown | Verified via BusyBox in Alpine and socat in the pinned Rust image | Verified via both images through OpenSSH |
 | Git signing settings across repeated workspace access | Compared host and container Git config bytes | Compared config bytes and exercised native signing with a disposable in-container agent |

@@ -733,11 +733,27 @@ fn installs_ordered_features_and_tracks_local_inputs() -> Result<()> {
 
 #[test]
 #[ignore = "needs the upstream Dev Container CLI, Podman and a registry"]
-fn installs_ordered_features_with_a_frozen_lockfile_and_checks_runtime_metadata() -> Result<()> {
+fn installs_ordered_features_on_a_dockerfile_with_a_frozen_lockfile() -> Result<()> {
     let p = Project::from_fixture("locked-features", "features")?;
+    let config_dir = p.dir.join(".devcontainer");
+    let config_file = config_dir.join("devcontainer.json");
+    let mut config: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(&fs::read(&config_file)?)?;
+    let base = config.remove("image").context("missing fixture image")?;
+    let base = base.as_str().context("invalid fixture image")?;
+    fs::write(
+        config_dir.join("Dockerfile"),
+        format!("FROM {base}\nRUN echo from-dockerfile > /base-marker\n"),
+    )?;
+    config.insert(
+        "build".into(),
+        serde_json::json!({"dockerfile":"Dockerfile"}),
+    );
+    fs::write(config_file, serde_json::to_vec(&config)?)?;
     let lock = p.dir.join(".devcontainer/devcontainer-lock.json");
     let original = fs::read(&lock)?;
     p.up()?;
+    assert_eq!(p.exec(&["cat", "/base-marker"])?, "from-dockerfile\n");
     assert_eq!(p.exec(&["color"])?, "my favorite color is green\n");
     assert_eq!(fs::read(&lock)?, original);
 
