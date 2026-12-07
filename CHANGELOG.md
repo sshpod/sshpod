@@ -15,8 +15,7 @@ may be combined or rewritten as the prototype evolves.
 - Map rootless host ownership to explicit container UID and GID values with
   `--userns=keep-id:uid=…,gid=…`. Named lifecycle commands run concurrently.
   Interactive shell attachments run `postAttachCommand`.
-- Dockerfile builds accept Podman layer cache repositories and selected build
-  options. Workspace creation accepts object-form bind and volume mounts.
+- Workspace creation accepts object-form bind and volume mounts.
   Sessions and container hooks can unset an inherited environment variable.
 
 - Repeated `up` reuses running containers, resumes incomplete hooks, and
@@ -85,5 +84,5 @@ may be combined or rewritten as the prototype evolves.
 ### Known limitations
 
 - Compose execution, Feature-defined runtime metadata, unrestricted build options,
-  object-form mounts, and several advanced lifecycle and user behaviors are
-  parsed but not yet executed by the runtime.
+  automatic UID updates, environment probing and GUI port actions are outside
+  the supported runtime subset.

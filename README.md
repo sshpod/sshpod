@@ -377,30 +377,23 @@ so the runtime planner can apply the specification's path semantics later.
 
 ### Runtime compatibility matrix
 
-| Scenario | Local rootless Linux Podman | System OpenSSH to loopback Podman |
-| --- | --- | --- |
-| Generated Ubuntu Noble template, pinned image | Started and checked OS identity | Unverified |
-| Generated Rust Trixie template, source mount, Cargo build/run/test | Passed with offline Cargo | Passed from a remote Git clone |
-| Interactive shell, command exit status, stop/start persistence | Verified with a PTY and the original container ID | Verified with a PTY, Ctrl-C, checkout edits and container state |
-| Dockerfile relative to config, project-root build context, repeat start | Compiled and ran the image binary, retried an invalid Dockerfile, counted builds | Unverified |
-| Ordered OCI and local Features | Checked image and Dockerfile builds, options, environment, input drift and frozen lockfiles | Unverified |
-| Startup hooks and an additional named volume | Traced all five hooks across creation, reuse and restart. A second container read the volume while the workspace was stopped. | Full sequence and volume unverified |
-| Foreground loopback TCP forwarding, port conflicts, binary streams and shutdown | Verified via BusyBox in Alpine and socat in the pinned Rust image | Verified via both images through OpenSSH |
-| Git signing settings across repeated workspace access | Compared host and container Git config bytes | Compared config bytes and exercised native signing with a disposable in-container agent |
+| Scenario | Local Podman | Loopback OpenSSH | Separate SSH host |
+| --- | --- | --- | --- |
+| Generated Ubuntu Noble image | Started and checked OS identity | — | — |
+| Rust Trixie, source bind mount, offline Cargo build/run/test | Passed | Passed from a remote clone | Passed from a clone and a synchronized project |
+| Interactive terminal, exit status, stop/start | PTY and persistent container ID | PTY, Ctrl-C, remote edits and container state | PTY, Ctrl-C, edits and compiled binary survived restart |
+| Dockerfile build | Tested relative paths, project-root context, reuse and invalid Dockerfile recovery | — | Built a Dockerfile and read a marker created by the build |
+| Ordered OCI and local Features | Tested image and Dockerfile bases, options, frozen locks and drift | — | Tested frozen lock, build order, environment, restart and changed options on rebuild |
+| Lifecycle hooks and named volumes | Checked ordering, concurrent hooks, attachment and volume persistence | — | Volume and source survived rollback, replacement and deletion |
+| Explicit rebuild and delete | Recovered after failed hooks, competing creation and interrupted swaps | Tested replacement and removal | Restored original ID on failure and promoted a new ID on success |
+| Foreground TCP forwarding | BusyBox and socat, binary streams, conflict handling and shutdown | Same checks through OpenSSH | Binary round trip over a loopback-only listener |
+| Git signing across sessions | Compared host and container Git configuration bytes | Compared configuration and signed with a disposable container agent | Checked Git configuration with agent forwarding disabled |
 
-The table covers the automated Linux amd64 suites. A separate Debian 13 amd64
-host also passed the Rust workflow over OpenSSH with rootless Podman 5.4.2.
-The host cloned the project and pulled the pinned image. The `vscode` user
-built, ran and tested the app, opened a PTY and interrupted a command with
-Ctrl-C. Restarting preserved the container ID, a remote source edit and the
-compiled binary. A separate run on that host synchronized an uncommitted
-project, exercised different numeric user and group IDs, and verified that a
-failed rebuild restored the original container. A successful rebuild and
-subsequent deletion preserved the checkout and named volume. Both runs checked
-Git configuration preservation with agent forwarding disabled. Arm64 runtime
-behavior remains unverified.
+These runs used Linux amd64 and rootless Podman. The separate host ran Debian
+13 and Podman 5.4.2. A dash indicates that the scenario was not exercised on
+that target. Arm64 runtime behavior remains unverified.
 
-The fixtures exercise the software already installed in the images. sshpod warns
+For base images with preinstalled development tools, sshpod warns
 when a container carries a `devcontainer.metadata` image label. It does not merge
 the label's defaults, hooks or security options. For example, the Rust image
 advertises `remoteUser: vscode` this way, while its OCI user is root. Specify
@@ -428,7 +421,8 @@ namespaces. This command also works when the container is stopped.
 New containers carry a SHA-256 fingerprint of creation settings, including
 the image reference or Dockerfile path, contents, context path, arguments and
 stage, resolved mounts, workspace folder, container environment and user,
-user namespace mode and creation hooks. A mismatch stops `up` and preserves
+user namespace mode and creation hooks. Feature settings, the lockfile and local
+Feature contents also participate in the fingerprint. A mismatch stops `up` and preserves
 the current container. Restore the creation settings to resume, or run
 `sshpod rebuild myproject --provider sandbox` to apply the changes. Older
 managed containers can still be resumed with a warning that their compatibility could not be verified.
@@ -570,6 +564,16 @@ python3 tests/live/openssh.py target/debug/sshpod --sync
 python3 -B tests/live/openssh.py target/debug/sshpod --forward
 python3 -B tests/live/openssh.py target/debug/sshpod --rust --forward
 SSHPOD_TEST_SIGNING=1 python3 tests/live/openssh.py target/debug/sshpod --rust
+```
+
+To exercise the combined Dockerfile, Feature, source-sync and TCP workflow on a
+separate host that you authorize for testing, run the command below. The host
+needs rootless Podman, Git and the Dev Container CLI described above. The test
+creates a unique checkout and container, removes them after the run and leaves
+Podman's image cache available for subsequent builds.
+
+```sh
+python3 -B tests/live/remote_features.py target/debug/sshpod --host sandbox
 ```
 
 The `--rust` run uses the pinned Rust project and its preinstalled Git and
