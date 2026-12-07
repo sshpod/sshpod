@@ -29,6 +29,9 @@ pub fn new() -> Command {
             "Stop a workspace without deleting it",
             false,
         ))
+        .subcommand(workspace_command("exec", "Run a command in a running workspace", false)
+            .arg(Arg::new("command").last(true).required(true).num_args(1..).value_name("COMMAND")))
+        .subcommand(workspace_command("ssh", "Open a shell in a running workspace", false))
         .subcommand(provider_command())
         .subcommand(Command::new("doctor").about(
             "Check that the local Podman CLI can run and report its version",

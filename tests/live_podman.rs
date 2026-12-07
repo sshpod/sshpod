@@ -1,4 +1,8 @@
-use std::{fs, path::Path, process, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 struct Cleanup {
     container: String,
@@ -32,9 +36,22 @@ fn run(binary: &str, xdg: &Path, directory: &Path, args: &[&str]) -> anyhow::Res
 #[test]
 #[ignore = "requires a working local Podman runtime and the Alpine image or network access"]
 fn local_image_workspace_vertical_slice() -> anyhow::Result<()> {
-    let workspace = format!("live-{}", process::id());
+    let temp = Command::new("mktemp").arg("-d").output()?;
+    anyhow::ensure!(temp.status.success(), "could not create test directory");
+    let directory = PathBuf::from(String::from_utf8(temp.stdout)?.trim());
+    let suffix = directory
+        .file_name()
+        .and_then(|part| part.to_str())
+        .ok_or_else(|| anyhow::anyhow!("invalid temporary directory"))?;
+    let workspace = format!("live-{}", suffix.to_ascii_lowercase().replace('.', "-"));
     let container = format!("sshpod-{workspace}-local");
-    let directory = std::env::temp_dir().join(format!("sshpod-{workspace}"));
+    let absent = Command::new("podman")
+        .args(["container", "exists", &container])
+        .status()?;
+    anyhow::ensure!(
+        absent.code() == Some(1),
+        "expected a fresh test container name"
+    );
     let xdg = directory.join("xdg");
     let project = directory.join("project");
     let devcontainer = project.join(".devcontainer/devcontainer.json");
@@ -64,6 +81,17 @@ fn local_image_workspace_vertical_slice() -> anyhow::Result<()> {
         &["provider", "add", "local", "--type", "local"],
     )?;
     run(binary, &xdg, &project, &["up", &workspace])?;
+    let directory = run(binary, &xdg, &project, &["exec", &workspace, "--", "pwd"])?;
+    assert_eq!(directory.trim(), format!("/workspaces/{workspace}"));
+    assert_eq!(
+        run(
+            binary,
+            &xdg,
+            &project,
+            &["exec", &workspace, "--", "printf", "%s", "two words"]
+        )?,
+        "two words"
+    );
     let listed = run(binary, &xdg, &project, &[])?;
     anyhow::ensure!(listed.contains(&format!("{workspace}\tlocal\trunning:local")));
     run(binary, &xdg, &project, &["down", &workspace])?;

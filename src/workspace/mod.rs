@@ -1,5 +1,7 @@
 mod lifecycle;
 mod selection;
+mod session;
+pub(crate) use session::enter;
 
 use std::{
     collections::BTreeMap,
@@ -372,17 +374,27 @@ fn insert_target(config: &mut Config, workspace: &str, provider: &str, source: &
         );
 }
 
+fn checkout_path(executor: &Executor, workspace: &str, target: &ResolvedTarget) -> Result<String> {
+    if matches!(target.provider, Provider::Ssh { .. }) && is_git_source(&target.source) {
+        let home = executor.run("pwd", &[])?;
+        return Ok(format!(
+            "{home}/.local/share/sshpod/workspaces/{}-{}",
+            sanitize(workspace),
+            sanitize(&target.provider_name)
+        ));
+    }
+    Ok(target.source.clone())
+}
+
 fn prepare_source(executor: &Executor, workspace: &str, target: &ResolvedTarget) -> Result<String> {
     match target.provider {
         Provider::Local { .. } => Ok(target.source.clone()),
         Provider::Ssh { .. } if is_git_source(&target.source) => {
-            let home = executor.run("pwd", &[])?;
-            let parent = join_path(&home, ".local/share/sshpod/workspaces");
-            let destination = format!(
-                "{parent}/{}-{}",
-                sanitize(workspace),
-                sanitize(&target.provider_name)
-            );
+            let destination = checkout_path(executor, workspace, target)?;
+            let parent = Path::new(&destination)
+                .parent()
+                .and_then(Path::to_str)
+                .context("invalid checkout path")?;
             let probe = executor.run_status(
                 "git",
                 &[
@@ -393,7 +405,7 @@ fn prepare_source(executor: &Executor, workspace: &str, target: &ResolvedTarget)
                 ],
             )?;
             if !probe.status.success() {
-                executor.run("mkdir", &["-p".to_owned(), parent.clone()])?;
+                executor.run("mkdir", &["-p".to_owned(), parent.to_owned()])?;
                 executor.run(
                     "git",
                     &[

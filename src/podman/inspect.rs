@@ -1,0 +1,67 @@
+use std::collections::BTreeMap;
+
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+
+use super::commands::container_exists;
+use crate::provider::Executor;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Inspection {
+    id: String,
+    state: State,
+    config: Config,
+}
+
+#[derive(Deserialize)]
+struct State {
+    #[serde(rename = "Status")]
+    status: String,
+}
+
+#[derive(Deserialize)]
+struct Config {
+    #[serde(rename = "Labels")]
+    labels: Option<BTreeMap<String, String>>,
+}
+
+pub(crate) struct ManagedContainer {
+    pub(crate) id: String,
+    pub(crate) status: String,
+}
+
+pub(crate) fn managed_container(
+    executor: &Executor,
+    name: &str,
+    workspace: &str,
+) -> Result<Option<ManagedContainer>> {
+    if !container_exists(executor, name)? {
+        return Ok(None);
+    }
+    let output = executor.run(
+        &executor.provider().podman(),
+        &["container".into(), "inspect".into(), name.into()],
+    )?;
+    let [inspection]: [Inspection; 1] =
+        serde_json::from_str(&output).context("invalid Podman container inspection")?;
+    let labels = inspection.config.labels.unwrap_or_default();
+    for (key, value) in [
+        ("sshpod.managed", "true"),
+        ("sshpod.workspace", workspace),
+        ("sshpod.provider", executor.provider_name()),
+    ] {
+        ensure!(
+            labels.get(key).is_some_and(|label| label == value),
+            "container {name:?} is unmanaged or belongs to another workspace/provider"
+        );
+    }
+    ensure!(
+        inspection.id.len() == 64 && inspection.id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid Podman container ID"
+    );
+    Ok(Some(ManagedContainer {
+        id: inspection.id,
+        status: inspection.state.status,
+    }))
+}

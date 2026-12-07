@@ -13,6 +13,16 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
         None | Some(("list", _)) => Ok(Action::List),
         Some(("up", arguments)) => workspace_action(arguments, true),
         Some(("down", arguments)) => workspace_action(arguments, false),
+        Some(("exec", args)) => Ok(Action::Exec {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            command: args.get_many::<String>("command").context("missing command after --")?.cloned().collect(),
+        }),
+        Some(("ssh", args)) => Ok(Action::Exec {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            command: vec!["/bin/sh".into(), "-c".into(), r#"if [ -n "${SHELL:-}" ] && [ -x "$SHELL" ]; then exec "$SHELL"; elif command -v bash >/dev/null 2>&1; then exec bash; else exec /bin/sh; fi"#.into()],
+        }),
         Some(("provider", arguments)) => provider_action(arguments),
         Some(("doctor", _)) => Ok(Action::Doctor),
         Some((name, _)) => bail!("unsupported command: {name}"),

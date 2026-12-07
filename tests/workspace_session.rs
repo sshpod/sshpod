@@ -1,0 +1,146 @@
+use anyhow::{Context, Result, ensure};
+use std::{
+    fs,
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const GIT: &str = "[user]\n\tsigningkey = ssh-ed25519 fixture-public\n[gpg \"ssh\"]\n\tprogram = /usr/bin/ssh-keygen\n\tallowedSignersFile = ~/.config/git/signers\n";
+
+struct Fixture(PathBuf);
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn script(path: &Path, contents: &str) -> Result<()> {
+    fs::write(path, contents)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+impl Fixture {
+    fn new() -> Result<Self> {
+        let out = Command::new("mktemp").args(["-d"]).output()?;
+        ensure!(out.status.success(), "mktemp failed");
+        let f = Self(PathBuf::from(String::from_utf8(out.stdout)?.trim()));
+        let dir = &f.0;
+        fs::create_dir_all(dir.join("sshpod"))?;
+        fs::create_dir(dir.join("project"))?;
+        fs::write(dir.join(".gitconfig"), GIT)?;
+        fs::write(
+            dir.join("project/.devcontainer.json"),
+            r#"{"image":"alpine","workspaceFolder":"/work tree","remoteUser":"developer","remoteEnv":{"MODE":"hi there"}}"#,
+        )?;
+        script(
+            &dir.join("ssh"),
+            r#"#!/bin/sh
+[ "$1" = "-i" ] && [ "$2" = "identity file" ] && [ "$3" = "-T" ] && [ "$4" = "--" ] && [ "$5" = "my-alias" ] || exit 98
+exec /bin/sh -c "$6"
+"#,
+        )?;
+        script(
+            &dir.join("custom podman"),
+            r#"#!/bin/sh
+case "$1 $2" in
+'container exists') [ "$STATE" != missing ];;
+'container inspect') printf '[{"Id":"%s","State":{"Status":"%s"},"Config":{"Labels":{"sshpod.managed":"%s","sshpod.workspace":"demo","sshpod.provider":"%s"}}}]' "$CID" "$STATE" "$MANAGED" "$TARGET";;
+'exec -i')
+ shift 2
+ [ "$1" = --workdir ] && [ "$2" = "/work tree" ] && [ "$3" = --user ] && [ "$4" = developer ] && [ "$5" = --env ] && [ "$6" = 'MODE=hi there' ] && [ "$7" = "$CID" ] || exit 93
+ shift 7
+ exec "$@";;
+*) exit 99;;
+esac
+"#,
+        )?;
+        let root = dir.display();
+        fs::write(
+            dir.join("sshpod/config.yaml"),
+            format!(
+                "providers:\n  local:\n    type: local\n    podman: '{root}/custom podman'\n  remote:\n    type: ssh\n    host: my-alias\n    sshArgs: ['-i', 'identity file']\n    podman: '{root}/custom podman'\nworkspaces:\n  demo:\n    targets:\n      local:\n        source: '{root}/project'\n      remote:\n        source: '{root}/project'\n"
+            ),
+        )?;
+        Ok(f)
+    }
+    fn command(&self, target: &str) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_sshpod"));
+        c.env("HOME", &self.0)
+            .env("XDG_CONFIG_HOME", &self.0)
+            .env("PATH", format!("{}:/usr/bin:/bin", self.0.display()))
+            .env("CID", ID)
+            .env("STATE", "running")
+            .env("MANAGED", "true")
+            .env("TARGET", target);
+        c
+    }
+}
+
+#[test]
+fn streams_binary_io_and_preserves_status_and_arguments_on_both_transports() -> Result<()> {
+    let f = Fixture::new()?;
+    let arg = "two words ' quote \" $HOME ; * a{b,c} \nλ";
+    for target in ["local", "remote"] {
+        let mut child = f
+            .command(target)
+            .args([
+                "exec",
+                "demo",
+                "--provider",
+                target,
+                "--",
+                "sh",
+                "-c",
+                r#"test "$#" = 2 && test -z "$2" || exit 94; printf '%s' "$1" >&2; cat; exit 37"#,
+                "sh",
+                arg,
+                "",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .context("missing pipe")?
+            .write_all(b"\0\xff\n")?;
+        let Output {
+            status,
+            stdout,
+            stderr,
+        } = child.wait_with_output()?;
+        assert_eq!(
+            status.code(),
+            Some(37),
+            "{}",
+            String::from_utf8_lossy(&stderr)
+        );
+        assert_eq!(stdout, b"\0\xff\n");
+        assert_eq!(stderr, arg.as_bytes());
+    }
+    assert_eq!(fs::read(f.0.join(".gitconfig"))?, GIT.as_bytes());
+    Ok(())
+}
+
+#[test]
+fn refuses_missing_stopped_and_foreign_containers() -> Result<()> {
+    let f = Fixture::new()?;
+    for (state, managed, diagnostic) in [
+        ("exited", "true", "sshpod up"),
+        ("missing", "true", "sshpod up"),
+        ("running", "false", "unmanaged"),
+    ] {
+        let out = f
+            .command("local")
+            .env("STATE", state)
+            .env("MANAGED", managed)
+            .args(["exec", "demo", "--provider", "local", "--", "true"])
+            .output()?;
+        assert!(!out.status.success());
+        assert!(String::from_utf8(out.stderr)?.contains(diagnostic));
+    }
+    Ok(())
+}

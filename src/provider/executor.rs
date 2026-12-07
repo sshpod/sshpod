@@ -1,4 +1,5 @@
 use std::{
+    os::unix::process::CommandExt,
     path::Path,
     process::{Command, ExitStatus, Stdio},
 };
@@ -42,17 +43,49 @@ impl Executor {
         &self.provider
     }
 
-    pub(crate) fn command_spec(&self, program: &str, args: &[String]) -> CommandSpec {
+    #[cfg(test)]
+    fn command_spec(&self, program: &str, args: &[String]) -> CommandSpec {
+        self.transport(program, args, None, false)
+    }
+
+    fn transport(
+        &self,
+        program: &str,
+        args: &[String],
+        directory: Option<&str>,
+        tty: bool,
+    ) -> CommandSpec {
         match &self.provider {
             Provider::Local { .. } => CommandSpec {
                 program: program.to_owned(),
                 args: args.to_vec(),
             },
-            Provider::Ssh { host, .. } => CommandSpec {
-                program: "ssh".to_owned(),
-                args: vec!["--".to_owned(), host.clone(), shell_join(program, args)],
-            },
+            Provider::Ssh { host, ssh_args, .. } => {
+                let mut remote = shell_join(program, args);
+                if let Some(directory) = directory {
+                    remote = format!("cd {} && {remote}", shell_quote(directory));
+                }
+                let mut args = ssh_args.clone();
+                args.extend([
+                    if tty { "-t" } else { "-T" }.to_owned(),
+                    "--".to_owned(),
+                    host.clone(),
+                    remote,
+                ]);
+                CommandSpec {
+                    program: "ssh".to_owned(),
+                    args,
+                }
+            }
         }
+    }
+
+    /// Replace sshpod with the foreground client so descriptors, signals and
+    /// the client's exit status go directly to the caller.
+    pub(crate) fn session(&self, args: &[String], tty: bool) -> Result<()> {
+        let spec = self.transport(&self.provider.podman(), args, None, tty);
+        let error = Command::new(&spec.program).args(spec.args).exec();
+        Err(error).with_context(|| format!("could not open session on provider {:?}", self.name))
     }
 
     pub(crate) fn run_status(&self, program: &str, args: &[String]) -> Result<CommandOutput> {
@@ -65,11 +98,7 @@ impl Executor {
         program: &str,
         args: &[String],
     ) -> Result<CommandOutput> {
-        let spec = if let Some(directory) = directory {
-            self.command_spec_in(directory, program, args)
-        } else {
-            self.command_spec(program, args)
-        };
+        let spec = self.transport(program, args, directory, false);
         let mut command = Command::new(&spec.program);
         command.args(&spec.args).stdin(Stdio::null());
         if matches!(self.provider, Provider::Local { .. })
@@ -120,24 +149,6 @@ impl Executor {
         }
         Ok(output.stdout.trim().to_owned())
     }
-
-    fn command_spec_in(&self, directory: &str, program: &str, args: &[String]) -> CommandSpec {
-        match &self.provider {
-            Provider::Local { .. } => self.command_spec(program, args),
-            Provider::Ssh { host, .. } => CommandSpec {
-                program: "ssh".to_owned(),
-                args: vec![
-                    "--".to_owned(),
-                    host.clone(),
-                    format!(
-                        "cd {} && {}",
-                        shell_quote(directory),
-                        shell_join(program, args)
-                    ),
-                ],
-            },
-        }
-    }
 }
 
 fn diagnostic(output: &CommandOutput) -> &str {
@@ -161,10 +172,7 @@ fn shell_quote(value: &str) -> String {
     if !value.is_empty()
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric()
-                || matches!(
-                    byte,
-                    b'/' | b'.' | b'_' | b'-' | b':' | b'@' | b'=' | b',' | b'{' | b'}'
-                )
+                || matches!(byte, b'/' | b'.' | b'_' | b'-' | b':' | b'@' | b'=' | b',')
         })
     {
         value.to_owned()
@@ -208,7 +216,7 @@ mod tests {
         assert_eq!(spec.program, "ssh");
         assert_eq!(
             spec.args,
-            ["--", "sandbox", "podman create 'name with space'"]
+            ["-T", "--", "sandbox", "podman create 'name with space'"]
         );
         assert_eq!(shell_quote("a'b"), "'a'\"'\"'b'");
     }

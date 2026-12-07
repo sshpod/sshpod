@@ -19,7 +19,7 @@ pub(crate) struct ContainerSpec<'a> {
 
 pub(crate) fn check_available(executor: &Executor) -> Result<String> {
     let output = executor
-        .run_status("podman", &["--version".to_owned()])
+        .run_status(&executor.provider().podman(), &["--version".to_owned()])
         .with_context(|| {
             format!(
                 "Podman is not installed on provider {:?} or cannot be executed",
@@ -74,7 +74,7 @@ fn availability_output(executor: &Executor, output: &CommandOutput) -> Result<St
 
 pub(crate) fn container_exists(executor: &Executor, name: &str) -> Result<bool> {
     let output = executor.run_status(
-        "podman",
+        &executor.provider().podman(),
         &["container".to_owned(), "exists".to_owned(), name.to_owned()],
     )?;
     match output.status.code() {
@@ -89,7 +89,7 @@ pub(crate) fn container_status(executor: &Executor, name: &str) -> Result<Contai
         return Ok(ContainerState::Missing);
     }
     let status = executor.run(
-        "podman",
+        &executor.provider().podman(),
         &[
             "container".to_owned(),
             "inspect".to_owned(),
@@ -112,7 +112,7 @@ pub(crate) fn build_image(
     context: &str,
 ) -> Result<()> {
     executor.run(
-        "podman",
+        &executor.provider().podman(),
         &[
             "build".to_owned(),
             "--file".to_owned(),
@@ -126,17 +126,23 @@ pub(crate) fn build_image(
 }
 
 pub(crate) fn create(executor: &Executor, spec: &ContainerSpec<'_>) -> Result<()> {
-    executor.run("podman", &create_args(spec))?;
+    executor.run(&executor.provider().podman(), &create_args(spec))?;
     Ok(())
 }
 
 pub(crate) fn start(executor: &Executor, name: &str) -> Result<()> {
-    executor.run("podman", &["start".to_owned(), name.to_owned()])?;
+    executor.run(
+        &executor.provider().podman(),
+        &["start".to_owned(), name.to_owned()],
+    )?;
     Ok(())
 }
 
 pub(crate) fn stop(executor: &Executor, name: &str) -> Result<()> {
-    executor.run("podman", &["stop".to_owned(), name.to_owned()])?;
+    executor.run(
+        &executor.provider().podman(),
+        &["stop".to_owned(), name.to_owned()],
+    )?;
     Ok(())
 }
 
@@ -157,8 +163,24 @@ pub(crate) fn exec(
         program,
         command_args,
     );
-    executor.run("podman", &args)?;
+    executor.run(&executor.provider().podman(), &args)?;
     Ok(())
+}
+
+pub(crate) fn session(
+    executor: &Executor,
+    container: &str,
+    folder: &str,
+    user: Option<&str>,
+    environment: &BTreeMap<String, Option<String>>,
+    command: &[String],
+) -> Result<()> {
+    use std::io::{self, IsTerminal};
+    let (program, rest) = command.split_first().context("missing container command")?;
+    let tty = io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal();
+    let mut args = exec_args(container, folder, user, environment, program, rest);
+    args.insert(1, if tty { "-it" } else { "-i" }.to_owned());
+    executor.session(&args, tty)
 }
 
 fn create_args(spec: &ContainerSpec<'_>) -> Vec<String> {
@@ -192,7 +214,7 @@ fn create_args(spec: &ContainerSpec<'_>) -> Vec<String> {
     args
 }
 
-fn exec_args(
+pub(super) fn exec_args(
     container: &str,
     working_directory: &str,
     user: Option<&str>,

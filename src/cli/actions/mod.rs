@@ -2,6 +2,7 @@ pub mod doctor;
 pub mod down;
 pub mod list;
 pub mod provider;
+pub mod session;
 pub mod up;
 
 /// An operation selected through the command-line interface.
@@ -19,6 +20,12 @@ pub enum Action {
     Down {
         workspace: String,
         provider: Option<String>,
+    },
+    /// Run a command or open the preferred shell in an existing workspace.
+    Exec {
+        workspace: String,
+        provider: Option<String>,
+        command: Vec<String>,
     },
     /// Show configured providers.
     ProviderList,
