@@ -766,6 +766,27 @@ fn installs_ordered_features_and_tracks_local_inputs() -> Result<()> {
     let p = Project::new("features")?;
     let lock = p.dir.join(".devcontainer/devcontainer-lock.json");
     fs::remove_file(&lock)?;
+    let scripts = p.dir.join(".devcontainer/check-color");
+    fs::hard_link(scripts.join("install.sh"), scripts.join("install-copy.sh"))?;
+    let bin = p.home.join("bin");
+    fs::create_dir(&bin)?;
+    let old_cli = bin.join("devcontainer");
+    fs::write(
+        &old_cli,
+        "#!/bin/sh\n[ \"$1\" = --version ] && echo 0.91.0\n",
+    )?;
+    checked(Command::new("chmod").arg("700").arg(&old_cli))?;
+    let mut paths = vec![bin];
+    paths.extend(env::split_paths(
+        &env::var_os("PATH").context("missing PATH")?,
+    ));
+    let refused = p
+        .cli("up", &[])
+        .env("PATH", env::join_paths(paths)?)
+        .output()?;
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("0.92.0 or later"));
+
     p.up()?;
     assert_eq!(p.exec(&["color"])?, "my favorite color is green\n");
     assert_eq!(

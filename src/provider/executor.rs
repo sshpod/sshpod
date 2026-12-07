@@ -5,7 +5,7 @@ use std::{
     process::{Command, ExitStatus, Stdio},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 
 use super::Provider;
 
@@ -185,42 +185,29 @@ impl Executor {
             .with_context(|| format!("could not run {program:?} on provider {:?}", self.name))
     }
 
-    /// Write into a provider-side directory already created with private permissions.
-    /// Send the contents on stdin to keep config values out of process arguments.
-    pub(crate) fn write_new_file(&self, path: &str, contents: &[u8]) -> Result<()> {
-        let spec = self.transport(
-            "sh",
-            &[
-                "-c".into(),
-                r#"set -C; umask 077; cat > "$1""#.into(),
-                "sh".into(),
-                path.into(),
-            ],
-            None,
-            false,
-        );
+    /// Send private configuration on stdin and discard potentially sensitive build logs.
+    pub(crate) fn run_quiet_with_input(
+        &self,
+        program: &str,
+        args: &[String],
+        contents: &[u8],
+    ) -> Result<ExitStatus> {
+        let spec = self.transport(program, args, None, false);
         let mut child = Command::new(spec.program)
             .args(spec.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
-            .context("open provider file writer")?;
+            .with_context(|| format!("could not start {program:?} on provider {:?}", self.name))?;
         let written = child
             .stdin
             .take()
-            .context("open file writer input")
-            .and_then(|mut stdin| stdin.write_all(contents).context("send file contents"));
-        let output = child
-            .wait_with_output()
-            .context("wait for provider file writer")?;
-        ensure!(
-            output.status.success(),
-            "writing a new file on provider {:?} failed ({})",
-            self.name,
-            output.status
-        );
-        written
+            .context("open build input")
+            .and_then(|mut stdin| stdin.write_all(contents).context("send build input"));
+        let status = child.wait().context("wait for provider build process")?;
+        written?;
+        Ok(status)
     }
 
     pub(crate) fn run(&self, program: &str, args: &[String]) -> Result<String> {

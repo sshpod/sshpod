@@ -350,7 +350,7 @@ so the runtime planner can apply the specification's path semantics later.
   `--label`, `--network` (none/default/private), `--no-cache` and `--pull`.
   Specify each argument as an array entry. Unsupported flags fail before
   the build starts.
-- For `features`, install the upstream Dev Container CLI on the provider
+- For `features`, install stable Dev Container CLI 0.92.0 or later on the provider
   (tested with `npm install --global @devcontainers/cli@0.92.0` and
   rootless Podman 5.4.2). sshpod calls its build command through the
   configured Podman executable. A fully qualified OCI reference or a
@@ -360,6 +360,15 @@ so the runtime planner can apply the specification's path semantics later.
   `overrideFeatureInstallOrder` follow the upstream resolver. The project's
   existing lockfile is enforced and kept byte-identical. Without a lockfile,
   use digest-pinned OCI references for repeatable builds.
+- The Feature builder stages its configuration in a private directory on the
+  provider. It removes this directory on completion and traps HUP, INT and
+  TERM during the build. A disconnected build can finish on the provider.
+  After a hard kill or host crash, check for leftovers with
+  `find /tmp -maxdepth 1 -type d -user "$(id -un)" -name 'sshpod-feature.??????????'`.
+  Once your builds have stopped, set `dir` to the exact leftover directory,
+  verify its owner and permissions using `stat -- "$dir"` and remove that directory with
+  `rm -rI -- "$dir"`. Feature options can appear in generated image layers
+  and build caches. Keep credentials out of Feature options.
 - Feature installers run as root during the image build. Review the Feature
   and its dependencies before starting the project. Image-baked tools and
   environment variables work. If Feature metadata requests additional

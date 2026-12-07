@@ -53,6 +53,33 @@ test -z "$special" || { echo 'local Feature contains a symlink or special file' 
 tar --sort=name --mtime=@0 --numeric-owner --owner=0 --group=0 -cf - . | sha256sum
 "#;
 
+// Establish the trap on the provider before reading any option values. It also
+// covers the upstream CLI's temporary build contexts. A disconnected client
+// can leave the provider process running until its build finishes.
+const BUILD_WITH_PRIVATE_CONFIG: &str = r#"set -euC
+dir=$1; shift
+trap 'rm -rf -- "$dir"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+(umask 077; cat > "$dir/project/.devcontainer/devcontainer.json")
+export TMPDIR="$dir"
+"$@" </dev/null
+"#;
+
+fn supported_cli(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let mut number = || {
+        let part = parts.next()?;
+        if !part.bytes().all(|b| b.is_ascii_digit()) || (part.starts_with('0') && part != "0") {
+            return None;
+        }
+        part.parse::<u64>().ok()
+    };
+    matches!((number(), number(), number()), (Some(major), Some(minor), Some(patch)) if (major, minor, patch) >= (0, 92, 0))
+        && parts.next().is_none()
+}
+
 impl<'a> FeaturePlan<'a> {
     pub(super) fn resolve(
         executor: &Executor,
@@ -135,7 +162,13 @@ impl<'a> FeaturePlan<'a> {
     }
 
     pub(super) fn build(&self, executor: &Executor, image: &str) -> Result<String> {
-        executor.run("devcontainer", &["--version".into()]).context("Feature installation needs @devcontainers/cli (tested with 0.92.0) on this provider")?;
+        let version = executor.run("devcontainer", &["--version".into()])
+            .context("Feature installation needs stable @devcontainers/cli 0.92.0 or later on this provider")?;
+        ensure!(
+            supported_cli(&version),
+            "Feature installation needs stable @devcontainers/cli 0.92.0 or later on provider {:?}",
+            executor.provider_name()
+        );
         executor
             .run(
                 &executor.provider().podman(),
@@ -222,7 +255,7 @@ impl<'a> FeaturePlan<'a> {
                 "cp",
                 &[
                     "-RT".into(),
-                    "--preserve=mode".into(),
+                    "--preserve=mode,links".into(),
                     "--no-dereference".into(),
                     "--".into(),
                     source,
@@ -277,15 +310,14 @@ impl<'a> FeaturePlan<'a> {
             remote_user: self.remote_user.as_deref(),
             container_user: self.container_user.as_deref(),
         };
-        executor.write_new_file(
-            &join_path(&config_dir, "devcontainer.json"),
-            &serde_json::to_vec(&config)?,
-        )?;
         let podman = executor.provider().podman().into_owned();
-        let status = executor.run_quiet_status(
-            "env",
+        let status = executor.run_quiet_with_input(
+            "sh",
             &[
-                format!("TMPDIR={dir}"),
+                "-c".into(),
+                BUILD_WITH_PRIVATE_CONFIG.into(),
+                "sh".into(),
+                dir.into(),
                 "devcontainer".into(),
                 "build".into(),
                 "--docker-path".into(),
@@ -297,6 +329,7 @@ impl<'a> FeaturePlan<'a> {
                 "--oci-auth-hardening".into(),
                 lock_option.into(),
             ],
+            &serde_json::to_vec(&config)?,
         )?;
         // Build logs can contain Feature options and repository-provided output.
         ensure!(
@@ -428,7 +461,59 @@ fn check_metadata(label: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_metadata, validate_reference};
+    use super::{BUILD_WITH_PRIVATE_CONFIG, check_metadata, supported_cli, validate_reference};
+
+    #[test]
+    fn requires_a_stable_cli_with_oci_auth_hardening_and_frozen_lockfiles() {
+        for supported in ["0.92.0", "0.92.1", "0.100.0", "1.0.0"] {
+            assert!(supported_cli(supported), "{supported:?}");
+        }
+        for unsupported in [
+            "0.9.2",
+            "0.91.999",
+            "0.92.0-rc1",
+            "0.92",
+            "0.092.0",
+            "0.92.0.1",
+            "+1.0.0",
+            "devcontainer 0.92.0",
+            "0.92.0\nextra",
+        ] {
+            assert!(!supported_cli(unsupported), "{unsupported:?}");
+        }
+    }
+
+    #[test]
+    fn removes_staged_feature_options_when_the_build_receives_a_signal() -> anyhow::Result<()> {
+        use std::process::Command;
+        // The fixture signals the shell that owns the private options while a
+        // simulated builder still has its generated build context.
+        let run = r#"set -eu
+dir=$(mktemp -d)
+trap 'rm -rf -- "$dir"' EXIT
+mkdir -p "$dir/project/.devcontainer"
+set +e
+printf private | sh -c "$1" sh "$dir" sh -c '
+    test "$(cat "$TMPDIR/project/.devcontainer/devcontainer.json")" = private || exit 2
+    test "$(stat -c %a "$TMPDIR/project/.devcontainer/devcontainer.json")" = 600 || exit 2
+    mkdir "$TMPDIR/generated"
+    kill "-$1" "$PPID"
+' sh "$2"
+status=$?
+set -e
+test "$status" = "$3" && test ! -e "$dir"
+"#;
+        for (signal, status) in [("INT", "130"), ("TERM", "143"), ("HUP", "129")] {
+            assert!(
+                Command::new("sh")
+                    .args(["-c", run, "sh", BUILD_WITH_PRIVATE_CONFIG, signal, status])
+                    .status()?
+                    .success(),
+                "{signal}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn rejects_host_paths_and_unapplied_feature_runtime_requests() -> anyhow::Result<()> {
