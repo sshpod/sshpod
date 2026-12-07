@@ -38,16 +38,16 @@ pub(crate) fn choose_config(
         );
     }
 
-    let mut stdout = io::stderr().lock();
+    let mut stderr = io::stderr().lock();
     writeln!(
-        stdout,
+        stderr,
         "Multiple Dev Container configurations found in {source:?}:\n"
     )?;
     for (index, path) in candidates.iter().enumerate() {
-        writeln!(stdout, "  {}. {path}", index + 1)?;
+        writeln!(stderr, "  {}. {path}", index + 1)?;
     }
-    write!(stdout, "\nSelect configuration [1/{}]: ", candidates.len())?;
-    stdout.flush()?;
+    write!(stderr, "\nSelect configuration [1/{}]: ", candidates.len())?;
+    stderr.flush()?;
     let mut response = String::new();
     io::stdin()
         .read_line(&mut response)
@@ -134,13 +134,13 @@ pub(crate) fn choose_provider(
         return select_provider(workspace, candidates, None, Selection::NonInteractive);
     }
 
-    let mut stdout = io::stderr().lock();
-    writeln!(stdout, "Multiple providers available for {workspace:?}:\n")?;
+    let mut stderr = io::stderr().lock();
+    writeln!(stderr, "Multiple providers available for {workspace:?}:\n")?;
     for (index, provider) in candidates.iter().enumerate() {
-        writeln!(stdout, "  {}. {provider}", index + 1)?;
+        writeln!(stderr, "  {}. {provider}", index + 1)?;
     }
-    write!(stdout, "\nSelect provider [1/{}]: ", candidates.len())?;
-    stdout.flush()?;
+    write!(stderr, "\nSelect provider [1/{}]: ", candidates.len())?;
+    stderr.flush()?;
     let mut response = String::new();
     io::stdin()
         .read_line(&mut response)

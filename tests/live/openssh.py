@@ -1,0 +1,186 @@
+"""Opt-in Linux integration test. Pass the path to a locally built sshpod binary."""
+
+import contextlib
+import json
+import os
+from pathlib import Path
+import pwd
+import pty
+import select
+import shlex
+import shutil
+import socket
+import subprocess as sp
+import sys
+import tempfile
+import time
+import uuid
+
+
+def port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@contextlib.contextmanager
+def server(args, listen):
+    with sp.Popen(args, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.PIPE) as proc:
+        try:
+            for _ in range(100):
+                if proc.poll() is not None:
+                    raise RuntimeError(proc.stderr.read().decode())
+                try:
+                    with socket.create_connection(("127.0.0.1", listen), timeout=0.1):
+                        break
+                except OSError:
+                    time.sleep(0.05)
+            else:
+                raise TimeoutError("fixture server did not start")
+            yield
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+            if sys.exc_info()[0] is not None:
+                print(proc.stderr.read().decode(), file=sys.stderr)
+
+
+def tty_shell(args, cwd, env):
+    master, slave = pty.openpty()
+    try:
+        with sp.Popen(args, cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
+            os.close(slave)
+            try:
+                # A real terminal must reach the container. Wait for the shell to
+                # process input before sending the next command.
+                os.write(master, b'test -t 0 && test -t 1 && printf "tty-%s\\n" ready\n')
+                data = b""
+                deadline = time.monotonic() + 20
+                while b"tty-ready" not in data:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(data)
+                    if select.select([master], [], [], 0.2)[0]:
+                        data += os.read(master, 4096)
+                os.write(master, b'printf "wait-%s\\n" started; sleep 30\n')
+                deadline = time.monotonic() + 10
+                data = b""
+                while b"wait-started" not in data:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(data)
+                    if select.select([master], [], [], 0.2)[0]:
+                        data += os.read(master, 4096)
+                os.write(master, b"\x03")
+                os.write(master, b"exit 23\n")
+                assert child.wait(timeout=10) == 23
+            finally:
+                if child.poll() is None:
+                    child.kill()
+    finally:
+        os.close(master)
+
+
+def test(binary, root):
+    git_port, ssh_port = port(), port()
+    workspace = "loop-" + uuid.uuid4().hex
+    repo = root / "project"
+    remote = root / "remote"
+    home = root / "client"
+    for directory in [repo, remote, home]:
+        directory.mkdir()
+    client_git = b'[gpg "ssh"]\n program = /usr/bin/ssh-keygen\n allowedSignersFile = ~/.config/git/signers\n'
+    (home / ".gitconfig").write_bytes(client_git)
+    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"))
+    env.pop("SSH_AUTH_SOCK", None)
+    env.pop("GIT_CONFIG_GLOBAL", None)
+
+    def run(*args, **kwargs):
+        return sp.run(args, cwd=repo, env=env, capture_output=True, timeout=90, **kwargs)
+
+    def ok(*args, **kwargs):
+        result = run(*args, **kwargs)
+        if result.returncode:
+            raise RuntimeError(f"{args[0]} exited {result.returncode}: {result.stderr!r}")
+        return result.stdout
+
+    for key in ["host", "identity"]:
+        ok("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", root / key)
+    alias = root / "ssh-config"
+    alias.write_text(f"""Host fixture
+    HostName 127.0.0.1
+    Port {ssh_port}
+    IdentityFile {root}/identity
+    IdentitiesOnly yes
+    BatchMode yes
+    StrictHostKeyChecking accept-new
+    UserKnownHostsFile {root}/known_hosts
+    LogLevel ERROR
+""")
+    # Keep the remote checkout beneath the fixture. Podman uses the current
+    # user's normal rootless runtime; only the unique test container is removed.
+    wrapper = root / "remote-shell"
+    wrapper.write_text(f"#!/bin/sh\ncd {shlex.quote(str(remote))} || exit 1\n" +
+                       'exec /bin/sh -c "$SSH_ORIGINAL_COMMAND"\n')
+    wrapper.chmod(0o700)
+    config = root / "sshd-config"
+    config.write_text(f"""ListenAddress 127.0.0.1
+Port {ssh_port}
+LogLevel ERROR
+PidFile {root}/sshd.pid
+HostKey {root}/host
+AuthorizedKeysFile {root}/identity.pub
+AllowUsers {pwd.getpwuid(os.getuid()).pw_name}
+StrictModes no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+DisableForwarding yes
+ForceCommand {wrapper}
+""")
+    ok("git", "init", "-q")
+    (repo / ".devcontainer.json").write_text(json.dumps({
+        "image": "docker.io/library/alpine:latest",
+        "onCreateCommand": "cp gitconfig.fixture ~/.gitconfig",
+        "workspaceFolder": "/project",
+    }))
+    # Only a generated public key reaches the container. No agent is needed.
+    gitconfig = client_git + b"[user]\n signingkey = " + (root / "identity.pub").read_bytes()
+    (repo / "gitconfig.fixture").write_bytes(gitconfig)
+    ok("git", "add", ".")
+    ok("git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+       "commit", "--no-gpg-sign", "-qm", "Create fixture")
+    ok("git", "remote", "add", "origin", f"git://127.0.0.1:{git_port}/project")
+    container = f"sshpod-{workspace}-sandbox"
+    assert sp.run(["podman", "container", "exists", container]).returncode == 1
+    cid = None
+    with server(["git", "daemon", "--listen=127.0.0.1", f"--port={git_port}",
+                 "--export-all", f"--base-path={root}", str(repo)], git_port), \
+         server([shutil.which("sshd") or "/usr/sbin/sshd", "-D", "-e", "-f", config], ssh_port):
+        try:
+            ok(binary, "provider", "add", "sandbox", "--type", "ssh", "--host", "fixture",
+               "--ssh-arg=-F", "--ssh-arg", alias)
+            ok(binary, "up", workspace, "--provider", "sandbox")
+            cid = sp.check_output(["podman", "container", "inspect", "--format", "{{.ID}}", container]).strip().decode()
+            assert b"State: running" in ok(binary, "status", workspace)
+            assert ok(binary, "exec", workspace, "--", "pwd") == b"/project\n"
+            data = bytes(range(256))
+            result = run(binary, "exec", workspace, "--", "sh", "-c",
+                         'cat; printf "%s" "$1" >&2; exit 37', "sh", "two ' $ ; *", input=data)
+            assert (result.returncode, result.stdout, result.stderr) == (37, data, b"two ' $ ; *")
+            tty_shell([binary, "ssh", workspace], repo, env)
+            ok(binary, "exec", workspace, "--", "sh", "-c",
+               'test -z "${SSH_AUTH_SOCK:-}" && echo persistent > /tmp/fixture-data')
+            ok(binary, "down", workspace)
+            assert b"State: exited" in ok(binary, "status", workspace)
+            ok(binary, "up", workspace)
+            assert ok(binary, "exec", workspace, "--", "cat", "/tmp/fixture-data") == b"persistent\n"
+            assert ok(binary, "exec", workspace, "--", "sh", "-c", 'cat ~/.gitconfig') == gitconfig
+            assert (home / ".gitconfig").read_bytes() == client_git
+        finally:
+            if cid:
+                sp.run(["podman", "rm", "-f", cid], check=True, stdout=sp.DEVNULL)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as temp:
+        test(str(Path(sys.argv[1]).resolve()), Path(temp))
+    print("Passed loopback OpenSSH clone, terminal, streams, exit status, Git configuration and resume")
