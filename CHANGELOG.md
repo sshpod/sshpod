@@ -8,6 +8,10 @@ may be combined or rewritten as the prototype evolves.
 
 ### Changed
 
+- `up` identifies the Dockerfile and build context when Podman rejects a
+  build. It warns when an image carries Dev Container metadata that sshpod
+  does not apply, including image-defined session users.
+
 - Repeated `up` reuses running containers, resumes incomplete hooks, and
   detects changes to a fingerprinted container's creation settings.
 - Workspace operations honor `defaultProvider`, custom Podman executables,
@@ -24,6 +28,10 @@ may be combined or rewritten as the prototype evolves.
   0.60.
 
 ### Added
+
+- Reproducible Ubuntu, Rust and Dockerfile workflows in `just test-integration`
+  with pinned images and disposable Podman storage. The loopback OpenSSH test
+  can also clone, build, test and resume the Rust project with `--rust`.
 
 - `exec` and `ssh` for interactive and piped commands on local and SSH
   targets, and `status` for runtime state, source and selected configuration.

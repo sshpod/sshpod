@@ -77,6 +77,46 @@ A local directory cannot currently be synchronized to an SSH provider. A remote
 Git URL is the supported automatic path. An existing absolute directory on the
 remote host can be configured manually as described below.
 
+## Build the Rust example
+
+From the sshpod checkout containing this guide, install the CLI with Rust 1.89
+or later. On the local Linux host, install Podman with rootless user namespaces
+configured and check that your account can run it. Register the local provider
+once. The first start downloads the digest-pinned Debian Trixie Rust development
+image from Microsoft Container Registry.
+
+```sh
+cargo install --path . --locked
+podman info
+sshpod provider add local --type local
+
+project=$(mktemp -d)
+cp -R tests/fixtures/workflows/rust/. "$project/"
+cd "$project"
+sshpod up hello-rust --provider local
+sshpod status hello-rust --provider local
+sshpod ssh hello-rust --provider local
+# Inside the workspace shell
+cargo build --offline
+cargo run --offline --quiet    # Hello from sshpod
+cargo test --offline           # 1 passed
+exit
+
+sshpod down hello-rust --provider local
+sshpod up hello-rust --provider local
+sshpod exec hello-rust --provider local -- ./target/debug/hello-sshpod
+```
+
+Use a fresh workspace name for a different project. Keep this project directory
+to continue editing it on the host. Container and host see the same source files.
+The last command runs the binary built before the stop.
+
+To run this example on your own SSH host, commit the example as the root of a
+Git repository accessible to that host. Clone that repository on your client
+and run the remote quick-start commands above from the checkout. Use the same
+provider on each command. The host needs Podman, Git and access to the image
+registry. Edits made through the remote workspace persist in its remote checkout.
+
 ## Working in a workspace
 
 `exec` runs the UTF-8 arguments after `--` directly in the running container.
@@ -218,6 +258,24 @@ so the runtime planner can apply the specification's path semantics later.
   cause and run `up` again to resume at the pending hook. A hook interrupted
   before its successful completion was recorded can run again.
 
+### Runtime compatibility matrix
+
+| Scenario | Local rootless Linux Podman | System OpenSSH to loopback Podman |
+| --- | --- | --- |
+| Generated Ubuntu Noble template, pinned image | Started and checked OS identity | Unverified |
+| Generated Rust Trixie template, source mount, Cargo build/run/test | Passed with offline Cargo | Passed from a remote Git clone |
+| Interactive shell, command exit status, stop/start persistence | Verified with a PTY and the original container ID | Verified with a PTY, Ctrl-C, checkout edits and container state |
+| Dockerfile relative to config, project-root build context, repeat start | Compiled and ran the image binary, retried an invalid Dockerfile, counted builds | Unverified |
+| Git signing settings across repeated workspace access | Compared host and container Git config bytes | Compared config bytes and exercised native signing with a disposable in-container agent |
+
+These runs used Linux amd64. An independent SSH machine and arm64 are unverified.
+The fixtures exercise the software already installed in the images. sshpod warns
+when a container carries a `devcontainer.metadata` image label. It does not merge
+the label's defaults, hooks or security options. For example, the Rust image
+advertises `remoteUser: vscode` this way, while its OCI user is root. Specify
+`remoteUser` in the project config when the session needs a particular user, and
+ensure that user can write the bind mount. [Fixture sources and exact digests](tests/fixtures/workflows/README.md)
+
 ### Configuration changes
 
 New containers carry a SHA-256 fingerprint of creation settings, including
@@ -271,7 +329,7 @@ compatibility have been validated.
 
 - [ ] `image`
 - [ ] `build`
-- [ ] Dockerfile-based environments through Podman
+- [x] Basic Dockerfile builds through Podman with a configuration-relative file and context
 - [ ] `containerEnv`
 - [ ] `remoteEnv`
 - [ ] `mounts`
@@ -311,7 +369,7 @@ compatibility have been validated.
 ### Compatibility and testing
 
 - [x] Unit coverage without requiring Podman or SSH
-- [ ] Compatibility testing against real-world `.devcontainer` configurations
+- [x] Live tests for generated official Ubuntu and Rust image configurations
 
 ## Development
 
@@ -334,7 +392,13 @@ cargo test
 cargo clippy --all-targets --all-features -- -D warnings
 ```
 
-The opt-in Linux runtime tests use rootless Podman and Alpine. The OpenSSH test
+Run `just test-integration` for the three real Ubuntu, Rust and Dockerfile tests.
+This opt-in suite starts with an empty, private Podman store. It needs Linux,
+registry access, disk space for the images, util-linux `script`, and GNU
+`timeout`. It removes its containers, images and temporary projects on success
+or failure. An unavailable local Podman runtime prints a skip reason.
+
+The additional opt-in Alpine runtime tests use the normal rootless Podman store. The OpenSSH test
 also requires Python 3, Git, OpenSSH client/server tools and available loopback
 ports. It starts disposable SSH and Git servers and uses a generated identity.
 
@@ -342,11 +406,13 @@ ports. It starts disposable SSH and Git servers and uses a generated identity.
 cargo test --test live_podman -- --ignored
 cargo build --locked
 python3 tests/live/openssh.py target/debug/sshpod
+SSHPOD_TEST_SIGNING=1 python3 tests/live/openssh.py target/debug/sshpod --rust
 ```
 
-Set `SSHPOD_TEST_SIGNING=1` for the loopback test to install Git and the
-OpenSSH client in the disposable container and exercise literal and file-based
-public signing keys with and without a temporary in-container agent.
+The `--rust` run uses the pinned Rust project and its preinstalled Git and
+OpenSSH tools. `SSHPOD_TEST_SIGNING=1` exercises literal and file-based public
+signing keys with and without a temporary in-container agent. The Alpine
+variant installs the signing tools when this option is enabled.
 
 `sshpod -V` prints the package version. `sshpod --version` also includes the source
 commit in parentheses when available. Git checkouts show the first nine hex
