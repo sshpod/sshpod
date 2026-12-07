@@ -11,7 +11,8 @@ use super::{
     load_project, plan::CreationPlan, resolve_configured_target, startup,
 };
 use crate::{
-    config::{Config, Hook, RebuildJournal, Store},
+    config::{Config, Hook, RebuildJournal, Store, WorkspaceTarget},
+    devcontainer::Diagnostic,
     podman::{self, ManagedContainer},
     provider::{Executor, validate_name},
 };
@@ -63,15 +64,20 @@ impl<'a> Replacement<'a> {
         podman::managed_container(self.executor, name, self.workspace)
     }
 
-    fn persist(&mut self, done: bool) -> Result<()> {
-        let target = self
-            .config
+    fn target(&mut self) -> Result<&mut WorkspaceTarget> {
+        self.config
             .workspaces
             .get_mut(self.workspace)
             .and_then(|w| w.targets.get_mut(self.executor.provider_name()))
-            .context("workspace target disappeared")?;
-        target.rebuild = (!done).then(|| self.journal.clone());
-        if self.journal.committed {
+            .context("workspace target disappeared")
+    }
+
+    fn persist(&mut self, done: bool) -> Result<()> {
+        let journal = (!done).then(|| self.journal.clone());
+        let committed = self.journal.committed;
+        let target = self.target()?;
+        target.rebuild = journal;
+        if committed {
             target.pending_hook = None;
         }
         self.store.save(self.config)
@@ -137,12 +143,7 @@ impl<'a> Replacement<'a> {
         )?;
         podman::rename(self.executor, &self.journal.original, &self.backup)?;
         podman::rename(self.executor, &id, &self.name)?;
-        self.config
-            .workspaces
-            .get_mut(self.workspace)
-            .and_then(|w| w.targets.get_mut(self.executor.provider_name()))
-            .context("workspace target disappeared")?
-            .devcontainer = Some(project.config_path().to_owned());
+        self.target()?.devcontainer = Some(project.config_path().to_owned());
         self.journal.committed = true;
         self.persist(false)
     }
@@ -189,9 +190,52 @@ impl<'a> Replacement<'a> {
                 "original container is {}; retry after it settles",
                 original.status
             );
+            // Leave the original's hooks for up with its own configuration.
+            // Save before start so a disconnect after Podman restarts it still
+            // leaves a checkpoint, including any unfinished creation hook.
+            self.target()?.pending_hook.get_or_insert(Hook::PostStart);
+            self.store.save(self.config)?;
             podman::start(self.executor, &original.id)?;
         }
         self.persist(true)
+    }
+
+    fn resume_hint(&self) -> Option<String> {
+        let target = self
+            .config
+            .workspaces
+            .get(self.workspace)?
+            .targets
+            .get(self.executor.provider_name())?;
+        target.pending_hook.map(|_| format!(
+            "restore the original Dev Container configuration and run sshpod up {} --provider {} to resume pending hooks",
+            self.workspace,
+            self.executor.provider_name()
+        ))
+    }
+
+    fn recover_failure(&mut self, error: anyhow::Error) -> anyhow::Error {
+        let workspace = self.workspace;
+        let provider = self.executor.provider_name();
+        // A failed atomic save leaves the previous journal on disk.
+        *self.config = match self.store.load() {
+            Ok(config) => config,
+            Err(reload) => return error.context(format!(
+                "could not reload the rebuild journal ({reload:#}); retry sshpod rebuild {workspace} --provider {provider} to recover"
+            )),
+        };
+        self.journal.committed = false;
+        if let Err(recovery) = self.rollback() {
+            return error.context(format!(
+                "rollback also failed ({recovery:#}); run sshpod rebuild {workspace} --provider {provider} to recover"
+            ));
+        }
+        let mut message = String::from("rebuild failed; restored original workspace container");
+        if let Some(hint) = self.resume_hint() {
+            message.push_str("; ");
+            message.push_str(&hint);
+        }
+        error.context(message)
     }
 
     fn retire_original(&mut self) -> Result<bool> {
@@ -250,9 +294,14 @@ pub(crate) fn rebuild(store: &Store, workspace: &str, provider: Option<&str>) ->
             ))
         } else {
             txn.rollback()?;
+            let diagnostics = txn
+                .resume_hint()
+                .map(|hint| Diagnostic::warning(workspace, "pending-hooks", hint))
+                .into_iter()
+                .collect();
             Ok(result(
-                "restored original container after an interrupted rebuild; run rebuild again to replace it",
-                vec![],
+                "restored original container after an interrupted rebuild",
+                diagnostics,
             ))
         };
     }
@@ -296,16 +345,7 @@ pub(crate) fn rebuild(store: &Store, workspace: &str, provider: Option<&str>) ->
     );
     txn.persist(false)?;
     if let Err(error) = txn.replace(&plan, &project, &image, &fingerprint) {
-        // A failed atomic save leaves the previous journal on disk. Its
-        // commit bit determines what is safe after any process interruption.
-        *txn.config = store
-            .load()
-            .context("could not reload the rebuild journal; retry rebuild to recover")?;
-        txn.journal.committed = false;
-        if let Err(recovery) = txn.rollback() {
-            return Err(error.context(format!("rollback also failed ({recovery:#}); run sshpod rebuild {workspace} --provider {} to recover", target.provider_name)));
-        }
-        return Err(error.context("rebuild failed; restored original workspace container"));
+        return Err(txn.recover_failure(error));
     }
     let has_image_metadata = txn.retire_original().with_context(|| format!("replacement committed; retry sshpod rebuild {workspace} --provider {} to finish cleanup", target.provider_name))?;
     Ok(result(

@@ -443,7 +443,9 @@ Podman's normal image pull and build cache policies apply.
 Rebuild keeps the original container until the replacement starts and its
 creation and start hooks finish. A failed build leaves the old container in
 place. A failed replacement restores the original container and its prior run
-state. A successful replacement discards the old writable layer and retains the
+state. If rollback restarts the original container, restore its original Dev
+Container configuration and run `sshpod up` to resume any unfinished hooks,
+including its start hook. A successful replacement discards the old writable layer and retains the
 checkout and named volumes. Hooks run against the shared checkout and volumes,
 so any writes they make there persist across rollback. If a rebuild is
 interrupted, run the same rebuild command from the same client configuration

@@ -609,6 +609,56 @@ fn rebuild_qualifies_replacement_before_discarding_the_original() -> Result<()> 
 
 #[test]
 #[ignore = "use just test-integration for isolated Podman storage"]
+fn rollback_preserves_and_resumes_original_startup_hooks() -> Result<()> {
+    for (name, already_pending) in [("completed-hooks", false), ("pending-create", true)] {
+        let p = Project::from_fixture(name, "ubuntu")?;
+        let config = p.dir.join(".devcontainer/devcontainer.json");
+        let original = serde_json::json!({
+            "image": "docker.io/library/alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc",
+            "postCreateCommand": "echo create >> /tmp/hook-trace; test -f allow",
+            "postStartCommand": "echo start >> /tmp/hook-trace"
+        });
+        fs::write(&config, serde_json::to_vec(&original)?)?;
+        if already_pending {
+            assert!(!p.cli("up", &[]).output()?.status.success());
+        } else {
+            fs::write(p.dir.join("allow"), "")?;
+            p.up()?;
+        }
+        let before = p.exec(&["cat", "/tmp/hook-trace"])?;
+        let id = p.container_id()?;
+        let mut candidate = original.clone();
+        let hooks = candidate.as_object_mut().context("expected object")?;
+        hooks.insert("postCreateCommand".into(), "exit 34".into());
+        hooks.insert(
+            "postStartCommand".into(),
+            "echo candidate >> /tmp/hook-trace".into(),
+        );
+        fs::write(&config, serde_json::to_vec(&candidate)?)?;
+        let result = p.cli("rebuild", &[]).output()?;
+        assert!(!result.status.success());
+        assert_eq!(p.container_id()?, id);
+        assert_eq!(p.exec(&["cat", "/tmp/hook-trace"])?, before);
+        fs::write(&config, serde_json::to_vec(&original)?)?;
+        fs::write(p.dir.join("allow"), "")?;
+        p.up()?;
+        p.up()?;
+        let expected = if already_pending {
+            "create\ncreate\nstart\n"
+        } else {
+            "create\nstart\nstart\n"
+        };
+        assert_eq!(p.exec(&["cat", "/tmp/hook-trace"])?, expected);
+        assert!(
+            String::from_utf8(result.stderr)?
+                .contains(&format!("sshpod up {} --provider local", p.name))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "use just test-integration for isolated Podman storage"]
 fn rebuild_recovers_interrupted_swaps_without_rerunning_hooks() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::from_fixture("recovery", "ubuntu")?;
@@ -687,7 +737,22 @@ if [ "$1" = "${INTERRUPT_AFTER:-}" ]; then kill -KILL "$PPID"; fi
             assert!(!result.status.success(), "unexpected success of {blocked}");
             assert!(String::from_utf8(result.stderr)?.contains("interrupted rebuild"));
         }
-        assert!(checked(&mut p.cli("rebuild", &[]))?.contains(message));
+        if operation == "rename" {
+            // Interrupt recovery immediately after Podman restarts the original.
+            let result = p
+                .cli("rebuild", &[])
+                .env("INTERRUPT_AFTER", "start")
+                .output()?;
+            assert!(!result.status.success());
+            assert_eq!(inspect()?, original);
+        }
+        let recovery = p.cli("rebuild", &[]).output()?;
+        assert!(recovery.status.success());
+        assert!(String::from_utf8(recovery.stdout)?.contains(message));
+        if operation == "rename" {
+            let hint = String::from_utf8(recovery.stderr)?;
+            assert!(hint.contains(&format!("sshpod up {} --provider fault", p.name)));
+        }
         assert_eq!(inspect()? == original, operation != "rm");
         assert!(checked(&mut p.cli("status", &[]))?.contains("State: running"));
         p.exec(&["true"])?;
