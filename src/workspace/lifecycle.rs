@@ -97,11 +97,13 @@ fn run_stage(
                 std::thread::scope(|scope| -> Result<()> {
                     let mut workers = Vec::new();
                     for (label, command) in pending.by_ref().take(16) {
-                        let worker =
-                            std::thread::Builder::new().spawn_scoped(scope, || match command {
+                        let worker = std::thread::Builder::new().spawn_scoped(
+                            scope,
+                            move || match command {
                                 LifecycleCommandValue::Shell(s) => run_shell(s),
                                 LifecycleCommandValue::Exec(argv) => run_argv(argv),
-                            })?;
+                            },
+                        )?;
                         workers.push((label, worker));
                     }
                     for (label, worker) in workers {
