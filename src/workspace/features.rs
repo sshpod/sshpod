@@ -495,7 +495,7 @@ mkdir -p "$dir/project/.devcontainer"
 set +e
 printf private | sh -c "$1" sh "$dir" sh -c '
     test "$(cat "$TMPDIR/project/.devcontainer/devcontainer.json")" = private || exit 2
-    test "$(stat -c %a "$TMPDIR/project/.devcontainer/devcontainer.json")" = 600 || exit 2
+    test -n "$(find "$TMPDIR/project/.devcontainer/devcontainer.json" -type f -perm 0600 -print)" || exit 2
     mkdir "$TMPDIR/generated"
     kill "-$1" "$PPID"
 ' sh "$2"
