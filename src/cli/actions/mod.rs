@@ -33,6 +33,11 @@ pub enum Action {
         provider: Option<String>,
         command: Vec<String>,
     },
+    /// Attach to the preferred shell and run the configured attach hook.
+    Shell {
+        workspace: String,
+        provider: Option<String>,
+    },
     /// Show configured providers.
     ProviderList,
     /// Add a local or SSH provider.

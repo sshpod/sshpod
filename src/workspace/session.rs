@@ -9,11 +9,18 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 
+// This fixed script runs inside the container. User argv is never part of it.
+const PREFERRED_SHELL: &str = r#"
+if [ -n "${SHELL:-}" ] && [ -x "$SHELL" ]; then exec "$SHELL"; fi
+if command -v bash >/dev/null 2>&1; then exec bash; fi
+exec /bin/sh
+"#;
+
 pub(crate) fn enter(
     store: &Store,
     workspace: &str,
     provider: Option<&str>,
-    command: &[String],
+    command: Option<&[String]>,
 ) -> Result<()> {
     validate_name(workspace, "workspace")?;
     let target = resolve_configured_target(&store.load()?, workspace, provider)?;
@@ -46,6 +53,22 @@ pub(crate) fn enter(
         &folder,
         workspace,
     )?;
+    let shell;
+    let command = if let Some(argv) = command {
+        argv
+    } else {
+        super::lifecycle::run_container(
+            &executor,
+            &container.id,
+            &folder,
+            config.environment.remote_user.as_deref(),
+            &env,
+            "postAttachCommand",
+            config.lifecycle.post_attach.as_ref(),
+        )?;
+        shell = ["/bin/sh".into(), "-c".into(), PREFERRED_SHELL.into()];
+        &shell
+    };
     podman::session(
         &executor,
         &container.id,

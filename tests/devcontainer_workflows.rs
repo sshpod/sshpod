@@ -356,3 +356,56 @@ fn builds_with_different_container_session_and_host_users() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "use just test-integration for an isolated Podman store"]
+fn waits_for_parallel_hooks_and_runs_the_attach_hook_only_for_shells() -> Result<()> {
+    let p = Project::from_fixture("parallel", "ubuntu")?;
+    let path = p.dir.join(".devcontainer/devcontainer.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let fields = config
+        .as_object_mut()
+        .context("expected a fixture object")?;
+    // Both workers must run concurrently. Bound the wait so serial execution fails.
+    fs::write(
+        p.dir.join("meet.sh"),
+        r#"set -eu
+touch "$1"
+for i in 1 2 3 4 5; do test ! -e "$2" || exit 0; sleep 1; done
+exit 42
+"#,
+    )?;
+    fields.insert(
+        "onCreateCommand".into(),
+        serde_json::json!({
+            "one":["sh","meet.sh","one","two"], "two":"sh meet.sh two one"
+        }),
+    );
+    fields.insert(
+        "postAttachCommand".into(),
+        serde_json::json!({
+            "record":"echo attached >> attachments",
+            "gate":["test","-f","allow-shell"]
+        }),
+    );
+    fs::write(path, serde_json::to_vec(&config)?)?;
+    p.up()?;
+    p.exec(&["true"])?;
+    assert!(!p.dir.join("attachments").exists());
+    let denied = p.cli("ssh", &[]).output()?;
+    assert!(!denied.status.success());
+    let diagnostic = String::from_utf8(denied.stderr)?;
+    assert!(
+        diagnostic.contains("postAttachCommand") && diagnostic.contains("gate"),
+        "{diagnostic}"
+    );
+    fs::write(p.dir.join("allow-shell"), "")?;
+    for _ in 0..2 {
+        checked(p.cli("ssh", &[]).stdin(Stdio::null()))?;
+    }
+    assert_eq!(
+        fs::read_to_string(p.dir.join("attachments"))?,
+        "attached\nattached\nattached\n"
+    );
+    Ok(())
+}

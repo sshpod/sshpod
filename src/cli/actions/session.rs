@@ -7,5 +7,13 @@ use anyhow::Result;
 ///
 /// Returns an error if the configured workspace cannot be entered.
 pub fn execute(workspace: &str, provider: Option<&str>, command: &[String]) -> Result<()> {
-    workspace::enter(&Store::discover()?, workspace, provider, command)
+    workspace::enter(&Store::discover()?, workspace, provider, Some(command))
+}
+
+/// Run the attach hook and open a shell.
+///
+/// # Errors
+/// Returns an error if setup or the shell fails.
+pub fn shell(workspace: &str, provider: Option<&str>) -> Result<()> {
+    workspace::enter(&Store::discover()?, workspace, provider, None)
 }

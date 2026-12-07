@@ -20,6 +20,10 @@ fn main() -> Result<()> {
             provider,
             command,
         } => cli::actions::session::execute(&workspace, provider.as_deref(), &command),
+        cli::actions::Action::Shell {
+            workspace,
+            provider,
+        } => cli::actions::session::shell(&workspace, provider.as_deref()),
         cli::actions::Action::Status {
             workspace,
             provider,

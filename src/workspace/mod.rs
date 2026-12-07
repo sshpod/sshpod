@@ -21,9 +21,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
     config::{Config, Store, WorkspaceTarget},
-    devcontainer::{
-        self, ConfigOrigin, ContainerSource, Diagnostic, LifecycleCommand, NormalizedDevContainer,
-    },
+    devcontainer::{self, ConfigOrigin, ContainerSource, Diagnostic, NormalizedDevContainer},
     podman,
     provider::{Executor, Provider, validate_name},
 };
@@ -691,9 +689,6 @@ fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
     if config.host_requirements.is_some() {
         unsupported.push("hostRequirements");
     }
-    if config.lifecycle.post_attach.is_some() {
-        unsupported.push("postAttachCommand");
-    }
     if config.explicitly_set.contains("waitFor") {
         unsupported.push("waitFor");
     }
@@ -703,7 +698,6 @@ fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
     if config.explicitly_set.contains("userEnvProbe") {
         unsupported.push("userEnvProbe");
     }
-    append_parallel_lifecycle(config, &mut unsupported);
 
     ensure!(
         unsupported.is_empty(),
@@ -711,23 +705,6 @@ fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
         unsupported.join(", ")
     );
     Ok(())
-}
-
-fn append_parallel_lifecycle(config: &NormalizedDevContainer, unsupported: &mut Vec<&'static str>) {
-    for (name, command) in [
-        ("initializeCommand", config.lifecycle.initialize.as_ref()),
-        ("onCreateCommand", config.lifecycle.on_create.as_ref()),
-        (
-            "updateContentCommand",
-            config.lifecycle.update_content.as_ref(),
-        ),
-        ("postCreateCommand", config.lifecycle.post_create.as_ref()),
-        ("postStartCommand", config.lifecycle.post_start.as_ref()),
-    ] {
-        if command.is_some_and(|command| matches!(command, LifecycleCommand::Parallel(_))) {
-            unsupported.push(name);
-        }
-    }
 }
 
 fn observe_target(config: &Config, workspace: &str, provider_name: &str) -> ObservedState {

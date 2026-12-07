@@ -2,7 +2,11 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 
-use crate::{devcontainer::LifecycleCommand, podman, provider::Executor};
+use crate::{
+    devcontainer::{LifecycleCommand, LifecycleCommandValue},
+    podman,
+    provider::Executor,
+};
 
 #[cfg(test)]
 use crate::devcontainer::NormalizedDevContainer;
@@ -12,13 +16,11 @@ pub(crate) fn run_host(
     workspace_directory: &str,
     command: Option<&LifecycleCommand>,
 ) -> Result<()> {
-    if let Some(command) = command {
-        let (program, args) = command_parts(command)?;
-        executor
-            .run_in(Some(workspace_directory), &program, &args)
-            .context("initializeCommand failed")?;
-    }
-    Ok(())
+    run_stage(command, |program, args| {
+        executor.run_in(Some(workspace_directory), program, args)?;
+        Ok(())
+    })
+    .context("initializeCommand failed")
 }
 
 pub(crate) fn run_container(
@@ -30,20 +32,18 @@ pub(crate) fn run_container(
     name: &str,
     command: Option<&LifecycleCommand>,
 ) -> Result<()> {
-    if let Some(command) = command {
-        let (program, args) = command_parts(command)?;
+    run_stage(command, |program, args| {
         podman::exec(
             executor,
             container,
             workspace_folder,
             user,
             environment,
-            &program,
-            &args,
+            program,
+            args,
         )
-        .with_context(|| format!("{name} failed"))?;
-    }
-    Ok(())
+    })
+    .with_context(|| format!("{name} failed"))
 }
 
 #[cfg(test)]
@@ -75,19 +75,52 @@ pub(crate) fn command_order(
     order
 }
 
-fn command_parts(command: &LifecycleCommand) -> Result<(String, Vec<String>)> {
-    match command {
-        LifecycleCommand::Shell(command) => {
-            Ok(("/bin/sh".to_owned(), vec!["-c".to_owned(), command.clone()]))
-        }
-        LifecycleCommand::Exec(command) => {
-            let (program, args) = command
-                .split_first()
-                .context("lifecycle command array is empty")?;
-            Ok((program.clone(), args.to_vec()))
-        }
-        LifecycleCommand::Parallel(_) => {
-            anyhow::bail!("parallel lifecycle commands are not supported yet")
+fn run_stage(
+    stage: Option<&LifecycleCommand>,
+    run: impl Fn(&str, &[String]) -> Result<()> + Sync,
+) -> Result<()> {
+    let run_shell = |s: &String| run("/bin/sh", &["-c".into(), s.clone()]);
+    let run_argv = |argv: &[String]| {
+        let (program, args) = argv
+            .split_first()
+            .context("lifecycle command array is empty")?;
+        run(program, args)
+    };
+    match stage {
+        None => Ok(()),
+        Some(LifecycleCommand::Shell(s)) => run_shell(s),
+        Some(LifecycleCommand::Exec(argv)) => run_argv(argv),
+        Some(LifecycleCommand::Parallel(commands)) => {
+            let mut pending = commands.iter().peekable();
+            let mut errors = Vec::new();
+            while pending.peek().is_some() {
+                std::thread::scope(|scope| -> Result<()> {
+                    let mut workers = Vec::new();
+                    for (label, command) in pending.by_ref().take(16) {
+                        let worker =
+                            std::thread::Builder::new().spawn_scoped(scope, || match command {
+                                LifecycleCommandValue::Shell(s) => run_shell(s),
+                                LifecycleCommandValue::Exec(argv) => run_argv(argv),
+                            })?;
+                        workers.push((label, worker));
+                    }
+                    for (label, worker) in workers {
+                        if let Err(e) = worker
+                            .join()
+                            .map_err(|_| anyhow::anyhow!("worker for {label:?} terminated"))?
+                        {
+                            errors.push(format!("{label:?}: {e:#}"));
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+            anyhow::ensure!(
+                errors.is_empty(),
+                "parallel lifecycle commands failed: {}",
+                errors.join(", ")
+            );
+            Ok(())
         }
     }
 }

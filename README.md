@@ -273,7 +273,10 @@ so the runtime planner can apply the specification's path semantics later.
   `onCreateCommand`, `updateContentCommand`, then `postCreateCommand`.
   `postStartCommand` runs after a start. A failing hook stops setup. Fix its
   cause and run `up` again to resume at the pending hook. A hook interrupted
-  before its successful completion was recorded can run again.
+  before its successful completion was recorded can run again. Object-form hooks
+  run named commands concurrently in batches of up to 16. The next stage waits
+  for all commands to finish. `sshpod ssh` runs `postAttachCommand` before the
+  shell. `sshpod exec` runs the requested command directly.
 
 ### Runtime compatibility matrix
 
@@ -317,8 +320,7 @@ outside its coverage. Changes to per-session environment and user settings
 take effect on the next session. Automated replacement is a future feature.
 
 Current runtime exclusions include Compose, Features, generic `runArgs`,
-build cache/options, port forwarding, parallel lifecycle
-commands, `postAttachCommand`, `waitFor`, user UID updates, and environment
+build cache/options, port forwarding, `waitFor`, user UID updates, and environment
 probing. Customizations, secrets metadata and unknown extensions remain inert.
 
 ## Direction and scope
@@ -371,8 +373,8 @@ distinguish automated loopback SSH coverage from the separate-host Rust run.
 
 - [x] Run `onCreateCommand` once, resume a failed `postCreateCommand`, and run `postStartCommand` after each start
 - [x] Run `initializeCommand` on the provider for each `up` and `updateContentCommand` between the container's create and post-create hooks
-- [ ] `postAttachCommand`
-- [ ] Parallel lifecycle commands
+- [x] Run `postAttachCommand` before each `sshpod ssh` session
+- [x] Execute named lifecycle commands concurrently and wait before advancing
 - [x] Start, report status, stop, and resume the same workspace container
 - [ ] Delete a managed workspace container while preserving its source and named volumes
 - [x] Interactive exec/SSH into a workspace

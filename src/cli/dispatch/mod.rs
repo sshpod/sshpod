@@ -3,13 +3,6 @@ use clap::ArgMatches;
 
 use crate::cli::actions::Action;
 
-// This fixed script runs inside the container. User argv is never part of it.
-const PREFERRED_SHELL: &str = r#"
-if [ -n "${SHELL:-}" ] && [ -x "$SHELL" ]; then exec "$SHELL"; fi
-if command -v bash >/dev/null 2>&1; then exec bash; fi
-exec /bin/sh
-"#;
-
 /// Convert parsed command-line arguments into an action.
 ///
 /// # Errors
@@ -33,10 +26,9 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
                 .cloned()
                 .collect(),
         }),
-        Some(("ssh", args)) => Ok(Action::Exec {
+        Some(("ssh", args)) => Ok(Action::Shell {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
-            command: vec!["/bin/sh".into(), "-c".into(), PREFERRED_SHELL.into()],
         }),
         Some(("provider", arguments)) => provider_action(arguments),
         Some(("doctor", _)) => Ok(Action::Doctor),
