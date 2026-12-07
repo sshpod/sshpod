@@ -146,7 +146,7 @@ pub(super) fn start_project(
                 user: plan.user,
                 fingerprint: &fingerprint,
                 folder: &plan.folder,
-                keep_id: plan.keep_id,
+                user_namespace: config.runtime.run_args.first().map(String::as_str),
             },
         )?;
         let created = podman::managed_container(executor, &id, workspace)?

@@ -31,6 +31,10 @@ struct Project {
 
 impl Project {
     fn new(kind: &str) -> Result<Self> {
+        Self::from_fixture(kind, kind)
+    }
+
+    fn from_fixture(kind: &str, template: &str) -> Result<Self> {
         let root = PathBuf::from(
             env::var_os("SSHPOD_WORKFLOW_ROOT").context("run just test-integration")?,
         );
@@ -46,7 +50,7 @@ impl Project {
         checked(
             Command::new("cp")
                 .args(["-R", "--"])
-                .arg(Path::new(FIXTURES).join(kind))
+                .arg(Path::new(FIXTURES).join(template))
                 .arg(&dir),
         )?;
         let project = Self {
@@ -289,4 +293,55 @@ fn dockerfile_builds_from_project_context_once_and_recovers_from_error() -> Resu
     assert_eq!(p.exec(&["hello-sshpod"])?, "Hello from the Dockerfile\n");
     assert_eq!(fs::read_to_string(p.root.join("builds"))?, "build\nbuild\n");
     p.host_config_unchanged()
+}
+
+#[test]
+#[ignore = "use just test-integration for rootless Podman"]
+fn builds_with_different_container_session_and_host_users() -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let p = Project::from_fixture("users", "rust")?;
+    let owner = fs::metadata(&p.dir)?;
+    let uid = if owner.uid() == 2345 { 2347 } else { 2345 };
+    let gid = if owner.gid() == 2346 { 2348 } else { 2346 };
+    let path = p.dir.join(".devcontainer/devcontainer.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let fields = config
+        .as_object_mut()
+        .context("expected a fixture object")?;
+    fields.insert(
+        "runArgs".into(),
+        serde_json::json!([format!("--userns=keep-id:uid={uid},gid={gid}")]),
+    );
+    fields.insert("containerUser".into(), "65534:65534".into());
+    fields.insert("remoteUser".into(), format!("{uid}:{gid}").into());
+    fs::write(path, serde_json::to_vec(&config)?)?;
+    p.up()?;
+    for pass in 0..2 {
+        if pass == 1 {
+            checked(&mut p.cli("down", &[]))?;
+            p.up()?;
+        }
+        assert_eq!(
+            p.exec(&[
+                "sh",
+                "-ec",
+                "awk '/^Uid:|^Gid:/ {print $2}' /proc/1/status; id -u; id -g"
+            ])?,
+            format!("65534\n65534\n{uid}\n{gid}\n")
+        );
+        fs::write(p.dir.join("message"), "from host")?;
+        p.exec(&[
+            "sh",
+            "-ec",
+            "test \"$(cat message)\" = 'from host'; printf 'from container' > message",
+        ])?;
+        assert_eq!(fs::read_to_string(p.dir.join("message"))?, "from container");
+        assert_eq!(
+            p.exec(&["cargo", "run", "--quiet", "--offline"])?,
+            "Hello from sshpod\n"
+        );
+        let built = fs::metadata(p.dir.join("target/debug/hello-sshpod"))?;
+        assert_eq!((built.uid(), built.gid()), (owner.uid(), owner.gid()));
+    }
+    Ok(())
 }

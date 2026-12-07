@@ -129,7 +129,10 @@ committing it to the project origin:
 ```
 
 The pinned image's `vscode` user then runs Cargo and can write to the remote
-checkout. Hosts with different UID/GID mappings need a separate permissions check.
+checkout. For different host IDs, set `--userns=keep-id:uid=1000,gid=1000` to map
+the host account to the image user's IDs. The live Rust permissions test
+runs PID 1 and Cargo as separate non-root users and checks host file ownership
+before and after a restart.
 
 ## Working in a workspace
 
@@ -357,7 +360,7 @@ distinguish automated loopback SSH coverage from the separate-host Rust run.
 - [x] Attach a named volume using a string-form `mounts` entry
 - [ ] Support object-form `mounts` entries
 - [x] Run a session as an explicitly configured numeric `remoteUser`
-- [ ] Verify a non-root `containerUser` independently of the session's `remoteUser`
+- [x] Use distinct non-root container and session users with a writable checkout across a restart
 - [ ] `forwardPorts`
 - [ ] `portsAttributes`
 - [ ] `features`

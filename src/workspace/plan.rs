@@ -28,7 +28,10 @@ pub(super) struct CreationPlan<'a> {
     pub(super) environment: BTreeMap<String, String>,
     pub(super) user: Option<&'a str>,
     pub(super) folder: String,
-    pub(super) keep_id: bool,
+    // Keep the original boolean in v1 fingerprints for existing workspaces.
+    keep_id: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mapped_namespace: Option<&'a str>,
     create_hooks: [Option<&'a crate::devcontainer::LifecycleCommand>; 3],
 }
 
@@ -121,6 +124,12 @@ impl<'a> CreationPlan<'a> {
             user: config.environment.container_user.as_deref(),
             folder,
             keep_id: !config.runtime.run_args.is_empty(),
+            mapped_namespace: config
+                .runtime
+                .run_args
+                .first()
+                .map(String::as_str)
+                .filter(|arg| *arg != "--userns=keep-id"),
             create_hooks: [
                 hooks.on_create.as_ref(),
                 hooks.update_content.as_ref(),

@@ -614,6 +614,24 @@ fn is_nested_config_path(path: &str) -> bool {
 /// Keep schema support separate from runtime support. Parsing a valid Dev
 /// Container configuration must not silently discard behavior that the current
 /// Podman orchestration layer cannot honor yet.
+fn supported_user_namespace(args: &[String]) -> bool {
+    let [option] = args else {
+        return args.is_empty();
+    };
+    if option == "--userns=keep-id" {
+        return true;
+    }
+    let Some((uid, gid)) = option
+        .strip_prefix("--userns=keep-id:uid=")
+        .and_then(|s| s.split_once(",gid="))
+    else {
+        return false;
+    };
+    [uid, gid].iter().all(|id| {
+        !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u32>().is_ok()
+    })
+}
+
 fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
     let mut unsupported = Vec::new();
 
@@ -634,7 +652,7 @@ fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
         ContainerSource::Unspecified => unsupported.push("an image or Dockerfile source"),
     }
 
-    if !config.runtime.run_args.is_empty() && config.runtime.run_args != ["--userns=keep-id"] {
+    if !supported_user_namespace(&config.runtime.run_args) {
         unsupported.push("runArgs");
     }
     if config.runtime.override_command == Some(false) {

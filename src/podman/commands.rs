@@ -11,7 +11,7 @@ pub(crate) struct ContainerSpec<'a> {
     pub(crate) image: &'a str,
     pub(crate) fingerprint: &'a str,
     pub(crate) folder: &'a str,
-    pub(crate) keep_id: bool,
+    pub(crate) user_namespace: Option<&'a str>,
     pub(crate) mounts: &'a [String],
     pub(crate) environment: &'a BTreeMap<String, String>,
     pub(crate) user: Option<&'a str>,
@@ -195,8 +195,8 @@ fn create_args(spec: &ContainerSpec<'_>) -> Vec<String> {
         "--label".into(),
         format!("sshpod.folder={}", spec.folder),
     ];
-    if spec.keep_id {
-        args.push("--userns=keep-id".into());
+    if let Some(namespace) = spec.user_namespace {
+        args.push(namespace.into());
     }
     for (key, value) in spec.environment {
         args.extend(["--env".to_owned(), format!("{key}={value}")]);
@@ -307,7 +307,7 @@ mod tests {
             provider: "local",
             image: "alpine",
             folder: "/workspaces/demo",
-            keep_id: false,
+            user_namespace: None,
             fingerprint: "v1:test",
             mounts: &mounts,
             environment: &environment,
