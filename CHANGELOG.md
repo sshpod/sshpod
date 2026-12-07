@@ -12,6 +12,13 @@ may be combined or rewritten as the prototype evolves.
   build. It warns when an image carries Dev Container metadata that sshpod
   does not apply, including image-defined session users.
 
+- Map rootless host ownership to explicit container UID and GID values with
+  `--userns=keep-id:uid=…,gid=…`. Named lifecycle commands run concurrently.
+  Interactive shell attachments run `postAttachCommand`.
+- Dockerfile builds accept Podman layer cache repositories and selected build
+  options. Workspace creation accepts object-form bind and volume mounts.
+  Sessions and container hooks can unset an inherited environment variable.
+
 - Repeated `up` reuses running containers, resumes incomplete hooks, and
   detects changes to a fingerprinted container's creation settings.
 - Workspace operations honor `defaultProvider`, custom Podman executables,
@@ -28,6 +35,9 @@ may be combined or rewritten as the prototype evolves.
   0.60.
 
 ### Added
+
+- `sshpod customizations` prints resolved project settings for a client tool.
+  Supported Dev Container substitutions include a stable workspace ID.
 
 - `sshpod sync` sends local project snapshots over OpenSSH and checks for
   remote edits and independent commits before updating its dedicated checkout.

@@ -69,7 +69,8 @@ sshpod up myproject --provider sandbox
 
 sshpod asks the local Git checkout for its `remote.origin.url`, then runs `git
 clone` on `sandbox` when the predictable remote workspace directory does not yet
-exist. The remote host needs read access to the origin. Later starts reuse the checkout and its local edits. SSH options, identities,
+exist. The remote host needs read access to the origin. Later starts reuse the checkout
+and its local edits. SSH options, identities,
 proxy jumps, and hostnames remain in `~/.ssh/config`; sshpod invokes the system
 `ssh` command and does not implement or duplicate SSH configuration.
 
@@ -89,8 +90,8 @@ Each explicit `sync` takes a snapshot, including uncommitted and untracked
 files, using the project's `.gitignore` rules. Git metadata and the contents
 of `.ssh` directories are excluded. Add local-only files to `.gitignore`
 before the first sync. Git snapshots preserve symbolic links and omit empty
-directories and nested repository contents. The checkout has its own private directory on the
-provider. The client keeps the source path in this workspace target's binding.
+directories and nested repository contents. The checkout has its own private
+directory on the provider. The client keeps the source path in this workspace target's binding.
 
 Later syncs apply additions, edits and deletions. Git rejects incoming
 changes when the remote checkout has conflicting untracked files, tracked
@@ -133,15 +134,23 @@ Use a fresh workspace name for a different project. Keep this project directory
 to continue editing it on the host. Container and host see the same source files.
 The last command runs the binary built before the stop.
 
-To run this example on your own SSH host, commit the example as the root of a
-Git repository accessible to that host. Clone that repository on your client
-and run the remote quick-start commands above from the checkout. Use the same
-provider on each command. The host needs Podman, Git and access to the image
+To try this same example over SSH, leave the files in the disposable project,
+register an SSH provider, and copy them to a new workspace:
+
+```sh
+sshpod provider add sandbox --type ssh --host sandbox
+sshpod sync hello-remote --provider sandbox
+sshpod up hello-remote --provider sandbox
+sshpod exec hello-remote --provider sandbox -- cargo test --offline
+```
+
+For a project that the provider can clone from Git, use the remote quick start
+above. Use the same provider on each command. The host needs Podman, Git and access to the image
 registry. Edits made through the remote workspace persist in its remote checkout.
 
 For a rootless SSH host where the login UID and GID are both 1000, the verified
 Rust example adds these two properties to its `devcontainer.json` before
-committing it to the project origin:
+syncing it or committing it to the project origin:
 
 ```json
 {
@@ -332,8 +341,12 @@ host also passed the Rust workflow over OpenSSH with rootless Podman 5.4.2.
 The host cloned the project and pulled the pinned image. The `vscode` user
 built, ran and tested the app, opened a PTY and interrupted a command with
 Ctrl-C. Restarting preserved the container ID, a remote source edit and the
-compiled binary. The run checked Git configuration preservation with agent
-forwarding disabled. Arm64 remains unverified.
+compiled binary. A separate run on that host synchronized an uncommitted
+project, exercised different numeric user and group IDs, and verified that a
+failed rebuild restored the original container. A successful rebuild and
+subsequent deletion preserved the checkout and named volume. Both runs checked
+Git configuration preservation with agent forwarding disabled. Arm64 runtime
+behavior remains unverified.
 
 The fixtures exercise the software already installed in the images. sshpod warns
 when a container carries a `devcontainer.metadata` image label. It does not merge
@@ -365,8 +378,8 @@ the image reference or Dockerfile path, contents, context path, arguments and
 stage, resolved mounts, workspace folder, container environment and user,
 user namespace mode and creation hooks. A mismatch stops `up` and preserves
 the current container. Restore the creation settings to resume, or run
-`sshpod rebuild myproject --provider sandbox` to apply the changes. Older managed containers can still
-be resumed with a warning that their compatibility could not be verified.
+`sshpod rebuild myproject --provider sandbox` to apply the changes. Older
+managed containers can still be resumed with a warning that their compatibility could not be verified.
 
 The fingerprint tracks the configured image reference and Dockerfile itself.
 Changes to a tag's registry contents or other files in the build context are
