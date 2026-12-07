@@ -117,6 +117,20 @@ and run the remote quick-start commands above from the checkout. Use the same
 provider on each command. The host needs Podman, Git and access to the image
 registry. Edits made through the remote workspace persist in its remote checkout.
 
+For a rootless SSH host where the login UID and GID are both 1000, the verified
+Rust example adds these two properties to its `devcontainer.json` before
+committing it to the project origin:
+
+```json
+{
+    "runArgs": ["--userns=keep-id"],
+    "remoteUser": "vscode"
+}
+```
+
+The pinned image's `vscode` user then runs Cargo and can write to the remote
+checkout. Hosts with different UID/GID mappings need a separate permissions check.
+
 ## Working in a workspace
 
 `exec` runs the UTF-8 arguments after `--` directly in the running container.
@@ -269,7 +283,14 @@ so the runtime planner can apply the specification's path semantics later.
 | Startup hooks and an additional named volume | Traced all five hooks across creation, reuse and restart. A second container read the volume while the workspace was stopped. | Full sequence and volume unverified |
 | Git signing settings across repeated workspace access | Compared host and container Git config bytes | Compared config bytes and exercised native signing with a disposable in-container agent |
 
-These runs used Linux amd64. An independent SSH machine and arm64 are unverified.
+The table covers the automated Linux amd64 suites. A separate Debian 13 amd64
+host also passed the Rust workflow over OpenSSH with rootless Podman 5.4.2.
+The host cloned the project and pulled the pinned image. The `vscode` user
+built, ran and tested the app, opened a PTY and interrupted a command with
+Ctrl-C. Restarting preserved the container ID, a remote source edit and the
+compiled binary. The run checked Git configuration preservation with agent
+forwarding disabled. Arm64 remains unverified.
+
 The fixtures exercise the software already installed in the images. sshpod warns
 when a container carries a `devcontainer.metadata` image label. It does not merge
 the label's defaults, hooks or security options. For example, the Rust image
@@ -312,9 +333,9 @@ and session management.
 
 ## Roadmap
 
-Checked items describe the behavior covered by tests on this branch. The
-[runtime compatibility matrix](#runtime-compatibility-matrix) identifies which
-scenarios have also run over loopback SSH.
+Checked items describe behavior verified on this branch. The runtime results
+distinguish automated loopback SSH coverage from the separate-host Rust run.
+[Runtime compatibility matrix](#runtime-compatibility-matrix)
 
 ### Core
 
@@ -368,7 +389,7 @@ scenarios have also run over loopback SSH.
 
 - [x] Unit coverage without requiring Podman or SSH
 - [x] Live tests for generated official Ubuntu and Rust image configurations
-- [ ] Run the Rust workflow as a non-root user on a separate SSH host
+- [x] Run the Rust workflow as a non-root user on a separate SSH host
 
 ## Development
 
