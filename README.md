@@ -11,45 +11,9 @@ and interprets `devcontainer.json`, then creates and manages the corresponding
 Podman workspace. It is a small, focused alternative to DevPod for developers who
 only need these two execution targets.
 
-Version 0.1.x implements a deliberately limited vertical slice: discover a
-`devcontainer.json`, create or start its container, report its status, and stop it.
-It does not implement the full Dev Container specification.
-
-```mermaid
-flowchart TD
-    up["sshpod up WORKSPACE"] --> target["Resolve provider and workspace source"]
-    target --> execution{Execution target}
-    execution -->|Local| local["Use the local checkout"]
-    execution -->|SSH| remote["Clone or reuse the checkout on the remote host"]
-    local --> discover["Discover and select devcontainer.json"]
-    remote --> discover
-    discover --> found{Configuration found?}
-    found -->|No| error["Stop with an actionable error"]
-    found -->|Yes| parse["Parse, validate, and normalize devcontainer.json"]
-    parse --> valid{Runtime behavior implemented?}
-    valid -->|No| error
-    valid -->|Yes| initialize["Check Podman and run initializeCommand"]
-    initialize --> image{Image source}
-    image -->|image| existing["Use the configured image"]
-    image -->|build| build["Build the image with Podman"]
-    existing --> state{Container state}
-    build --> state
-    state -->|Missing| create["Podman create and start"]
-    state -->|Stopped| start["Podman start"]
-    state -->|Running| reuse["Reuse the running container"]
-    create --> createHooks["onCreate → updateContent → postCreate"]
-    createHooks --> startHook["Run postStartCommand"]
-    start --> startHook
-    reuse --> startHook
-    startHook --> ready["Development workspace ready"]
-```
-
-sshpod owns the orchestration layer shown above; Podman remains the container
-runtime. The primary compatibility target is the upstream
-[Dev Container specification](https://containers.dev/implementors/spec/). sshpod
-follows that specification where practical instead of defining an sshpod-specific
-workspace format. The long-term goal is for existing DevPod/devcontainer projects
-to migrate with little or no modification.
+The development branch supports persistent, interactive workspaces on a local
+or SSH provider. The commands below describe this checkout. Install from source
+to try them before the next release.
 
 ## Quick start
 
@@ -78,7 +42,9 @@ sshpod provider add local --type local
 
 cd /path/to/myproject
 sshpod up myproject
-sshpod
+sshpod status myproject
+sshpod exec myproject -- pwd
+sshpod ssh myproject
 sshpod down myproject
 ```
 
@@ -94,18 +60,51 @@ sshpod provider add sandbox --type ssh --host sandbox
 
 cd /path/to/a/git-checkout
 sshpod up myproject --provider sandbox
+sshpod status myproject --provider sandbox
+sshpod exec myproject --provider sandbox -- sh
+sshpod exec myproject --provider sandbox -- cargo test
 sshpod down myproject --provider sandbox
+sshpod up myproject --provider sandbox
 ```
 
 sshpod asks the local Git checkout for its `remote.origin.url`, then runs `git
 clone` on `sandbox` when the predictable remote workspace directory does not yet
-exist. The remote checkout is reused on later starts. SSH options, identities,
+exist. The remote host needs read access to the origin. Later starts reuse the checkout and its local edits. SSH options, identities,
 proxy jumps, and hostnames remain in `~/.ssh/config`; sshpod invokes the system
 `ssh` command and does not implement or duplicate SSH configuration.
 
 A local directory cannot currently be synchronized to an SSH provider. A remote
 Git URL is the supported automatic path. An existing absolute directory on the
 remote host can be configured manually as described below.
+
+## Working in a workspace
+
+`exec` runs the UTF-8 arguments after `--` directly in the running container.
+It uses the workspace directory and `remoteUser` when configured. The client
+inherits stdin, stdout and stderr and returns the command's exit status. Pipes
+carry binary data. When all three descriptors are terminals, sshpod requests a
+PTY and the terminal handles signals and combines terminal output.
+`sshpod ssh` tries the container's executable `$SHELL`, then Bash, then
+`/bin/sh`. Both commands require an existing, running, sshpod-managed target.
+
+`status` shows the provider, container, Podman state, checkout path, saved
+configuration and any incomplete setup. `down` stops the same container ID;
+the writable layer, source and volumes survive the next start. Repeated
+`up` reuses a running container. sshpod verifies all three ownership labels
+before entering, starting or stopping an existing container.
+
+### Git and SSH signing
+
+sshpod leaves host and container Git configuration under your control. It
+does not write signing settings, install a signing helper, copy private keys,
+or mount an agent socket. A literal public `user.signingkey` continues to use
+the signer Git selects, including native `ssh-keygen -Y sign -U` when a
+matching agent is available. An agent explicitly forwarded to an SSH host
+requires separate configuration to be available inside a container.
+
+Review a project's Dev Container configuration before starting it. Its
+`initializeCommand` runs as your user on the selected host, its mounts grant
+the declared host access, and its lifecycle commands run inside the container.
 
 ## Providers and configuration
 
@@ -115,6 +114,9 @@ The command surface is intentionally small:
 sshpod [list]
 sshpod up <workspace> [--provider <name>] [--config <path>]
 sshpod down <workspace> [--provider <name>]
+sshpod status <workspace> [--provider <name>]
+sshpod exec <workspace> [--provider <name>] -- <command> [args...]
+sshpod ssh <workspace> [--provider <name>]
 sshpod provider list
 sshpod provider add <name> --type local [--podman <command>]
 sshpod provider add <name> --type ssh --host <ssh-config-host> [--podman <command>] [--ssh-arg <arg>]...
@@ -142,10 +144,11 @@ providers:
 
   infra-vm:
     type: ssh
-    host: devops@infra.taildc7568.ts.net
+    host: build-host
     podman: podman
     sshArgs:
-      - -A
+      - -J
+      - bastion
 
 workspaces:
   myproject:
@@ -162,25 +165,23 @@ Only `local` and `ssh` provider types are supported. `podman` defaults to
 in a minimal provider. SSH `host` values are passed to the system OpenSSH client,
 which means aliases from `~/.ssh/config` can be used directly.
 
-The `defaultProvider`, custom `podman`, and `sshArgs` values are part of the
-configuration API in this milestone, but do not yet alter workspace execution.
-Existing runtime provider selection and command behavior remain unchanged.
+An explicit `--provider` selects the target. Otherwise sshpod uses
+`defaultProvider` when it is among the eligible providers. A sole candidate
+is selected automatically. Multiple remaining candidates prompt on a terminal
+or require `--provider` in scripts. For a new workspace all providers are
+eligible. For an existing workspace the candidates are its saved targets.
 
-The optional `devcontainer` value is managed when `--config` or the interactive
-configuration selector is used. Paths are relative to the workspace source.
+`podman` selects the executable on the provider. Each `sshArgs` entry is one
+OpenSSH argument. Connection flags include `-i`, `-J`, `-F`, `-l`, `-p`
+and selected connection-related `-o` options. For example, use
+`--ssh-arg=-i --ssh-arg=/path/to/identity`. Use an OpenSSH host alias for
+more complex settings. sshpod supplies the destination, command and terminal
+mode. `doctor` checks the local `podman` on PATH.
 
-The target source for an SSH provider may instead be an existing absolute remote
-path. A logical workspace can have several provider/source targets. With one
-target, sshpod selects it automatically. With several targets, an interactive
-terminal prompts for a provider; non-interactive use must pass `--provider` so
-scripts remain deterministic. Deleting a provider also removes its workspace
-targets and prunes workspaces that no longer have a target; it does not delete
-containers or source directories.
-
-The format intentionally carries none of DevPod's contexts, initialization
-metadata, plugin options, credential-injection settings, agent paths, ports, or
-inactivity state. sshpod stores only its own providers and optional workspace
-state.
+Each target stores its source, selected configuration and, while setup is in
+progress, the next lifecycle hook. An SSH source can be an existing absolute
+directory on that host. Deleting a provider removes its local bindings and
+leaves its containers and source directories intact.
 
 ## Dev Container support
 
@@ -198,24 +199,44 @@ and reported as warnings for forward compatibility; malformed known properties
 remain errors. Relative build and Compose paths are not resolved during parsing,
 so the runtime planner can apply the specification's path semantics later.
 
-This parser coverage does not imply that the current Podman runtime implements
-every parsed property. Before any Podman call or workspace-state write, `sshpod
-up` rejects valid configurations that request unimplemented runtime behavior. The
-current execution subset remains image and simple Dockerfile sources, string-form
-mounts, environments/users, workspace paths, and non-parallel lifecycle commands
-through `postStartCommand`.
+### Runtime support
 
-`initializeCommand` runs on the selected host. The other lifecycle commands run
-inside the container in their basic specification order. On SSH providers, host
-and Podman commands execute through the configured OpenSSH host.
+- Use an image with `/bin/sh` and `sleep`, or build a Dockerfile with a
+  configuration-relative path and context. Dockerfile builds support
+  `build.args` and `build.target`. sshpod uses the resulting image ID.
+- The default source bind mount targets `/workspaces/<workspace>` or the
+  configured `workspaceFolder`. String-form `workspaceMount` and `mounts`
+  can override or extend it. Rootless Linux users can specify
+  `"runArgs": ["--userns=keep-id"]`.
+- `containerEnv` and `containerUser` apply at creation. `remoteEnv` and
+  `remoteUser` apply to sessions and container hooks. Workspace path variables
+  resolve on the selected provider, `${localEnv:NAME}` reads its environment,
+  and `${containerEnv:NAME}` in `remoteEnv` reads the container configuration.
+- `initializeCommand` runs on the provider on each `up`. Creation runs
+  `onCreateCommand`, `updateContentCommand`, then `postCreateCommand`.
+  `postStartCommand` runs after a start. A failing hook stops setup. Fix its
+  cause and run `up` again to resume at the pending hook. A hook interrupted
+  before its successful completion was recorded can run again.
 
-Not yet executed by the runtime: lifecycle command objects, Dev Container Feature
-installation, Compose configurations, build target/arguments/cache/options,
-object-form mounts, ports/forwarding, `postAttachCommand`, `waitFor`, user UID
-updates and environment probing, host-requirement enforcement, full variable
-resolution, source synchronization, and container reconciliation after
-configuration changes. Customizations, secrets, and unknown extensions are parsed
-as metadata but have no runtime action.
+### Configuration changes
+
+New containers carry a SHA-256 fingerprint of creation settings, including
+the image reference or Dockerfile path, contents, context path, arguments and
+stage, resolved mounts, workspace folder, container environment and user,
+user namespace mode and creation hooks. A mismatch stops `up` and preserves
+the current container. Restore the creation settings to resume, or use a new
+workspace name for a separate container. Older managed containers can still
+be resumed with a warning that their compatibility could not be verified.
+
+The fingerprint tracks the configured image reference and Dockerfile itself.
+Changes to a tag's registry contents or other files in the build context are
+outside its coverage. Changes to per-session environment and user settings
+take effect on the next session. Automated replacement is a future feature.
+
+Current runtime exclusions include Compose, Features, generic `runArgs`,
+build cache/options, object-form mounts, port forwarding, parallel lifecycle
+commands, `postAttachCommand`, `waitFor`, user UID updates, and environment
+probing. Customizations, secrets metadata and unknown extensions remain inert.
 
 ## Direction and scope
 
@@ -274,22 +295,22 @@ compatibility have been validated.
 - [ ] `postAttachCommand`
 - [ ] Lifecycle command execution and ordering
 - [ ] Workspace start, stop, delete, and status
-- [ ] Interactive exec/SSH into a workspace
+- [x] Interactive exec/SSH into a workspace
 - [ ] Persistent named volumes
 
 ### Local Podman
 
-- [ ] Local Podman workspace creation
+- [x] Local Podman workspace creation
 
 ### SSH/Remote Podman
 
-- [ ] Remote Podman workspace creation over system SSH
-- [ ] Clone and reuse a remote Git workspace source
+- [x] Remote Podman workspace creation over system SSH
+- [x] Clone and reuse a remote Git workspace source
 - [ ] Synchronize a local project directory to a remote host
 
 ### Compatibility and testing
 
-- [ ] Unit coverage without requiring Podman or SSH
+- [x] Unit coverage without requiring Podman or SSH
 - [ ] Compatibility testing against real-world `.devcontainer` configurations
 
 ## Development
@@ -312,6 +333,20 @@ cargo check
 cargo test
 cargo clippy --all-targets --all-features -- -D warnings
 ```
+
+The opt-in Linux runtime tests use rootless Podman and Alpine. The OpenSSH test
+also requires Python 3, Git, OpenSSH client/server tools and available loopback
+ports. It starts disposable SSH and Git servers and uses a generated identity.
+
+```sh
+cargo test --test live_podman -- --ignored
+cargo build --locked
+python3 tests/live/openssh.py target/debug/sshpod
+```
+
+Set `SSHPOD_TEST_SIGNING=1` for the loopback test to install Git and the
+OpenSSH client in the disposable container and exercise literal and file-based
+public signing keys with and without a temporary in-container agent.
 
 `sshpod -V` prints the package version. `sshpod --version` also includes the source
 commit in parentheses when available. Git checkouts show the first nine hex

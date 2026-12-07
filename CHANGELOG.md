@@ -8,6 +8,11 @@ may be combined or rewritten as the prototype evolves.
 
 ### Changed
 
+- Repeated `up` reuses running containers, resumes incomplete hooks, and
+  detects changes to a fingerprinted container's creation settings.
+- Workspace operations honor `defaultProvider`, custom Podman executables,
+  and explicit OpenSSH connection arguments. Container operations verify
+  ownership labels and address the inspected container by ID.
 - Updated the dependency lockfile for Rust 1.89.
 - `sshpod --version` now shows the nine-character source commit and its date
   when built from Git. Packaged crates show the short commit when available.
@@ -20,6 +25,12 @@ may be combined or rewritten as the prototype evolves.
 
 ### Added
 
+- `exec` and `ssh` for interactive and piped commands on local and SSH
+  targets, and `status` for runtime state, source and selected configuration.
+- Dockerfile targets and build arguments, rootless `--userns=keep-id`, and
+  provider-aware environment substitution for workspace sessions and hooks.
+- Regression coverage for untouched Git signing configuration across sessions
+  and restarts, including a real loopback OpenSSH and Podman workflow.
 - Signed version bumps and a manual release workflow that verifies the tested
   commit, archives, Linux packages, and crate before promoting it to `main`.
 - Local and OpenSSH-backed Podman providers with persistent YAML/XDG
