@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
-use super::commands::container_exists;
+use super::commands::{command_failure, container_exists};
 use crate::provider::Executor;
 
 #[derive(Deserialize)]
@@ -47,13 +47,10 @@ pub(crate) fn managed_container(
     name: &str,
     workspace: &str,
 ) -> Result<Option<ManagedContainer>> {
-    if !container_exists(executor, name)? {
-        return Ok(None);
-    }
     // Avoid transferring the container environment and unrelated inspect data
     // over SSH for status and ownership checks.
     let format = r#"[{"Id":{{json .ID}},"State":{"Status":{{json .State.Status}}},"Config":{"Labels":{{json .Config.Labels}}}}]"#;
-    let output = executor.run(
+    let output = executor.run_status(
         &executor.provider().podman(),
         &[
             "container".into(),
@@ -63,8 +60,16 @@ pub(crate) fn managed_container(
             name.into(),
         ],
     )?;
+    if !output.status.success() {
+        // A failed inspect can mean either absence or a broken runtime. Only
+        // probe existence on this path; a running workspace needs one request.
+        if output.status.code() == Some(125) && !container_exists(executor, name)? {
+            return Ok(None);
+        }
+        return command_failure(executor, "podman container inspect", &output);
+    }
     let [inspection]: [Inspection; 1] =
-        serde_json::from_str(&output).context("invalid Podman container inspection")?;
+        serde_json::from_str(&output.stdout).context("invalid Podman container inspection")?;
     let mut labels = inspection.config.labels.unwrap_or_default();
     for (key, value) in [
         ("sshpod.managed", "true"),

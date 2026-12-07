@@ -480,11 +480,29 @@ fn load_remote_project(
     requested: Option<&str>,
     persisted: Option<&str>,
 ) -> Result<Project> {
-    let candidates = remote_config_candidates(executor, source)?;
-    ensure_config_candidates(&candidates, source)?;
-    let choice = selection::choose_config(source, &candidates, requested, persisted)?;
-    let path = join_path(source, &choice.path);
-    let contents = executor.run("cat", std::slice::from_ref(&path))?;
+    let relative = if let Some(path) = requested.or(persisted) {
+        ensure!(
+            matches!(
+                path,
+                devcontainer::PRIMARY_CONFIG | devcontainer::ROOT_CONFIG
+            ) || is_nested_config_path(path),
+            "selected Dev Container configuration must be a workspace-relative discovery path"
+        );
+        let probe = executor.run_status_in(Some(source), "test", &["-f".into(), path.into()])?;
+        ensure!(
+            probe.status.success(),
+            "cannot read selected Dev Container configuration {path:?} on provider {:?} ({}); use --config to select another",
+            executor.provider_name(),
+            probe.status
+        );
+        path.to_owned()
+    } else {
+        let candidates = remote_config_candidates(executor, source)?;
+        ensure_config_candidates(&candidates, source)?;
+        selection::choose_config(source, &candidates, None, None)?.path
+    };
+    let path = join_path(source, &relative);
+    let contents = executor.run("cat", &["--".into(), path.clone()])?;
     let origin = ConfigOrigin::from_path(PathBuf::from(&path), Some(PathBuf::from(source)));
     let config = devcontainer::parse_bytes(origin, contents.as_bytes())?.validate()?;
     let config_directory = Path::new(&path)
@@ -495,7 +513,7 @@ fn load_remote_project(
     Ok(Project::Remote {
         root: source.to_owned(),
         config_directory,
-        config_path: choice.path,
+        config_path: relative,
         config,
     })
 }

@@ -241,7 +241,11 @@ pub(super) fn exec_args(
     args
 }
 
-fn command_failure<T>(executor: &Executor, operation: &str, output: &CommandOutput) -> Result<T> {
+pub(super) fn command_failure<T>(
+    executor: &Executor,
+    operation: &str,
+    output: &CommandOutput,
+) -> Result<T> {
     if matches!(executor.provider(), Provider::Ssh { .. }) && output.status.code() == Some(255) {
         bail!(
             "provider {:?} is unreachable: {}",

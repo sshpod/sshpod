@@ -47,7 +47,8 @@ exec /bin/sh -c "$6"
 case "$1 $2" in
 '--version ') echo 'podman version fixture';;
 'container exists') [ "$STATE" != missing ];;
-'container inspect') printf '[{"Id":"%s","State":{"Status":"%s"},"Config":{"Labels":{"sshpod.managed":"%s","sshpod.workspace":"demo","sshpod.provider":"%s"}}}]' "$CID" "$STATE" "$MANAGED" "$TARGET";;
+'container inspect') [ "$STATE" != missing ] || exit 125
+ printf '[{"Id":"%s","State":{"Status":"%s"},"Config":{"Labels":{"sshpod.managed":"%s","sshpod.workspace":"demo","sshpod.provider":"%s"}}}]' "$CID" "$STATE" "$MANAGED" "$TARGET";;
 'exec -i')
  shift 2
  [ "$1" = --workdir ] && [ "$2" = "/work tree" ] && [ "$3" = --user ] && [ "$4" = developer ] && [ "$5" = --env ] && [ "$6" = 'MODE=hi there' ] && [ "$7" = "$CID" ] || exit 93

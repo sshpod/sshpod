@@ -7,6 +7,7 @@ case "$1" in
         case "$2" in
             exists) test -f state ;;
             inspect)
+                test -f state || exit 125
                 printf '[{"Id":"%s","State":{"Status":"%s"},"Config":{"Labels":{"sshpod.managed":"true","sshpod.provider":"local","sshpod.workspace":"demo","sshpod.fingerprint":"%s"}}}]' "$CID" "$(cat state)" "$(cat fingerprint)"
                 ;;
             *) exit 96 ;;
