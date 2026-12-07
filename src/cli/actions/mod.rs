@@ -2,6 +2,7 @@ pub mod customizations;
 pub mod delete;
 pub mod doctor;
 pub mod down;
+pub mod forward;
 pub mod list;
 pub mod provider;
 pub mod rebuild;
@@ -57,6 +58,12 @@ pub enum Action {
         workspace: String,
         provider: Option<String>,
         tool: Option<String>,
+    },
+    /// Forward container TCP streams on local loopback until interrupted.
+    Forward {
+        workspace: String,
+        provider: Option<String>,
+        mapping: Option<String>,
     },
     /// Synchronize the current project into an SSH workspace.
     Sync {

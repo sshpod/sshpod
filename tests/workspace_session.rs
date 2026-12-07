@@ -135,14 +135,19 @@ fn refuses_missing_stopped_and_foreign_containers() -> Result<()> {
         ("missing", "true", "sshpod up"),
         ("running", "false", "unmanaged"),
     ] {
-        let out = f
-            .command("local")
-            .env("STATE", state)
-            .env("MANAGED", managed)
-            .args(["exec", "demo", "--provider", "local", "--", "true"])
-            .output()?;
-        assert!(!out.status.success());
-        assert!(String::from_utf8(out.stderr)?.contains(diagnostic));
+        for args in [
+            ["exec", "demo", "--provider", "local", "--", "true"].as_slice(),
+            &["forward", "demo", "--provider", "local", "8080"],
+        ] {
+            let out = f
+                .command("local")
+                .env("STATE", state)
+                .env("MANAGED", managed)
+                .args(args)
+                .output()?;
+            assert!(!out.status.success());
+            assert!(String::from_utf8(out.stderr)?.contains(diagnostic));
+        }
     }
     Ok(())
 }

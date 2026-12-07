@@ -43,6 +43,11 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             provider: args.get_one::<String>("provider").cloned(),
             tool: args.get_one::<String>("tool").cloned(),
         }),
+        Some(("forward", args)) => Ok(Action::Forward {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            mapping: args.get_one::<String>("mapping").cloned(),
+        }),
         Some(("sync", args)) => Ok(Action::Sync {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),

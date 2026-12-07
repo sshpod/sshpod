@@ -39,6 +39,9 @@ may be combined or rewritten as the prototype evolves.
 - `sshpod customizations` prints resolved project settings for a client tool.
   Supported Dev Container substitutions include a stable workspace ID.
 
+- `sshpod forward` binds foreground, loopback-only TCP listeners for local and
+  SSH workspaces. It accepts explicit mappings or declared `forwardPorts` and
+  terminal port attributes. The live suite checks binary streams on both providers.
 - `sshpod sync` sends local project snapshots over OpenSSH and checks for
   remote edits and independent commits before updating its dedicated checkout.
 
@@ -81,6 +84,6 @@ may be combined or rewritten as the prototype evolves.
 
 ### Known limitations
 
-- Compose execution, Feature-defined runtime metadata, port forwarding, unrestricted build options,
+- Compose execution, Feature-defined runtime metadata, unrestricted build options,
   object-form mounts, and several advanced lifecycle and user behaviors are
   parsed but not yet executed by the runtime.

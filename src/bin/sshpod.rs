@@ -43,6 +43,11 @@ fn main() -> Result<()> {
         } => {
             cli::actions::customizations::execute(&workspace, provider.as_deref(), tool.as_deref())
         }
+        cli::actions::Action::Forward {
+            workspace,
+            provider,
+            mapping,
+        } => cli::actions::forward::execute(&workspace, provider.as_deref(), mapping.as_deref()),
         cli::actions::Action::Sync {
             workspace,
             provider,

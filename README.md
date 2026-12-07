@@ -100,6 +100,40 @@ and reconcile it before retrying. `up` and interactive sessions use the
 remote checkout as it stands. An existing absolute directory on the remote
 host can also be configured manually as described below.
 
+## Reach a service inside a workspace
+
+Start the service inside the container, then run this on the client in a second
+terminal. Open `http://127.0.0.1:18080` to reach container port 8080. Press
+Ctrl-C in the forwarding terminal to release its listeners and connections.
+
+```sh
+sshpod forward myproject --provider sandbox 18080:8080
+```
+
+Both providers bind TCP on the client's IPv4 loopback interface. The container
+image needs `socat` or BusyBox with `nc`. Each client connection runs the relay
+inside the managed container as the session user. SSH targets use the configured
+OpenSSH client transport. A service can bind only to loopback inside its
+container. Other local users with access to the client's loopback can connect.
+
+To use the project settings, run `sshpod forward myproject` without a mapping.
+For example, `"forwardPorts": [8080, "db:5432"]` forwards container port 8080
+and connects to `db:5432` through the container's network. A declared port
+falls back to a free local port on a conflict unless `requireLocalPort` is
+true. An explicit mapping requires the requested local port. Use `0:8080` to
+request a free local port. The command reports each listening address on stderr.
+
+`portsAttributes` matches host:port, port number, then numeric range (first
+matching range). `otherPortsAttributes` supplies a fallback. Labels and the
+`http`/`https` protocol change the displayed address. The relay passes TCP
+bytes unchanged. For declared ports, `notify` prints the address, `silent`
+suppresses it, and `ignore` skips the binding. Browser/preview actions require
+an explicit CLI mapping. Command-regex selectors and automatic elevation are
+unsupported. For `elevateIfNeeded` on a restricted port, select an unprivileged
+local port explicitly. Each foreground session allows up to 64 bindings and 64
+active streams. The relay limits the final read after one side closes (2 seconds
+with socat, 5 seconds with BusyBox nc). Forwarding starts only on request.
+
 ## Build the Rust example
 
 From the sshpod checkout containing this guide, install the CLI with Rust 1.89
@@ -212,6 +246,7 @@ sshpod rebuild <workspace> [--provider <name>]
 sshpod delete <workspace> [--provider <name>]
 sshpod status <workspace> [--provider <name>]
 sshpod sync <workspace> [--provider <name>]
+sshpod forward <workspace> [--provider <name>] [[LOCAL:]REMOTE]
 sshpod exec <workspace> [--provider <name>] -- <command> [args...]
 sshpod ssh <workspace> [--provider <name>]
 sshpod provider list
@@ -350,6 +385,7 @@ so the runtime planner can apply the specification's path semantics later.
 | Dockerfile relative to config, project-root build context, repeat start | Compiled and ran the image binary, retried an invalid Dockerfile, counted builds | Unverified |
 | Ordered OCI and local Features | Checked tool output, options, environment, input drift and lockfile handling | Unverified |
 | Startup hooks and an additional named volume | Traced all five hooks across creation, reuse and restart. A second container read the volume while the workspace was stopped. | Full sequence and volume unverified |
+| Foreground loopback TCP forwarding, port conflicts, binary streams and shutdown | Verified via BusyBox in a pinned Alpine image | Verified via the same image through OpenSSH |
 | Git signing settings across repeated workspace access | Compared host and container Git config bytes | Compared config bytes and exercised native signing with a disposable in-container agent |
 
 The table covers the automated Linux amd64 suites. A separate Debian 13 amd64
@@ -415,7 +451,7 @@ to recover. It reports whether it restored the old container or finished
 cleaning up an already committed replacement.
 
 Current runtime exclusions include Compose, Feature-defined runtime properties, generic `runArgs`,
-port forwarding, `waitFor`, user UID updates, and environment
+`waitFor`, user UID updates, and environment
 probing. Secrets metadata and unknown extensions remain inert.
 
 ## Direction and scope
@@ -458,8 +494,8 @@ distinguish automated loopback SSH coverage from the separate-host Rust run.
 - [x] Support object-form bind and volume `mounts` entries
 - [x] Run a session as an explicitly configured numeric `remoteUser`
 - [x] Use distinct non-root container and session users with a writable checkout across a restart
-- [ ] `forwardPorts`
-- [ ] `portsAttributes`
+- [x] Forward `forwardPorts` over local and SSH transports on request
+- [x] Apply terminal `portsAttributes` and `otherPortsAttributes` for declared ports
 - [x] Install build-time OCI and local Features with options and explicit install order
 - [x] Expose project `customizations` as JSON for the consuming tool
 - [x] Resolve the seven Dev Container variables in supported runtime settings and tool customizations
@@ -529,6 +565,7 @@ cargo test --test live_podman -- --ignored
 cargo build --locked
 python3 tests/live/openssh.py target/debug/sshpod
 python3 tests/live/openssh.py target/debug/sshpod --sync
+python3 -B tests/live/openssh.py target/debug/sshpod --forward
 SSHPOD_TEST_SIGNING=1 python3 tests/live/openssh.py target/debug/sshpod --rust
 ```
 

@@ -81,6 +81,23 @@ impl Executor {
         }
     }
 
+    /// Give an attached container subprocess a binary, full-duplex stream.
+    pub(crate) fn stream(
+        &self,
+        args: &[String],
+        socket: &std::net::TcpStream,
+    ) -> Result<std::process::Child> {
+        use std::os::fd::OwnedFd;
+        let spec = self.transport(&self.provider.podman(), args, None, false);
+        Command::new(spec.program)
+            .args(spec.args)
+            .stdin(OwnedFd::from(socket.try_clone()?))
+            .stdout(OwnedFd::from(socket.try_clone()?))
+            .stderr(Stdio::inherit())
+            .spawn()
+            .context("could not start port relay")
+    }
+
     /// Git invokes this transport through a shell. Reuse the OpenSSH argv quoting rules.
     pub(crate) fn git_transport(&self) -> Result<String> {
         let Provider::Ssh { ssh_args, .. } = &self.provider else {

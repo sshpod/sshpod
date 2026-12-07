@@ -36,6 +36,8 @@ pub fn new() -> Command {
         .subcommand(workspace_command("delete", "Remove the workspace container and target binding; keep the checkout and volumes", false))
         .subcommand(workspace_command("customizations", "Print project tool customizations as JSON", false)
             .arg(Arg::new("tool").long("tool").value_name("NAME")))
+        .subcommand(workspace_command("forward", "Forward configured container TCP ports on local loopback until interrupted", false)
+            .arg(Arg::new("mapping").value_name("[LOCAL:]REMOTE").help("Forward one port explicitly (local port 0 selects a free port)")))
         .subcommand(workspace_command("sync", "Send a local project snapshot to a dedicated SSH checkout", false))
         .subcommand(workspace_command("rebuild", "Replace a managed container with one built from its selected configuration", false))
         .subcommand(provider_command())

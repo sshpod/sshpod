@@ -80,7 +80,7 @@ def tty_shell(args, cwd, env):
         os.close(master)
 
 
-def test(binary, root, rust, sync):
+def test(binary, root, rust, sync, forward):
     git_port, ssh_port = port(), port()
     while ssh_port == git_port:
         ssh_port = port()
@@ -161,6 +161,14 @@ ForceCommand {wrapper}
         "workspaceFolder": "/project",
         "remoteEnv": {"SIDE": "${localEnv:SSHPOD_FIXTURE_SIDE}"},
     })
+    if forward:
+        # Both providers use an identical BusyBox relay/server and versioned image.
+        service_port = port()
+        project_config.update({
+            "image": "docker.io/library/alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc",
+            "forwardPorts": [service_port],
+            "portsAttributes": {str(service_port): {"label": "echo", "protocol": "http"}},
+        })
     config_path.write_text(json.dumps(project_config))
     # Only a generated public key reaches the container. No agent is needed.
     gitconfig = client_git + b"[user]\n signingkey = " + (root / "identity.pub").read_bytes()
@@ -254,6 +262,9 @@ ForceCommand {wrapper}
                 payload = Path(__file__).with_name("signing.sh").read_bytes()
                 ok(binary, "exec", workspace, "--", "ssh-agent", "sh", "-s", input=payload)
                 assert ok(binary, "exec", workspace, "--", "sh", "-c", 'cat ~/.gitconfig') == gitconfig
+            if forward:
+                from forwarding import exercise_both
+                exercise_both(binary, workspace, cid, repo, env, service_port)
             assert (home / ".gitconfig").read_bytes() == client_git
             assert (remote / ".gitconfig").read_bytes() == server_git
         finally:
@@ -275,7 +286,12 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--rust", action="store_true", help="build and test the pinned Rust example")
     parser.add_argument("--sync", action="store_true", help="test directory synchronization instead of cloning an origin")
+    parser.add_argument("--forward", action="store_true", help="also test TCP forwarding on local and SSH providers")
     args = parser.parse_args()
+    if args.rust and args.forward:
+        parser.error("--forward uses the Alpine fixture; run --rust separately")
     with tempfile.TemporaryDirectory() as temp:
-        test(str(args.binary.resolve()), Path(temp), args.rust, args.sync)
+        test(str(args.binary.resolve()), Path(temp), args.rust, args.sync, args.forward)
+    if args.forward:
+        print("Passed local and OpenSSH TCP forwarding, port conflicts, binary streams and foreground cleanup")
     print("Passed loopback OpenSSH", "sync," if args.sync else "clone,", "terminal, streams, exit status, Git configuration and resume")

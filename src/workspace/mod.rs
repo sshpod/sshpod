@@ -4,6 +4,8 @@ use environment::{
     substituted_workspace_folder,
 };
 mod features;
+mod forward;
+pub(crate) use forward::forward;
 mod lifecycle;
 mod plan;
 mod startup;
@@ -688,12 +690,8 @@ fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
     if !config.runtime.security_opt.is_empty() {
         unsupported.push("securityOpt");
     }
-    if !config.ports.forward.is_empty()
-        || !config.ports.attributes.is_empty()
-        || config.ports.other_attributes.is_some()
-        || !config.ports.app.is_empty()
-    {
-        unsupported.push("port configuration");
+    if !config.ports.app.is_empty() {
+        unsupported.push("appPort");
     }
     if config.features.declarations.is_empty() && !config.features.override_install_order.is_empty()
     {
