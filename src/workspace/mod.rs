@@ -267,7 +267,7 @@ fn resolve_configured_target(
     let workspace = config
         .workspaces
         .get(workspace_name)
-        .with_context(|| format!("workspace {workspace_name:?} is not configured"))?;
+        .with_context(|| format!("workspace {workspace_name:?} is not configured; use sshpod up {workspace_name} from its checkout"))?;
     let candidates = workspace.targets.keys().cloned().collect::<Vec<_>>();
     let provider_name = selection::choose_provider(
         workspace_name,

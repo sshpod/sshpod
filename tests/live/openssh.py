@@ -81,6 +81,8 @@ def tty_shell(args, cwd, env):
 
 def test(binary, root):
     git_port, ssh_port = port(), port()
+    while ssh_port == git_port:
+        ssh_port = port()
     workspace = "loop-" + uuid.uuid4().hex
     repo = root / "project"
     remote = root / "remote"
@@ -90,6 +92,7 @@ def test(binary, root):
     client_git = b'[gpg "ssh"]\n program = /usr/bin/ssh-keygen\n allowedSignersFile = ~/.config/git/signers\n'
     (home / ".gitconfig").write_bytes(client_git)
     env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"))
+    env["SSHPOD_FIXTURE_SIDE"] = "client"
     env.pop("SSH_AUTH_SOCK", None)
     env.pop("GIT_CONFIG_GLOBAL", None)
 
@@ -119,7 +122,7 @@ def test(binary, root):
     # user's normal rootless runtime; only the unique test container is removed.
     wrapper = root / "remote-shell"
     wrapper.write_text(f"#!/bin/sh\ncd {shlex.quote(str(remote))} || exit 1\n" +
-                       'exec /bin/sh -c "$SSH_ORIGINAL_COMMAND"\n')
+                       'export SSHPOD_FIXTURE_SIDE=provider\nexec /bin/sh -c "$SSH_ORIGINAL_COMMAND"\n')
     wrapper.chmod(0o700)
     config = root / "sshd-config"
     config.write_text(f"""ListenAddress 127.0.0.1
@@ -141,6 +144,7 @@ ForceCommand {wrapper}
         "image": "docker.io/library/alpine:latest",
         "onCreateCommand": "cp gitconfig.fixture ~/.gitconfig",
         "workspaceFolder": "/project",
+        "remoteEnv": {"SIDE": "${localEnv:SSHPOD_FIXTURE_SIDE}"},
     }))
     # Only a generated public key reaches the container. No agent is needed.
     gitconfig = client_git + b"[user]\n signingkey = " + (root / "identity.pub").read_bytes()
@@ -162,6 +166,7 @@ ForceCommand {wrapper}
             cid = sp.check_output(["podman", "container", "inspect", "--format", "{{.ID}}", container]).strip().decode()
             assert b"State: running" in ok(binary, "status", workspace)
             assert ok(binary, "exec", workspace, "--", "pwd") == b"/project\n"
+            assert ok(binary, "exec", workspace, "--", "printenv", "SIDE") == b"provider\n"
             data = bytes(range(256))
             result = run(binary, "exec", workspace, "--", "sh", "-c",
                          'cat; printf "%s" "$1" >&2; exit 37', "sh", "two ' $ ; *", input=data)
@@ -174,8 +179,23 @@ ForceCommand {wrapper}
             ok(binary, "up", workspace)
             assert ok(binary, "exec", workspace, "--", "cat", "/tmp/fixture-data") == b"persistent\n"
             assert ok(binary, "exec", workspace, "--", "sh", "-c", 'cat ~/.gitconfig') == gitconfig
+            if os.environ.get("SSHPOD_TEST_SIGNING") == "1":
+                # The ephemeral agent and both keys live solely in this container.
+                ok(binary, "exec", workspace, "--", "apk", "add", "--no-cache", "git", "openssh-client")
+                payload = Path(__file__).with_name("signing.sh").read_bytes()
+                ok(binary, "exec", workspace, "--", "ssh-agent", "sh", "-s", input=payload)
+                assert ok(binary, "exec", workspace, "--", "sh", "-c", 'cat ~/.gitconfig') == gitconfig
             assert (home / ".gitconfig").read_bytes() == client_git
         finally:
+            if not cid:
+                # Up can fail after creation. Only clean the labeled fixture ID.
+                found = sp.run(["podman", "container", "inspect", container], capture_output=True)
+                if found.returncode == 0:
+                    entry, = json.loads(found.stdout)
+                    labels = entry["Config"]["Labels"]
+                    if (labels.get("sshpod.managed"), labels.get("sshpod.workspace"),
+                        labels.get("sshpod.provider")) == ("true", workspace, "sandbox"):
+                        cid = entry["Id"]
             if cid:
                 sp.run(["podman", "rm", "-f", cid], check=True, stdout=sp.DEVNULL)
 

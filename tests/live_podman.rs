@@ -161,6 +161,18 @@ fn dockerfile_target_user_environment_and_drift() -> anyhow::Result<()> {
     let cli = |args: &[&str]| run(binary, &xdg, &project, args);
     cli(&["provider", "add", "local", "--type", "local"])?;
     cli(&["up", workspace])?;
+    // util-linux script gives all three descriptors a terminal while retaining
+    // the command's exit status. This test already targets rootless Linux.
+    let terminal = Command::new("script")
+        .args(["-qec", r#""$SSHPOD_BIN" exec "$SSHPOD_TEST_WORKSPACE" -- sh -c 'test -t 0 && test -t 1 && test -t 2 && exit 23'"#, "/dev/null"])
+        .env("SSHPOD_BIN",binary).env("SSHPOD_TEST_WORKSPACE",workspace)
+        .env("XDG_CONFIG_HOME",&xdg).current_dir(&project).output()?;
+    assert_eq!(
+        terminal.status.code(),
+        Some(23),
+        "{}",
+        String::from_utf8_lossy(&terminal.stdout)
+    );
     let result = cli(&[
         "exec",
         workspace,
