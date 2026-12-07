@@ -9,14 +9,54 @@ import subprocess as sp
 import time
 
 
+# The first byte selects a behavior, allowing the test to observe EOF in
+# either direction of a TCP connection independently.
+STREAM_SERVER = """
+import socketserver, sys, time
+class Handler(socketserver.BaseRequestHandler):
+    def handle(self):
+        conn = self.request
+        first = conn.recv(1)
+        if first == b'?':
+            while conn.recv(4096):
+                pass
+            time.sleep(3)
+            conn.sendall(b'done')
+        elif first == b'~':
+            conn.sendall(b'ready')
+            while conn.recv(4096):
+                pass
+            time.sleep(45)  # keep the upstream socket open after client EOF
+        elif first == b'!':
+            conn.sendall(b'bye')
+            conn.shutdown(1)
+            while conn.recv(4096):
+                pass
+        else:
+            conn.sendall(first)
+            while chunk := conn.recv(8192):
+                conn.sendall(chunk)
+class Server(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+Server(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
+"""
+
+
 def exercise(binary, workspace, provider, cid, project, env, remote_port, socat):
     # The service binds only inside this container. No Podman ports are published.
     if socat:
-        server = ["socat", f"TCP4-LISTEN:{remote_port},bind=127.0.0.1,reuseaddr,fork", "EXEC:/bin/cat"]
+        server = ["python3", "-uc", STREAM_SERVER, str(remote_port)]
     else:
         server = ["busybox", "nc", "-lk", "-p", str(remote_port), "-s", "127.0.0.1", "-e", "/bin/cat"]
     sp.run(["podman", "exec", "-d", cid, *server], check=True, stdout=sp.DEVNULL)
     args = [binary, "forward", workspace, "--provider", provider]
+    if socat:
+        args.extend(["--close-wait", "6"])
+    else:
+        bad = sp.run(args + ["--close-wait", "6"], cwd=project, env=env,
+                     capture_output=True, timeout=15)
+        assert bad.returncode and b"install socat" in bad.stderr, bad
     with socket.socket() as occupied:
         occupied.bind(("127.0.0.1", remote_port))
         occupied.listen()
@@ -40,7 +80,21 @@ def exercise(binary, workspace, provider, cid, project, env, remote_port, socat)
                     while chunk := stream.recv(8192):
                         result.extend(chunk)
                     assert result == data, f"{provider} received {len(result)} of {len(data)} bytes"
-                    idle.sendall(b"ready")
+                    if socat:
+                        with socket.create_connection(endpoint, timeout=15) as delayed:
+                            delayed.sendall(b"?")
+                            delayed.shutdown(socket.SHUT_WR)
+                            with delayed.makefile("rb") as reader:
+                                reply = reader.read()
+                            assert reply == b"done", "response lost after client half-close"
+                        with socket.create_connection(endpoint, timeout=20) as finished:
+                            finished.sendall(b"!")
+                            with finished.makefile("rb") as reader:
+                                assert reader.read(3) == b"bye"
+                                started = time.monotonic()
+                                assert reader.read(1) == b""
+                                assert time.monotonic() - started < 10, "service-first EOF exceeded close wait"
+                    idle.sendall(b"~" if socat else b"ready")
                     with idle.makefile("rb") as reader:
                         assert reader.read(5) == b"ready"
                     proc.terminate()

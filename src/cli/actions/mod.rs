@@ -64,6 +64,7 @@ pub enum Action {
         workspace: String,
         provider: Option<String>,
         mapping: Option<String>,
+        close_wait: Option<u8>,
     },
     /// Synchronize the current project into an SSH workspace.
     Sync {

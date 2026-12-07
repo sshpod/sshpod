@@ -47,6 +47,7 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
             mapping: args.get_one::<String>("mapping").cloned(),
+            close_wait: args.get_one::<u8>("close-wait").copied(),
         }),
         Some(("sync", args)) => Ok(Action::Sync {
             workspace: required_string(args, "workspace")?,

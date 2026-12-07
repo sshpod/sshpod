@@ -47,7 +47,13 @@ fn main() -> Result<()> {
             workspace,
             provider,
             mapping,
-        } => cli::actions::forward::execute(&workspace, provider.as_deref(), mapping.as_deref()),
+            close_wait,
+        } => cli::actions::forward::execute(
+            &workspace,
+            provider.as_deref(),
+            mapping.as_deref(),
+            close_wait,
+        ),
         cli::actions::Action::Sync {
             workspace,
             provider,

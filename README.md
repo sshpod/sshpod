@@ -131,15 +131,28 @@ true. An explicit mapping requires the requested local port. Use `0:8080` to
 request a free local port. The command reports each listening address on stderr.
 
 `portsAttributes` matches host:port, port number, then numeric range (first
-matching range). `otherPortsAttributes` supplies a fallback. Labels and the
+matching range). Write selector ports as decimal numbers from 1 through 65535
+without signs or leading zeros. Required local ports are reserved first. Two
+destinations cannot both require the same local port. `otherPortsAttributes`
+supplies a fallback. Labels and the
 `http`/`https` protocol change the displayed address. The relay passes TCP
 bytes unchanged. For declared ports, `notify` prints the address, `silent`
 suppresses it, and `ignore` skips the binding. Browser/preview actions require
 an explicit CLI mapping. Command-regex selectors and automatic elevation are
 unsupported. For `elevateIfNeeded` on a restricted port, select an unprivileged
 local port explicitly. Each foreground session allows up to 64 bindings and 64
-active streams. The relay limits the final read after one side closes (2 seconds
-with socat, 5 seconds with BusyBox nc). Forwarding starts only on request.
+active streams. Forwarding starts only on request.
+
+Podman's attached exec stream delivers client-facing EOF when the relay exits.
+If either side closes its write half, socat gives the other side two seconds
+by default. For a service that computes its response after reading request
+EOF, use `sshpod forward myproject --close-wait 10 18080:8080` to allow a
+longer reply. Values from 1 through 30 seconds are supported with socat.
+This setting also delays EOF for a client that keeps its write half open after
+the service finishes. BusyBox uses `nc -w 5`; its handling of final reads
+depends on the image's nc applet. Stopping the forwarder closes local
+connections immediately. A relay waiting on a silent service inside the
+container can remain briefly through its close timeout.
 
 ## Build the Rust example
 
@@ -253,7 +266,7 @@ sshpod rebuild <workspace> [--provider <name>]
 sshpod delete <workspace> [--provider <name>]
 sshpod status <workspace> [--provider <name>]
 sshpod sync <workspace> [--provider <name>]
-sshpod forward <workspace> [--provider <name>] [[LOCAL:]REMOTE]
+sshpod forward <workspace> [--provider <name>] [--close-wait <seconds>] [[LOCAL:]REMOTE]
 sshpod exec <workspace> [--provider <name>] -- <command> [args...]
 sshpod ssh <workspace> [--provider <name>]
 sshpod provider list

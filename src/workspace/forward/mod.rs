@@ -20,9 +20,14 @@ pub(crate) fn forward(
     workspace: &str,
     provider: Option<&str>,
     mapping: Option<&str>,
+    close_wait: Option<u8>,
     diagnostics: &mut impl Write,
 ) -> Result<()> {
     validate_name(workspace, "workspace")?;
+    ensure!(
+        close_wait.is_none_or(|n| (1..=30).contains(&n)),
+        "close wait must be 1 through 30 seconds"
+    );
     let settings = store.load()?;
     let target = resolve_configured_target(&settings, workspace, provider)?;
     super::rebuild::require_idle(&settings, workspace, &target.provider_name)?;
@@ -58,8 +63,13 @@ else echo 'install socat or BusyBox with nc in the workspace image to use sshpod
 fi".into()]);
     let relay = executor.run(&executor.provider().podman(), &probe)?;
     let backend = match relay.as_str() {
-        "socat" => Relay::Socat,
-        "busybox" => Relay::BusyBox,
+        "socat" => Relay::Socat {
+            close_wait: close_wait.unwrap_or(2),
+        },
+        "busybox" if close_wait.is_none() => Relay::BusyBox,
+        "busybox" => {
+            anyhow::bail!("install socat in the workspace image to customize --close-wait")
+        }
         _ => anyhow::bail!("unexpected port relay probe output"),
     };
     listeners::serve(&executor, &exec, backend, &bindings, diagnostics)
@@ -67,7 +77,7 @@ fi".into()]);
 
 #[derive(Clone, Copy)]
 enum Relay {
-    Socat,
+    Socat { close_wait: u8 },
     BusyBox,
 }
 
@@ -77,9 +87,9 @@ impl Relay {
         let host = &binding.host;
         let port = binding.port;
         match self {
-            Self::Socat => args.extend([
+            Self::Socat { close_wait } => args.extend([
                 "socat".into(),
-                "-t2".into(),
+                format!("-t{close_wait}"),
                 "STDIO".into(),
                 format!("TCP-CONNECT:{host}:{port},connect-timeout=5"),
             ]),

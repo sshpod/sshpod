@@ -41,6 +41,18 @@ fn help_and_version_work_without_podman() -> anyhow::Result<()> {
 }
 
 #[test]
+fn rejects_unbounded_or_invalid_forwarding_close_waits() -> anyhow::Result<()> {
+    for invalid in ["0", "31", "-1", "unlimited"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sshpod"))
+            .args(["forward", "demo", "--close-wait", invalid, "8080"])
+            .env("PATH", "")
+            .output()?;
+        assert_eq!(output.status.code(), Some(2), "{invalid}");
+    }
+    Ok(())
+}
+
+#[test]
 fn doctor_reports_missing_podman_on_stderr() -> anyhow::Result<()> {
     let output = Command::new(env!("CARGO_BIN_EXE_sshpod"))
         .arg("doctor")
