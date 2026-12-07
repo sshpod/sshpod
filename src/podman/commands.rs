@@ -234,9 +234,8 @@ pub(super) fn exec_args(
             args.extend(["-u".into(), name.clone()]);
         }
         args.push("--".into());
-        // env parses an argv word containing '=' as an assignment even after '--'.
-        // Keep that unusual executable name in a positional parameter.
-        if program.contains('=') {
+        // Even after '--', env interprets '-' and assignments as environment operations.
+        if program == "-" || program.contains('=') {
             args.extend([
                 "/bin/sh".into(),
                 "-c".into(),
@@ -346,26 +345,27 @@ mod tests {
     }
 
     #[test]
-    fn unset_environment_keeps_an_assignment_shaped_program_as_an_executable() -> anyhow::Result<()>
-    {
-        let args = exec_args(
-            "cid",
-            "/work",
-            None,
-            &BTreeMap::from([("INHERITED".into(), None)]),
-            "SSHPOD_X=1",
-            &[],
-        );
-        let mut command = args.iter().skip_while(|word| *word != "cid").skip(1);
-        let program = command
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("missing program"))?;
-        let result = std::process::Command::new(program)
-            .env_clear()
-            .args(command)
-            .output()?;
-        assert!(!result.status.success());
-        assert_eq!(result.stdout, [] as [u8; 0]);
+    fn unset_environment_preserves_special_executable_names() -> anyhow::Result<()> {
+        for name in ["SSHPOD_X=1", "-"] {
+            let args = exec_args(
+                "cid",
+                "/work",
+                None,
+                &BTreeMap::from([("INHERITED".into(), None)]),
+                name,
+                &[],
+            );
+            let mut command = args.iter().skip_while(|word| *word != "cid").skip(1);
+            let program = command
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("missing program"))?;
+            let result = std::process::Command::new(program)
+                .env_clear()
+                .args(command)
+                .output()?;
+            assert!(!result.status.success(), "missing executable {name:?}");
+            assert_eq!(result.stdout, [] as [u8; 0]);
+        }
         Ok(())
     }
 
