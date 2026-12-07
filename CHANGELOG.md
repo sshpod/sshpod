@@ -8,6 +8,11 @@ may be combined or rewritten as the prototype evolves.
 
 ### Changed
 
+- Source synchronization retries a reserved checkout after interrupted initialization,
+  preserves ignored remote files during the first merge, and recovers its baseline
+  after a disconnected update. It rejects configuration or temporary storage
+  resolving inside the synchronized project and refuses to transfer gitlinks.
+
 - `up` identifies the Dockerfile and build context when Podman rejects a
   build. It warns when an image carries Dev Container metadata that sshpod
   does not apply, including image-defined session users.

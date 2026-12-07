@@ -2,8 +2,6 @@
 //! candidate has completed setup and acquired the canonical container name.
 //! Before that point recovery restores the original; after it recovery only
 //! finishes retirement of the original.
-use std::{fmt::Write, fs::File, io::Read};
-
 use anyhow::{Context, Result, bail, ensure};
 
 use super::{
@@ -255,16 +253,6 @@ impl<'a> Replacement<'a> {
     }
 }
 
-fn new_token() -> Result<String> {
-    let mut bytes = [0; 16];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    let mut token = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(token, "{byte:02x}")?;
-    }
-    Ok(token)
-}
-
 pub(crate) fn rebuild(store: &Store, workspace: &str, provider: Option<&str>) -> Result<UpResult> {
     validate_name(workspace, "workspace")?;
     let _lock = store.lock()?;
@@ -332,7 +320,7 @@ pub(crate) fn rebuild(store: &Store, workspace: &str, provider: Option<&str>) ->
     let fingerprint = plan.fingerprint()?;
     let image = plan.image(&executor)?;
     let journal = RebuildJournal {
-        token: new_token()?,
+        token: super::new_token()?,
         original: old.id,
         was_running: old.status == "running",
         replacement: None,

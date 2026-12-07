@@ -24,6 +24,9 @@ mod session;
 pub(crate) use session::enter;
 
 use std::{
+    fmt::Write,
+    fs::File,
+    io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -250,6 +253,10 @@ fn resolve_up_target(
         .get(workspace_name)
         .and_then(|workspace| workspace.targets.get(&provider_name))
     {
+        ensure!(
+            target.sync_pending.is_none(),
+            "initial sync incomplete; run sshpod sync {workspace_name} --provider {provider_name} from its source directory"
+        );
         return Ok(ResolvedTarget {
             provider_name,
             provider,
@@ -345,6 +352,16 @@ fn infer_source(provider: &Provider, current_directory: &Path) -> Result<String>
     }
 }
 
+fn new_token() -> Result<String> {
+    let mut bytes = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    let mut token = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(token, "{byte:02x}")?;
+    }
+    Ok(token)
+}
+
 fn insert_target(config: &mut Config, workspace: &str, provider: &str, source: &str) {
     config
         .workspaces
@@ -358,6 +375,7 @@ fn insert_target(config: &mut Config, workspace: &str, provider: &str, source: &
                 devcontainer: None,
                 pending_hook: None,
                 sync_from: None,
+                sync_pending: None,
                 rebuild: None,
             },
         );

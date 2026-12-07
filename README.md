@@ -87,14 +87,21 @@ sshpod sync myproject --provider sandbox
 ```
 
 Each explicit `sync` takes a snapshot, including uncommitted and untracked
-files, using the project's `.gitignore` rules. Git metadata and the contents
+files, using the project's `.gitignore` rules. Git also reads its standard
+`$XDG_CONFIG_HOME/git/ignore` file (default `~/.config/git/ignore`). The
+snapshot skips the original repository's `.git/info/exclude` and custom
+`core.excludesFile` settings. Git metadata and the contents
 of `.ssh` directories are excluded. Add local-only files to `.gitignore`
 before the first sync. Git snapshots preserve symbolic links and omit empty
-directories and nested repository contents. The checkout has its own private
-directory on the provider. The client keeps the source path in this workspace target's binding.
+directories. Sync rejects Git submodules and nested repositories that produce
+gitlinks. Exclude these directories with the project's `.gitignore` to sync the
+remaining files. The checkout has its own private directory on the
+provider. The client records the destination before creating it, so retrying
+an interrupted first sync uses the same checkout. Keep sshpod's configuration
+and temporary storage outside the project, including through symlinks.
 
-Later syncs apply additions, edits and deletions. Git rejects incoming
-changes when the remote checkout has conflicting untracked files, tracked
+Sync applies additions, edits and deletions. From the first sync, Git rejects incoming
+changes when the remote checkout has conflicting ignored or untracked files, tracked
 edits, or independent commits. Preserve any remote work you want to keep
 and reconcile it before retrying. `up` and interactive sessions use the
 remote checkout as it stands. An existing absolute directory on the remote
