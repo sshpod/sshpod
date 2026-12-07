@@ -17,6 +17,10 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
         }),
+        Some(("rebuild", args)) => Ok(Action::Rebuild {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+        }),
         Some(("status", args)) => Ok(Action::Status {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),

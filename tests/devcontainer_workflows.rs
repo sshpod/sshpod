@@ -533,3 +533,164 @@ fn exposes_resolved_tool_settings_and_uses_the_same_id_in_hooks_and_sessions() -
     assert_eq!(p.exec(&["printenv", "WORK_ID"])?.trim(), id);
     Ok(())
 }
+
+#[test]
+#[ignore = "use just test-integration for isolated Podman storage"]
+fn rebuild_qualifies_replacement_before_discarding_the_original() -> Result<()> {
+    let p = Project::from_fixture("replacement", "dockerfile")?;
+    let dockerfile = p.dir.join(".devcontainer/Dockerfile");
+    let config = p.dir.join(".devcontainer/devcontainer.json");
+    let mut settings: serde_json::Value = serde_json::from_slice(&fs::read(&config)?)?;
+    let mount = format!("type=volume,source={}-cache,target=/cache", p.name);
+    settings
+        .as_object_mut()
+        .context("expected object")?
+        .insert("mounts".into(), serde_json::json!([mount]));
+    fs::write(&config, serde_json::to_vec(&settings)?)?;
+    p.up()?;
+    let old = p.container_id()?;
+    p.exec(&[
+        "sh",
+        "-ec",
+        "echo layer >/tmp/layer; echo volume >/cache/marker; echo source >edited",
+    ])?;
+    let saved = fs::read(&dockerfile)?;
+    fs::write(&dockerfile, "INVALID_INSTRUCTION\n")?;
+    assert!(!p.cli("rebuild", &[]).output()?.status.success());
+    assert_eq!(p.container_id()?, old);
+    assert_eq!(p.exec(&["cat", "/tmp/layer"])?, "layer\n");
+    fs::write(&dockerfile, saved)?;
+    settings
+        .as_object_mut()
+        .context("expected object")?
+        .insert("postCreateCommand".into(), "exit 33".into());
+    fs::write(&config, serde_json::to_vec(&settings)?)?;
+    for was_running in [true, false] {
+        if !was_running {
+            checked(&mut p.cli("down", &[]))?;
+        }
+        let result = p.cli("rebuild", &[]).output()?;
+        assert!(!result.status.success());
+        assert!(String::from_utf8(result.stderr)?.contains("restored original"));
+        assert_eq!(p.container_id()?, old);
+        let expected = if was_running {
+            "State: running"
+        } else {
+            "State: exited"
+        };
+        assert!(checked(&mut p.cli("status", &[]))?.contains(expected));
+    }
+    settings.as_object_mut().context("expected object")?.insert(
+        "postCreateCommand".into(),
+        "echo ready >/tmp/qualify".into(),
+    );
+    fs::write(config, serde_json::to_vec(&settings)?)?;
+    fs::write(
+        p.dir.join("hello.rs"),
+        "fn main() { println!(\"rebuilt\"); }\n",
+    )?;
+    checked(&mut p.cli("rebuild", &[]))?;
+    assert_ne!(p.container_id()?, old);
+    assert_eq!(p.exec(&["hello-sshpod"])?, "rebuilt\n");
+    assert_eq!(
+        p.exec(&["cat", "/tmp/qualify", "/cache/marker", "edited"])?,
+        "ready\nvolume\nsource\n"
+    );
+    p.exec(&["test", "!", "-e", "/tmp/layer"])?;
+    assert_eq!(
+        Command::new(p.root.join("bin/podman"))
+            .args(["container", "exists", old.trim()])
+            .status()?
+            .code(),
+        Some(1)
+    );
+    p.host_config_unchanged()
+}
+
+#[test]
+#[ignore = "use just test-integration for isolated Podman storage"]
+fn rebuild_recovers_interrupted_swaps_without_rerunning_hooks() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::from_fixture("recovery", "ubuntu")?;
+    let podman = p.root.join("bin/podman");
+    let wrapper = p.home.join("fault-podman");
+    fs::write(
+        &wrapper,
+        r#"#!/usr/bin/env bash
+set -eu
+if [[ $1 == create && ${CONCURRENT_CREATE:-} == 1 ]]; then
+    args=("$@")
+    for index in "${!args[@]}"; do
+        if [[ ${args[index]} == sshpod.rebuild=* ]]; then args[index]=sshpod.rebuild=competing; fi
+    done
+    "$SSHPOD_WORKFLOW_ROOT/bin/podman" "${args[@]}"
+    exit 125
+fi
+"$SSHPOD_WORKFLOW_ROOT/bin/podman" "$@"
+if [ "$1" = "${INTERRUPT_AFTER:-}" ]; then kill -KILL "$PPID"; fi
+"#,
+    )?;
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;
+    checked(
+        p.command(BINARY)
+            .args(["provider", "add", "fault", "--type", "local", "--podman"])
+            .arg(&wrapper),
+    )?;
+    checked(&mut p.cli("up", &["--provider", "fault"]))?;
+    let name = format!("sshpod-{}-fault", p.name);
+    let inspect = || {
+        checked(Command::new(&podman).args(["container", "inspect", "--format", "{{.Id}}", &name]))
+    };
+    let original = inspect()?;
+    assert!(
+        !p.cli("rebuild", &[])
+            .env("CONCURRENT_CREATE", "1")
+            .output()?
+            .status
+            .success()
+    );
+    assert_eq!(inspect()?, original);
+    let competing = format!("sshpod-staging-{}", original.trim());
+    let id = checked(Command::new(&podman).args([
+        "container",
+        "inspect",
+        "--format",
+        "{{.Id}}",
+        &competing,
+    ]))?;
+    assert_eq!(
+        checked(Command::new(&podman).args([
+            "container",
+            "inspect",
+            "--format",
+            "{{index .Config.Labels \"sshpod.rebuild\"}}",
+            id.trim()
+        ]))?
+        .trim(),
+        "competing"
+    );
+    checked(Command::new(&podman).args(["rm", "--", id.trim()]))?;
+    for (operation, message) in [
+        ("create", "restored original"),
+        ("rename", "restored original"),
+        ("rm", "finished cleanup"),
+    ] {
+        assert!(
+            !p.cli("rebuild", &[])
+                .env("INTERRUPT_AFTER", operation)
+                .output()?
+                .status
+                .success()
+        );
+        for blocked in ["up", "down", "delete"] {
+            let result = p.cli(blocked, &[]).output()?;
+            assert!(!result.status.success(), "unexpected success of {blocked}");
+            assert!(String::from_utf8(result.stderr)?.contains("interrupted rebuild"));
+        }
+        assert!(checked(&mut p.cli("rebuild", &[]))?.contains(message));
+        assert_eq!(inspect()? == original, operation != "rm");
+        assert!(checked(&mut p.cli("status", &[]))?.contains("State: running"));
+        p.exec(&["true"])?;
+    }
+    Ok(())
+}

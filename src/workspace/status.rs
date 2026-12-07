@@ -28,7 +28,7 @@ pub(crate) fn status(store: &Store, workspace: &str, provider: Option<&str>) -> 
         .workspaces
         .get(workspace)
         .and_then(|w| w.targets.get(&target.provider_name))
-        .is_some_and(|t| t.pending_hook.is_some());
+        .is_some_and(|t| t.pending_hook.is_some() || t.rebuild.is_some());
     Ok(Status {
         provider: target.provider_name,
         container,

@@ -323,3 +323,19 @@ fn sync_rejects_an_existing_target_before_transferring_files() -> Result<()> {
     assert_eq!(fs::read(f.0.join(".gitconfig"))?, GIT.as_bytes());
     Ok(())
 }
+
+#[test]
+fn refuses_to_rebuild_a_foreign_container() -> Result<()> {
+    let f = Fixture::new()?;
+    let path = f.0.join("sshpod/config.yaml");
+    let before = fs::read(&path)?;
+    let result = f
+        .command("local")
+        .env("MANAGED", "false")
+        .args(["rebuild", "demo", "--provider", "local"])
+        .output()?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8(result.stderr)?.contains("unmanaged"));
+    assert_eq!(fs::read(path)?, before);
+    Ok(())
+}

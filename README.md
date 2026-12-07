@@ -199,6 +199,7 @@ The command surface is intentionally small:
 sshpod [list]
 sshpod up <workspace> [--provider <name>] [--config <path>]
 sshpod down <workspace> [--provider <name>]
+sshpod rebuild <workspace> [--provider <name>]
 sshpod delete <workspace> [--provider <name>]
 sshpod status <workspace> [--provider <name>]
 sshpod sync <workspace> [--provider <name>]
@@ -363,14 +364,26 @@ New containers carry a SHA-256 fingerprint of creation settings, including
 the image reference or Dockerfile path, contents, context path, arguments and
 stage, resolved mounts, workspace folder, container environment and user,
 user namespace mode and creation hooks. A mismatch stops `up` and preserves
-the current container. Restore the creation settings to resume, or use a new
-workspace name for a separate container. Older managed containers can still
+the current container. Restore the creation settings to resume, or run
+`sshpod rebuild myproject --provider sandbox` to apply the changes. Older managed containers can still
 be resumed with a warning that their compatibility could not be verified.
 
 The fingerprint tracks the configured image reference and Dockerfile itself.
 Changes to a tag's registry contents or other files in the build context are
 outside its coverage. Changes to per-session environment and user settings
-take effect on the next session. Automated replacement is a future feature.
+take effect on the next session. An explicit rebuild always prepares the image
+again, including when only Dockerfile build-context contents have changed.
+Podman's normal image pull and build cache policies apply.
+
+Rebuild keeps the original container until the replacement starts and its
+creation and start hooks finish. A failed build leaves the old container in
+place. A failed replacement restores the original container and its prior run
+state. A successful replacement discards the old writable layer and retains the
+checkout and named volumes. Hooks run against the shared checkout and volumes,
+so any writes they make there persist across rollback. If a rebuild is
+interrupted, run the same rebuild command from the same client configuration
+to recover. It reports whether it restored the old container or finished
+cleaning up an already committed replacement.
 
 Current runtime exclusions include Compose, Features, generic `runArgs`,
 port forwarding, `waitFor`, user UID updates, and environment

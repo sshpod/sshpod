@@ -4,8 +4,8 @@ mod build;
 mod commands;
 pub(crate) use build::{build_image, build_options, validate_cache_sources};
 mod inspect;
-pub(crate) use commands::{remove, session};
-pub(crate) use inspect::{environment, managed_container};
+pub(crate) use commands::{remove, rename, session};
+pub(crate) use inspect::{ManagedContainer, environment, managed_container, staged_container};
 
 use anyhow::{Context, Result, bail, ensure};
 use std::process::{Command, Output, Stdio};

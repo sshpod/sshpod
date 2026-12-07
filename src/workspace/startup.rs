@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     config::{Config, Hook, Store, WorkspaceTarget},
-    podman::{self, ContainerSpec},
+    podman,
     provider::Executor,
 };
 
@@ -29,54 +29,63 @@ impl Checkpoint<'_> {
         self.target()?.pending_hook = next;
         self.store.save(self.config)
     }
-    fn finish_hooks(
-        &mut self,
-        executor: &Executor,
-        id: &str,
-        folder: &str,
-        remote: &std::collections::BTreeMap<String, Option<String>>,
-        config: &crate::devcontainer::NormalizedDevContainer,
-        mut next: Option<Hook>,
-    ) -> Result<()> {
-        // Record the next hook only after success. A killed hook may have partially
-        // run, so retries have at-least-once semantics for that hook.
-        while let Some(hook) = next {
-            let (stage, command, following) = match hook {
-                Hook::OnCreate => (
-                    "onCreateCommand",
-                    config.lifecycle.on_create.as_ref(),
-                    Some(Hook::UpdateContent),
-                ),
-                Hook::UpdateContent => (
-                    "updateContentCommand",
-                    config.lifecycle.update_content.as_ref(),
-                    Some(Hook::PostCreate),
-                ),
-                Hook::PostCreate => (
-                    "postCreateCommand",
-                    config.lifecycle.post_create.as_ref(),
-                    Some(Hook::PostStart),
-                ),
-                Hook::PostStart => (
-                    "postStartCommand",
-                    config.lifecycle.post_start.as_ref(),
-                    None,
-                ),
-            };
-            lifecycle::run_container(
-                executor,
-                id,
-                folder,
-                config.environment.remote_user.as_deref(),
-                remote,
-                stage,
-                command,
-            )?;
-            self.save(following)?;
-            next = following;
-        }
-        Ok(())
+}
+pub(super) fn finish_hooks(
+    executor: &Executor,
+    id: &str,
+    project: &Project,
+    workspace: &str,
+    folder: &str,
+    mut next: Option<Hook>,
+    mut save: impl FnMut(Option<Hook>) -> Result<()>,
+) -> Result<()> {
+    let config = project.config();
+    let remote = resolved_remote_environment(
+        executor,
+        id,
+        &config.environment.remote,
+        &project.root(),
+        folder,
+        workspace,
+    )?;
+    // Record the next hook only after success. A killed hook may have partially
+    // run, so retries have at-least-once semantics for that hook.
+    while let Some(hook) = next {
+        let (stage, command, following) = match hook {
+            Hook::OnCreate => (
+                "onCreateCommand",
+                config.lifecycle.on_create.as_ref(),
+                Some(Hook::UpdateContent),
+            ),
+            Hook::UpdateContent => (
+                "updateContentCommand",
+                config.lifecycle.update_content.as_ref(),
+                Some(Hook::PostCreate),
+            ),
+            Hook::PostCreate => (
+                "postCreateCommand",
+                config.lifecycle.post_create.as_ref(),
+                Some(Hook::PostStart),
+            ),
+            Hook::PostStart => (
+                "postStartCommand",
+                config.lifecycle.post_start.as_ref(),
+                None,
+            ),
+        };
+        lifecycle::run_container(
+            executor,
+            id,
+            folder,
+            config.environment.remote_user.as_deref(),
+            &remote,
+            stage,
+            command,
+        )?;
+        save(following)?;
+        next = following;
     }
+    Ok(())
 }
 
 pub(super) fn start_project(
@@ -103,7 +112,7 @@ pub(super) fn start_project(
     if let Some(previous) = current.as_ref().and_then(|c| c.fingerprint.as_ref()) {
         ensure!(
             previous == &fingerprint,
-            "configuration drift for {name}; restore its creation settings or create a separately named workspace. The existing container has been preserved"
+            "configuration drift for {name}; run sshpod rebuild {workspace} --provider {provider} to replace it or restore its creation settings. The existing container has been preserved"
         );
     }
     let legacy = current.as_ref().is_some_and(|c| c.fingerprint.is_none());
@@ -134,49 +143,42 @@ pub(super) fn start_project(
         let image = plan.image(executor)?;
         next = Some(Hook::OnCreate);
         checkpoint.save(next)?;
-        let id = podman::create(
-            executor,
-            &ContainerSpec {
-                name: &name,
-                workspace,
-                provider,
-                image: &image,
-                mounts: &plan.mounts,
-                environment: &plan.environment,
-                user: plan.user,
-                fingerprint: &fingerprint,
-                folder: &plan.folder,
-                user_namespace: config.runtime.run_args.first().map(String::as_str),
-            },
-        )?;
+        let id = plan.create(executor, &name, workspace, &image, &fingerprint, None)?;
         let created = podman::managed_container(executor, &id, workspace)?
             .context("created workspace container disappeared before startup")?;
         podman::start(executor, &created.id)?;
         (created, "created and started")
     };
-    let remote = resolved_remote_environment(
+    finish_hooks(
         executor,
         &container.id,
-        &config.environment.remote,
-        &source,
-        &plan.folder,
+        project,
         workspace,
+        &plan.folder,
+        next,
+        |following| checkpoint.save(following),
     )?;
-    checkpoint.finish_hooks(executor, &container.id, &plan.folder, &remote, config, next)?;
+    Ok(UpResult {
+        workspace: workspace.to_owned(),
+        provider: provider.to_owned(),
+        container: name,
+        operation,
+        diagnostics: diagnostics(config, container.has_devcontainer_metadata),
+        legacy,
+    })
+}
+
+pub(super) fn diagnostics(
+    config: &crate::devcontainer::NormalizedDevContainer,
+    has_image_metadata: bool,
+) -> Vec<crate::devcontainer::Diagnostic> {
     let mut diagnostics = config.diagnostics.clone();
-    if container.has_devcontainer_metadata {
+    if has_image_metadata {
         diagnostics.push(crate::devcontainer::Diagnostic::warning(
             "devcontainer.metadata",
             "image-metadata",
             "sshpod does not apply settings from this image label. Set required session settings such as remoteUser explicitly in devcontainer.json.",
         ));
     }
-    Ok(UpResult {
-        workspace: workspace.to_owned(),
-        provider: provider.to_owned(),
-        container: name,
-        operation,
-        diagnostics,
-        legacy,
-    })
+    diagnostics
 }

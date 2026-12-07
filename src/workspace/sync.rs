@@ -39,6 +39,7 @@ pub(crate) fn sync(
         &candidates,
         requested.or_else(|| preferred(&config, &candidates)),
     )?;
+    super::rebuild::require_idle(&config, name, &provider)?;
     let settings = config.provider(&provider).context("SSH provider missing")?;
     let host = settings
         .host()

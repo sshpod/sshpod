@@ -32,6 +32,11 @@ may be combined or rewritten as the prototype evolves.
 - `sshpod sync` sends local project snapshots over OpenSSH and checks for
   remote edits and independent commits before updating its dedicated checkout.
 
+- `rebuild` stages a replacement and restores the old container if setup fails.
+  Rerunning an interrupted rebuild recovers the recorded transaction.
+- `delete` removes a managed container and its selected provider target while
+  keeping the checkout and named volumes.
+
 - Reproducible Ubuntu, Rust and Dockerfile workflows in `just test-integration`
   with pinned images and disposable Podman storage. The loopback OpenSSH test
   can also clone, build, test and resume the Rust project with `--rust`.

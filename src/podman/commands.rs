@@ -10,6 +10,7 @@ pub(crate) struct ContainerSpec<'a> {
     pub(crate) provider: &'a str,
     pub(crate) image: &'a str,
     pub(crate) fingerprint: &'a str,
+    pub(crate) rebuild_token: Option<&'a str>,
     pub(crate) folder: &'a str,
     pub(crate) user_namespace: Option<&'a str>,
     pub(crate) mounts: &'a [String],
@@ -93,6 +94,14 @@ pub(crate) fn create(executor: &Executor, spec: &ContainerSpec<'_>) -> Result<St
     Ok(id)
 }
 
+pub(crate) fn rename(executor: &Executor, id: &str, name: &str) -> Result<()> {
+    executor.run(
+        &executor.provider().podman(),
+        &["rename".into(), "--".into(), id.into(), name.into()],
+    )?;
+    Ok(())
+}
+
 /// Remove only this container. Source mounts and volumes outlive the target.
 pub(crate) fn remove(executor: &Executor, id: &str) -> Result<()> {
     executor.run(
@@ -171,6 +180,9 @@ fn create_args(spec: &ContainerSpec<'_>) -> Vec<String> {
         "--label".into(),
         format!("sshpod.folder={}", spec.folder),
     ];
+    if let Some(token) = spec.rebuild_token {
+        args.extend(["--label".into(), format!("sshpod.rebuild={token}")]);
+    }
     if let Some(namespace) = spec.user_namespace {
         args.push(namespace.into());
     }
@@ -302,6 +314,7 @@ mod tests {
             folder: "/workspaces/demo",
             user_namespace: None,
             fingerprint: "v1:test",
+            rebuild_token: None,
             mounts: &mounts,
             environment: &environment,
             user: Some("developer"),

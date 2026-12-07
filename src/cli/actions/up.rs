@@ -26,6 +26,10 @@ pub fn execute(
         devcontainer,
         &current_directory,
     )?;
+    report(&result)
+}
+
+pub(super) fn report(result: &workspace::UpResult) -> Result<()> {
     let mut stderr = io::stderr().lock();
     if result.legacy {
         writeln!(

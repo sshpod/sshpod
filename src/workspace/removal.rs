@@ -13,6 +13,7 @@ pub(crate) fn delete(store: &Store, workspace: &str, provider: Option<&str>) -> 
     let mut config = store.load()?;
     let target = resolve_configured_target(&config, workspace, provider)?;
     let executor = Executor::new(&target.provider_name, &target.provider);
+    super::rebuild::require_idle(&config, workspace, &target.provider_name)?;
     let name = container_name(workspace, &target.provider_name);
     if let Some(container) = podman::managed_container(&executor, &name, workspace)? {
         podman::remove(&executor, &container.id)?;

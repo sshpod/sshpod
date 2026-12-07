@@ -1,0 +1,315 @@
+//! A staged replacement has one commit point: the config save after the
+//! candidate has completed setup and acquired the canonical container name.
+//! Before that point recovery restores the original; after it recovery only
+//! finishes retirement of the original.
+use std::{fmt::Write, fs::File, io::Read};
+
+use anyhow::{Context, Result, bail, ensure};
+
+use super::{
+    Project, UpResult, checkout_path, container_name, ensure_runtime_supported, lifecycle,
+    load_project, plan::CreationPlan, resolve_configured_target, startup,
+};
+use crate::{
+    config::{Config, Hook, RebuildJournal, Store},
+    podman::{self, ManagedContainer},
+    provider::{Executor, validate_name},
+};
+
+pub(super) fn require_idle(config: &Config, workspace: &str, provider: &str) -> Result<()> {
+    ensure!(
+        config
+            .workspaces
+            .get(workspace)
+            .and_then(|w| w.targets.get(provider))
+            .is_none_or(|t| t.rebuild.is_none()),
+        "interrupted rebuild; run sshpod rebuild {workspace} --provider {provider} to recover it"
+    );
+    Ok(())
+}
+
+struct Replacement<'a> {
+    store: &'a Store,
+    config: &'a mut Config,
+    executor: &'a Executor,
+    workspace: &'a str,
+    name: String,
+    staging: String,
+    backup: String,
+    journal: RebuildJournal,
+}
+
+impl<'a> Replacement<'a> {
+    fn new(
+        store: &'a Store,
+        config: &'a mut Config,
+        executor: &'a Executor,
+        workspace: &'a str,
+        journal: RebuildJournal,
+    ) -> Self {
+        Self {
+            name: container_name(workspace, executor.provider_name()),
+            staging: format!("sshpod-staging-{}", journal.original),
+            backup: format!("sshpod-previous-{}", journal.original),
+            store,
+            config,
+            executor,
+            workspace,
+            journal,
+        }
+    }
+
+    fn inspect(&self, name: &str) -> Result<Option<ManagedContainer>> {
+        podman::managed_container(self.executor, name, self.workspace)
+    }
+
+    fn persist(&mut self, done: bool) -> Result<()> {
+        let target = self
+            .config
+            .workspaces
+            .get_mut(self.workspace)
+            .and_then(|w| w.targets.get_mut(self.executor.provider_name()))
+            .context("workspace target disappeared")?;
+        target.rebuild = (!done).then(|| self.journal.clone());
+        if self.journal.committed {
+            target.pending_hook = None;
+        }
+        self.store.save(self.config)
+    }
+
+    fn verify_replacement(&self, candidate: &ManagedContainer) -> Result<()> {
+        ensure!(
+            candidate.rebuild_token.as_deref() == Some(&self.journal.token)
+                && self
+                    .journal
+                    .replacement
+                    .as_ref()
+                    .is_none_or(|id| *id == candidate.id),
+            "container identity changed during rebuild; refusing to alter it"
+        );
+        Ok(())
+    }
+
+    fn replace(
+        &mut self,
+        plan: &CreationPlan<'_>,
+        project: &Project,
+        image: &str,
+        fingerprint: &str,
+    ) -> Result<()> {
+        let id = plan.create(
+            self.executor,
+            &self.staging,
+            self.workspace,
+            image,
+            fingerprint,
+            Some(&self.journal.token),
+        )?;
+        let candidate = self
+            .inspect(&self.staging)?
+            .context("staged container disappeared")?;
+        ensure!(
+            candidate.id == id,
+            "staged container changed during creation"
+        );
+        self.verify_replacement(&candidate)?;
+        self.journal.replacement = Some(id.clone());
+        self.persist(false)?;
+        ensure!(
+            self.inspect(&self.name)?
+                .is_some_and(|c| c.id == self.journal.original),
+            "active container changed during rebuild"
+        );
+        if self.journal.was_running {
+            podman::stop(self.executor, &self.journal.original)?;
+        }
+        podman::start(self.executor, &id)?;
+        // Never advance the old container's hook checkpoint. An interrupted
+        // candidate is discarded, including its partial writable layer.
+        startup::finish_hooks(
+            self.executor,
+            &id,
+            project,
+            self.workspace,
+            &plan.folder,
+            Some(Hook::OnCreate),
+            |_| Ok(()),
+        )?;
+        podman::rename(self.executor, &self.journal.original, &self.backup)?;
+        podman::rename(self.executor, &id, &self.name)?;
+        self.config
+            .workspaces
+            .get_mut(self.workspace)
+            .and_then(|w| w.targets.get_mut(self.executor.provider_name()))
+            .context("workspace target disappeared")?
+            .devcontainer = Some(project.config_path().to_owned());
+        self.journal.committed = true;
+        self.persist(false)
+    }
+
+    fn rollback(&mut self) -> Result<()> {
+        // The old container cannot have been stopped until the candidate ID
+        // was checkpointed. Another client might have won the staging name
+        // between our preflight and Podman's create.
+        if self.journal.replacement.is_none() {
+            if let Some(stage) = podman::staged_container(
+                self.executor,
+                &self.staging,
+                self.workspace,
+                &self.journal.token,
+            )? {
+                podman::remove(self.executor, &stage.id)?;
+            }
+            return self.persist(true);
+        }
+        let canonical = self.inspect(&self.name)?;
+        let backup = self.inspect(&self.backup)?;
+        let staged = self.inspect(&self.staging)?;
+        let original = match (&canonical, &backup) {
+            (Some(old), None) | (_, Some(old)) if old.id == self.journal.original => old,
+            _ => bail!(
+                "original container is missing or has changed identity; preserving remaining containers"
+            ),
+        };
+        let promoted = canonical.as_ref().filter(|c| c.id != original.id);
+        ensure!(
+            promoted.is_none() || staged.is_none(),
+            "multiple candidate containers; refusing to guess which to remove"
+        );
+        if let Some(candidate) = promoted.or(staged.as_ref()) {
+            self.verify_replacement(candidate)?;
+            podman::remove(self.executor, &candidate.id)?;
+        }
+        if backup.is_some() {
+            podman::rename(self.executor, &original.id, &self.name)?;
+        }
+        if self.journal.was_running && original.status != "running" {
+            ensure!(
+                original.is_stopped(),
+                "original container is {}; retry after it settles",
+                original.status
+            );
+            podman::start(self.executor, &original.id)?;
+        }
+        self.persist(true)
+    }
+
+    fn retire_original(&mut self) -> Result<bool> {
+        let active = self
+            .inspect(&self.name)?
+            .context("replacement container disappeared; preserving original")?;
+        self.verify_replacement(&active)?;
+        if let Some(old) = self.inspect(&self.backup)? {
+            ensure!(
+                old.id == self.journal.original && old.is_stopped(),
+                "backup has changed identity or is running; refusing to remove it"
+            );
+            podman::remove(self.executor, &old.id)?;
+        }
+        self.persist(true)?;
+        Ok(active.has_devcontainer_metadata)
+    }
+}
+
+fn new_token() -> Result<String> {
+    let mut bytes = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    let mut token = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(token, "{byte:02x}")?;
+    }
+    Ok(token)
+}
+
+pub(crate) fn rebuild(store: &Store, workspace: &str, provider: Option<&str>) -> Result<UpResult> {
+    validate_name(workspace, "workspace")?;
+    let _lock = store.lock()?;
+    let mut config = store.load()?;
+    let target = resolve_configured_target(&config, workspace, provider)?;
+    let executor = Executor::new(&target.provider_name, &target.provider);
+    let saved = config
+        .workspaces
+        .get(workspace)
+        .and_then(|w| w.targets.get(&target.provider_name))
+        .context("workspace target disappeared")?;
+    let result = |operation, diagnostics| UpResult {
+        workspace: workspace.to_owned(),
+        provider: target.provider_name.clone(),
+        container: container_name(workspace, &target.provider_name),
+        operation,
+        diagnostics,
+        legacy: false,
+    };
+    if let Some(journal) = saved.rebuild.clone() {
+        let mut txn = Replacement::new(store, &mut config, &executor, workspace, journal);
+        return if txn.journal.committed {
+            txn.retire_original()?;
+            Ok(result(
+                "finished cleanup of the committed replacement",
+                vec![],
+            ))
+        } else {
+            txn.rollback()?;
+            Ok(result(
+                "restored original container after an interrupted rebuild; run rebuild again to replace it",
+                vec![],
+            ))
+        };
+    }
+    let name = container_name(workspace, &target.provider_name);
+    let old = podman::managed_container(&executor, &name, workspace)?.with_context(|| {
+        format!("workspace has no managed container {name}; use sshpod up {workspace}")
+    })?;
+    ensure!(
+        old.status == "running" || old.is_stopped(),
+        "cannot rebuild container in state {}",
+        old.status
+    );
+    let source = checkout_path(&executor, workspace, &target)?;
+    let project = load_project(
+        &executor,
+        &source,
+        None,
+        target.devcontainer.as_deref(),
+        workspace,
+    )?;
+    ensure_runtime_supported(project.config())?;
+    lifecycle::run_host(
+        &executor,
+        &source,
+        project.config().lifecycle.initialize.as_ref(),
+    )?;
+    let plan = CreationPlan::resolve(&executor, &project, workspace)?;
+    let fingerprint = plan.fingerprint()?;
+    let image = plan.image(&executor)?;
+    let journal = RebuildJournal {
+        token: new_token()?,
+        original: old.id,
+        was_running: old.status == "running",
+        replacement: None,
+        committed: false,
+    };
+    let mut txn = Replacement::new(store, &mut config, &executor, workspace, journal);
+    ensure!(
+        txn.inspect(&txn.staging)?.is_none() && txn.inspect(&txn.backup)?.is_none(),
+        "temporary rebuild name is occupied; existing containers preserved"
+    );
+    txn.persist(false)?;
+    if let Err(error) = txn.replace(&plan, &project, &image, &fingerprint) {
+        // A failed atomic save leaves the previous journal on disk. Its
+        // commit bit determines what is safe after any process interruption.
+        *txn.config = store
+            .load()
+            .context("could not reload the rebuild journal; retry rebuild to recover")?;
+        txn.journal.committed = false;
+        if let Err(recovery) = txn.rollback() {
+            return Err(error.context(format!("rollback also failed ({recovery:#}); run sshpod rebuild {workspace} --provider {} to recover", target.provider_name)));
+        }
+        return Err(error.context("rebuild failed; restored original workspace container"));
+    }
+    let has_image_metadata = txn.retire_original().with_context(|| format!("replacement committed; retry sshpod rebuild {workspace} --provider {} to finish cleanup", target.provider_name))?;
+    Ok(result(
+        "rebuilt and started",
+        startup::diagnostics(project.config(), has_image_metadata),
+    ))
+}

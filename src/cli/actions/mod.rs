@@ -4,6 +4,7 @@ pub mod doctor;
 pub mod down;
 pub mod list;
 pub mod provider;
+pub mod rebuild;
 pub mod session;
 pub mod status;
 pub mod sync;
@@ -22,6 +23,11 @@ pub enum Action {
     },
     /// Delete the selected container and forget its target binding.
     Delete {
+        workspace: String,
+        provider: Option<String>,
+    },
+    /// Replace a managed workspace container.
+    Rebuild {
         workspace: String,
         provider: Option<String>,
     },

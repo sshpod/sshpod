@@ -55,6 +55,20 @@ pub(crate) struct WorkspaceTarget {
         rename = "pendingHook"
     )]
     pub(crate) pending_hook: Option<Hook>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rebuild: Option<RebuildJournal>,
+}
+
+/// Persist before changing either container. Only the committed phase is
+/// allowed to discard the old writable layer.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RebuildJournal {
+    pub(crate) token: String,
+    pub(crate) original: String,
+    pub(crate) was_running: bool,
+    pub(crate) replacement: Option<String>,
+    pub(crate) committed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -252,6 +266,21 @@ impl Config {
                     !target.source.trim().is_empty(),
                     "workspace {name:?} has an empty source for provider {provider:?}"
                 );
+                if let Some(rebuild) = &target.rebuild {
+                    let valid_id =
+                        |id: &str| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit());
+                    ensure!(
+                        rebuild.token.len() == 32
+                            && rebuild.token.bytes().all(|b| b.is_ascii_hexdigit())
+                            && valid_id(&rebuild.original)
+                            && rebuild
+                                .replacement
+                                .as_deref()
+                                .is_none_or(|id| id != rebuild.original && valid_id(id))
+                            && (!rebuild.committed || rebuild.replacement.is_some()),
+                        "workspace {name:?} has invalid rebuild state on provider {provider:?}"
+                    );
+                }
                 if let Some(devcontainer) = &target.devcontainer {
                     ensure!(
                         !devcontainer.trim().is_empty(),
@@ -281,6 +310,12 @@ impl Config {
         ensure!(
             self.default_provider.as_deref() != Some(name),
             "cannot delete default provider {name:?}; change defaultProvider first"
+        );
+        ensure!(
+            self.workspaces
+                .values()
+                .all(|w| w.targets.get(name).is_none_or(|t| t.rebuild.is_none())),
+            "provider {name:?} has an unfinished workspace rebuild; recover it with sshpod rebuild first"
         );
         for workspace in self.workspaces.values_mut() {
             workspace.targets.remove(name);

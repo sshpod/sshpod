@@ -159,6 +159,35 @@ impl<'a> CreationPlan<'a> {
         hex_digest("v1:", &Sha256::digest(serde_json::to_vec(self)?))
     }
 
+    pub(super) fn create(
+        &self,
+        executor: &Executor,
+        name: &str,
+        workspace: &str,
+        image: &str,
+        fingerprint: &str,
+        rebuild_token: Option<&str>,
+    ) -> Result<String> {
+        podman::create(
+            executor,
+            &podman::ContainerSpec {
+                name,
+                workspace,
+                provider: executor.provider_name(),
+                image,
+                fingerprint,
+                rebuild_token,
+                folder: &self.folder,
+                mounts: &self.mounts,
+                environment: &self.environment,
+                user: self.user,
+                user_namespace: self
+                    .mapped_namespace
+                    .or(self.keep_id.then_some("--userns=keep-id")),
+            },
+        )
+    }
+
     pub(super) fn image(&self, executor: &Executor) -> Result<String> {
         match &self.image {
             Image::Registry(image) => Ok(image.clone()),

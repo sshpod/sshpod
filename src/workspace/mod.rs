@@ -12,6 +12,8 @@ mod sync;
 pub(crate) use sync::sync;
 mod status;
 pub(crate) use status::status;
+mod rebuild;
+pub(crate) use rebuild::rebuild;
 mod removal;
 pub(crate) use removal::delete;
 mod selection;
@@ -145,6 +147,7 @@ pub(crate) fn up(
     )?;
 
     let executor = Executor::new(&target.provider_name, &target.provider);
+    rebuild::require_idle(&config, workspace_name, &target.provider_name)?;
     let source = prepare_source(&executor, workspace_name, &target)?;
     let project = load_project(
         &executor,
@@ -167,6 +170,7 @@ pub(crate) fn down(
     let _lock = store.lock()?;
     let config = store.load()?;
     let target = resolve_configured_target(&config, workspace_name, requested_provider)?;
+    rebuild::require_idle(&config, workspace_name, &target.provider_name)?;
     let executor = Executor::new(&target.provider_name, &target.provider);
     podman::check_available(&executor)?;
     let container = container_name(workspace_name, &target.provider_name);
@@ -351,6 +355,7 @@ fn insert_target(config: &mut Config, workspace: &str, provider: &str, source: &
                 devcontainer: None,
                 pending_hook: None,
                 sync_from: None,
+                rebuild: None,
             },
         );
 }
