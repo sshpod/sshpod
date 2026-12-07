@@ -32,6 +32,8 @@ may be combined or rewritten as the prototype evolves.
 - Reproducible Ubuntu, Rust and Dockerfile workflows in `just test-integration`
   with pinned images and disposable Podman storage. The loopback OpenSSH test
   can also clone, build, test and resume the Rust project with `--rust`.
+- A live local Podman test verifies startup hook order across creation, reuse
+  and restart, and reads a persistent named volume from a second container.
 
 - `exec` and `ssh` for interactive and piped commands on local and SSH
   targets, and `status` for runtime state, source and selected configuration.

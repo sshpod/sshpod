@@ -2,6 +2,8 @@
 
 Each directory is a complete project. Copy one to a writable directory before starting a workspace. The Rust Cargo example has no external crates. The Dockerfile example copies `hello.rs` from the project root and compiles it into the image with `rustc`.
 
+The lifecycle fixture uses the pinned Ubuntu image. Each hook records its name and working directory in `hook-trace` in the project. The create hook also writes a marker to a separate named volume. The live test reads that volume from a second container while the workspace is stopped and from the workspace after it resumes.
+
 ## Upstream inputs
 
 The Ubuntu and Rust configurations come from the official [Dev Container template catalog](https://containers.dev/templates). Both templates have one active option, `imageVariant`. Their example Features, mounts, ports and hooks are comments. We retained the active project name, selected a supported option, removed comments, omitted optional CI workflows, and replaced the resolved tag with its multi-platform manifest digest. sshpod receives a generated configuration with no template placeholders.

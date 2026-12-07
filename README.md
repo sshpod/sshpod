@@ -266,6 +266,7 @@ so the runtime planner can apply the specification's path semantics later.
 | Generated Rust Trixie template, source mount, Cargo build/run/test | Passed with offline Cargo | Passed from a remote Git clone |
 | Interactive shell, command exit status, stop/start persistence | Verified with a PTY and the original container ID | Verified with a PTY, Ctrl-C, checkout edits and container state |
 | Dockerfile relative to config, project-root build context, repeat start | Compiled and ran the image binary, retried an invalid Dockerfile, counted builds | Unverified |
+| Startup hooks and an additional named volume | Traced all five hooks across creation, reuse and restart. A second container read the volume while the workspace was stopped. | Full sequence and volume unverified |
 | Git signing settings across repeated workspace access | Compared host and container Git config bytes | Compared config bytes and exercised native signing with a disposable in-container agent |
 
 These runs used Linux amd64. An independent SSH machine and arm64 are unverified.
@@ -332,7 +333,7 @@ scenarios have also run over loopback SSH.
 - [x] Set `containerEnv` at creation and string-valued `remoteEnv` for sessions
 - [ ] Unset an environment variable with a null `remoteEnv` entry
 - [x] Bind the project using a string-form `workspaceMount` and enter the configured `workspaceFolder`
-- [ ] Verify an additional string-form `mounts` entry on a running container
+- [x] Attach a named volume using a string-form `mounts` entry
 - [ ] Support object-form `mounts` entries
 - [x] Run a session as an explicitly configured numeric `remoteUser`
 - [ ] Verify a non-root `containerUser` independently of the session's `remoteUser`
@@ -345,13 +346,13 @@ scenarios have also run over loopback SSH.
 ### Lifecycle
 
 - [x] Run `onCreateCommand` once, resume a failed `postCreateCommand`, and run `postStartCommand` after each start
-- [ ] Verify `initializeCommand` on the provider and `updateContentCommand` in the container as part of the full hook sequence
+- [x] Run `initializeCommand` on the provider for each `up` and `updateContentCommand` between the container's create and post-create hooks
 - [ ] `postAttachCommand`
 - [ ] Parallel lifecycle commands
 - [x] Start, report status, stop, and resume the same workspace container
 - [ ] Delete a managed workspace container while preserving its source and named volumes
 - [x] Interactive exec/SSH into a workspace
-- [ ] Persistent named volumes
+- [x] Retain named-volume data across stop/start and read it from a second container
 
 ### Local Podman
 
@@ -368,14 +369,6 @@ scenarios have also run over loopback SSH.
 - [x] Unit coverage without requiring Podman or SSH
 - [x] Live tests for generated official Ubuntu and Rust image configurations
 - [ ] Run the Rust workflow as a non-root user on a separate SSH host
-
-The next local test can close two gaps in one run. Have each hook append its
-name to a trace, and have a container hook write a marker into a named volume.
-Check the trace after first start, repeated `up`, and stop/start, then read the
-marker through a second disposable container mounting the same volume. The
-existing tests cover hook failure recovery and writable-layer persistence.
-[Live Podman tests](tests/live_podman.rs) ·
-[Dev Container workflow tests](tests/devcontainer_workflows.rs)
 
 ## Development
 
@@ -398,7 +391,7 @@ cargo test
 cargo clippy --all-targets --all-features -- -D warnings
 ```
 
-Run `just test-integration` for the three real Ubuntu, Rust and Dockerfile tests.
+Run `just test-integration` for the Ubuntu, Rust, Dockerfile and lifecycle tests.
 This opt-in suite starts with an empty, private Podman store. It needs Linux,
 registry access, disk space for the images, util-linux `script`, and GNU
 `timeout`. It removes its containers, images and temporary projects on success

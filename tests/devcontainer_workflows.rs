@@ -123,6 +123,66 @@ fn generated_ubuntu_template_starts() -> Result<()> {
 
 #[test]
 #[ignore = "use just test-integration for an isolated Podman store and network access"]
+fn orders_hooks_and_preserves_a_named_volume_across_restarts() -> Result<()> {
+    let p = Project::new("lifecycle")?;
+    let trace = p.dir.join("hook-trace");
+    let initialize = format!("initializeCommand {}\n", p.dir.canonicalize()?.display());
+    let folder = format!("/workspaces/{}", p.name);
+    let post_start = format!("postStartCommand {folder}\n");
+    let mut expected = format!(
+        "{initialize}onCreateCommand {folder}\nupdateContentCommand {folder}\npostCreateCommand {folder}\n{post_start}"
+    );
+
+    p.up()?;
+    let id = p.container_id()?;
+    assert_eq!(fs::read_to_string(&trace)?, expected);
+    p.up()?;
+    expected.push_str(&initialize);
+    assert_eq!(fs::read_to_string(&trace)?, expected);
+
+    checked(&mut p.cli("down", &[]))?;
+    assert!(checked(&mut p.cli("status", &[]))?.contains("State: exited"));
+    assert_eq!(fs::read_to_string(&trace)?, expected);
+
+    // Read with only the named volume mounted, while the workspace is stopped.
+    let podman = p.root.join("bin/podman");
+    let image = checked(Command::new(&podman).args([
+        "container",
+        "inspect",
+        "--format",
+        "{{.Image}}",
+        id.trim(),
+    ]))?;
+    let marker = format!("{folder}\n");
+    let mount = format!("{}-data:/probe:ro", p.name);
+    assert_eq!(
+        checked(Command::new(&podman).args([
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network=none",
+            "--read-only",
+            "--volume",
+            &mount,
+            "--entrypoint",
+            "/bin/cat",
+            image.trim(),
+            "/probe/marker",
+        ]))?,
+        marker
+    );
+
+    p.up()?;
+    expected.push_str(&initialize);
+    expected.push_str(&post_start);
+    assert_eq!(fs::read_to_string(&trace)?, expected);
+    assert_eq!(p.container_id()?, id);
+    assert_eq!(p.exec(&["cat", "/hook-data/marker"])?, marker);
+    p.host_config_unchanged()
+}
+
+#[test]
+#[ignore = "use just test-integration for an isolated Podman store and network access"]
 fn builds_and_resumes_the_generated_rust_template() -> Result<()> {
     let p = Project::new("rust")?;
     let start = p.cli("up", &[]).output()?;
