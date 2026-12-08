@@ -44,7 +44,7 @@ cleanup: "Finished with the workspace?\nDelete the workspace, then delete the pr
   }
 }
 
-provider -> start: "Use Podman on this machine"
-project -> start: "Read config and mount project files"
+provider -> start
+project -> start
 start -> session: "Open a shell"
 session -> cleanup: "Exit the shell"
