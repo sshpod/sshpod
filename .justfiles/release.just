@@ -115,7 +115,7 @@ _release-bump kind:
     fi
 
     echo "Checking the release candidate ($version)..."
-    just --justfile "$recipe" test
+    just --justfile "$recipe" ci
     ensure_original_checkout
     metadata="$(cargo metadata --manifest-path "$manifest" --no-deps --format-version 1)"
     [[ "$(shared_version <<<"$metadata")" == "$version" ]] ||

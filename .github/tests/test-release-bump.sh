@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
-for phase in baseline candidate; do
+for phase in baseline candidate candidate-deny; do
     repo="$temp/$phase"
     git init -q -b sandbox "$repo"
     cd "$repo"
@@ -23,9 +23,20 @@ import '.justfiles/release.just'
 export RELEASE_BUMP_FILES := "CHANGELOG.md"
 _release-bump-metadata version:
     @echo "candidate" >> CHANGELOG.md
+ci: test deny
+deny:
+    #!/bin/bash
+    set -eu
+    if [[ "$PHASE" == candidate-deny ]] && grep -q 'version = "0.1.1"' Cargo.toml; then
+        echo "Candidate dependency policy rejected the lockfile"
+        exit 1
+    fi
 test:
     #!/bin/bash
     set -eu
+    if [[ "$PHASE" == candidate-deny ]]; then
+        exit 0
+    fi
     if [[ "$PHASE" == baseline || -f "$EDITOR_REPO/../tested-$PHASE" ]]; then
         echo staged >> "$EDITOR_REPO/CHANGELOG.md"
         git -C "$EDITOR_REPO" add CHANGELOG.md
@@ -50,6 +61,16 @@ STUB
         cat "$log" >&2
         echo "Expected the $phase test gate to reject the bump" >&2
         exit 1
+    fi
+    if [[ "$phase" == candidate-deny ]]; then
+        if ! grep -q 'Candidate dependency policy rejected the lockfile' "$log" ||
+            [[ -n "$(git status --porcelain)" || "$(git rev-list --count HEAD)" != 1 ]]; then
+            cat "$log" >&2
+            echo "The candidate dependency check did not block the bump cleanly" >&2
+            exit 1
+        fi
+        echo "Passed: rejected dependencies left the starting branch unchanged"
+        continue
     fi
     if [[ "$(git show :CHANGELOG.md)" != staged || "$(cat CHANGELOG.md)" != $'staged\nunstaged' ]] ||
         ! git diff --exit-code HEAD -- Cargo.toml Cargo.lock; then
