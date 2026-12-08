@@ -12,6 +12,8 @@ may be combined or rewritten as the prototype evolves.
   an interrupted rebuild in workspace status.
 - Align the columns in `sshpod provider list` to the configured providers.
 - Bootstrap SSH workspaces directly from a Git URL with `sshpod up --repo`.
+- Reuse SSH Git checkouts when the provider session starts through a symlinked
+  home directory.
 - Remove `sshpod sync` while preserving existing 0.2.0 workspace bindings.
   Complete interrupted syncs with 0.2.0 before starting or rebuilding those targets.
 

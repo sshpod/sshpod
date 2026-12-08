@@ -178,6 +178,10 @@ fn blocks_start_and_rebuild_only_for_interrupted_legacy_sync_targets() -> Result
 fn bootstraps_ssh_workspace_from_an_explicit_git_url() -> Result<()> {
     let f = Fixture::new()?;
     f.configure_linux_ssh()?;
+    // Model a provider shell that enters its home through an alias, as on
+    // hosts whose temporary directory lives under a symlinked parent.
+    let provider_home = f.0.join("provider-home");
+    symlink(&f.0, &provider_home)?;
     let settings = f.0.join("sshpod/config.yaml");
     let contents = fs::read_to_string(&settings)?;
     let (providers, _) = contents
@@ -205,6 +209,7 @@ fn bootstraps_ssh_workspace_from_an_explicit_git_url() -> Result<()> {
         let mut command = f.command(provider);
         command
             .current_dir(&f.0)
+            .env("HOME", &provider_home)
             .env("GIT_CONFIG_COUNT", "1")
             .env(
                 "GIT_CONFIG_KEY_0",
@@ -259,6 +264,7 @@ fn bootstraps_ssh_workspace_from_an_explicit_git_url() -> Result<()> {
     let result = f
         .command("remote")
         .current_dir(&f.0)
+        .env("HOME", &provider_home)
         .args(["up", "demo", "--provider", "remote"])
         .output()?;
     assert!(

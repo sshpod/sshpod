@@ -69,13 +69,15 @@ pub(super) fn validate_network_git_source(source: &str) -> Result<()> {
     Ok(())
 }
 
+/// Resolve the checkout from the SSH session's physical starting directory.
+/// The checkout itself is checked separately for symlinks before reuse.
 pub(super) fn checkout_path(
     executor: &Executor,
     workspace: &str,
     target: &ResolvedTarget,
 ) -> Result<String> {
     if matches!(target.provider, Provider::Ssh { .. }) && is_git_source(&target.source) {
-        let home = executor.run("pwd", &[])?;
+        let home = executor.run("pwd", &["-P".into()])?;
         return Ok(format!(
             "{home}/.local/share/sshpod/workspaces/{}-{}",
             sanitize(workspace),
