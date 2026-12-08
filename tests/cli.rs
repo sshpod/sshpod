@@ -98,12 +98,38 @@ fn provider_add_list_and_delete_persist_configuration() -> anyhow::Result<()> {
     assert!(contents.contains("podman: docker"));
     assert!(contents.contains("sshArgs:"));
 
+    let added = Command::new(binary)
+        .args([
+            "provider",
+            "add",
+            "a-long-local-provider",
+            "--type",
+            "local",
+        ])
+        .env("XDG_CONFIG_HOME", &directory)
+        .output()?;
+    assert!(added.status.success());
     let listed = Command::new(binary)
         .args(["provider", "list"])
         .env("XDG_CONFIG_HOME", &directory)
         .output()?;
     assert!(listed.status.success());
-    assert!(String::from_utf8(listed.stdout)?.contains("sandbox\tssh\tsandbox\tdocker\t-"));
+    let expected = format!(
+        "{:<21}  {:<5}  {:<7}  {:<6}  DEFAULT\n{:<21}  {:<5}  {:<7}  {:<6}  -\n{:<21}  {:<5}  {:<7}  {:<6}  -\n",
+        "NAME",
+        "TYPE",
+        "HOST",
+        "PODMAN",
+        "a-long-local-provider",
+        "local",
+        "-",
+        "podman",
+        "sandbox",
+        "ssh",
+        "sandbox",
+        "docker"
+    );
+    assert_eq!(String::from_utf8(listed.stdout)?, expected);
 
     let deleted = Command::new(binary)
         .args(["provider", "delete", "sandbox"])

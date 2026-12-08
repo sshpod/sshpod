@@ -58,8 +58,7 @@ For a remote workspace, configure an OpenSSH host or alias:
 ```sh
 sshpod provider add sandbox --type ssh --host sandbox
 
-cd /path/to/a/git-checkout
-sshpod up myproject --provider sandbox
+sshpod up myproject --provider sandbox --repo https://github.com/your-org/your-project.git
 sshpod status myproject --provider sandbox
 sshpod exec myproject --provider sandbox -- sh
 sshpod exec myproject --provider sandbox -- cargo test
@@ -67,45 +66,15 @@ sshpod down myproject --provider sandbox
 sshpod up myproject --provider sandbox
 ```
 
-sshpod asks the local Git checkout for its `remote.origin.url`, then runs `git
-clone` on `sandbox` when the predictable remote workspace directory does not yet
-exist. The remote host needs read access to the origin. Later starts reuse the checkout
-and its local edits. SSH options, identities,
+On the first start, sshpod clones the repository on `sandbox` and discovers the
+Dev Container configuration there. The remote host needs read access to the
+repository. For private repositories, use an SSH URL or set up a Git credential
+helper on the provider. From a local clone, you can omit `--repo` to use its
+`remote.origin.url`.
+Later starts reuse the remote checkout and its local edits. Use Git to pull or
+push changes from the workspace. SSH options, identities,
 proxy jumps, and hostnames remain in `~/.ssh/config`; sshpod invokes the system
 `ssh` command and does not implement or duplicate SSH configuration.
-
-### Synchronize a local project
-
-To start a project that exists only on your client, run the following from its
-root. Both machines need Git. A local Git repository or origin is optional.
-
-```sh
-sshpod sync myproject --provider sandbox
-sshpod up myproject --provider sandbox
-# After editing files on the client
-sshpod sync myproject --provider sandbox
-```
-
-Each explicit `sync` takes a snapshot, including uncommitted and untracked
-files, using the project's `.gitignore` rules. Git also reads its standard
-`$XDG_CONFIG_HOME/git/ignore` file (default `~/.config/git/ignore`). The
-snapshot skips the original repository's `.git/info/exclude` and custom
-`core.excludesFile` settings. Git metadata and the contents
-of `.ssh` directories are excluded. Add local-only files to `.gitignore`
-before the first sync. Git snapshots preserve symbolic links and omit empty
-directories. Sync rejects Git submodules and nested repositories that produce
-gitlinks. Exclude these directories with the project's `.gitignore` to sync the
-remaining files. The checkout has its own private directory on the
-provider. The client records the destination before creating it, so retrying
-an interrupted first sync uses the same checkout. Keep sshpod's configuration
-and temporary storage outside the project, including through symlinks.
-
-Sync applies additions, edits and deletions. From the first sync, Git rejects incoming
-changes when the remote checkout has conflicting ignored or untracked files, tracked
-edits, or independent commits. Preserve any remote work you want to keep
-and reconcile it before retrying. `up` and interactive sessions use the
-remote checkout as it stands. An existing absolute directory on the remote
-host can also be configured manually as described below.
 
 ## Reach a service inside a workspace
 
@@ -188,23 +157,13 @@ Use a fresh workspace name for a different project. Keep this project directory
 to continue editing it on the host. Container and host see the same source files.
 The last command runs the binary built before the stop.
 
-To try this same example over SSH, leave the files in the disposable project,
-register an SSH provider, and copy them to a new workspace:
-
-```sh
-sshpod provider add sandbox --type ssh --host sandbox
-sshpod sync hello-remote --provider sandbox
-sshpod up hello-remote --provider sandbox
-sshpod exec hello-remote --provider sandbox -- cargo test --offline
-```
-
-For a project that the provider can clone from Git, use the remote quick start
-above. Use the same provider on each command. The host needs Podman, Git and access to the image
-registry. Edits made through the remote workspace persist in its remote checkout.
+To try this example over SSH, commit the project to a Git repository the provider
+can read and use the remote quick start above. The host needs Podman, Git and
+access to the image registry. Edits made in the container persist in the remote checkout.
 
 For a rootless SSH host where the login UID and GID are both 1000, the verified
 Rust example adds these two properties to its `devcontainer.json` before
-syncing it or committing it to the project origin:
+committing it to the project origin:
 
 ```json
 {
@@ -260,12 +219,11 @@ The command surface is intentionally small:
 
 ```text
 sshpod [list]
-sshpod up <workspace> [--provider <name>] [--config <path>]
+sshpod up <workspace> [--provider <name>] [--config <path>] [--repo <url>]
 sshpod down <workspace> [--provider <name>]
 sshpod rebuild <workspace> [--provider <name>]
 sshpod delete <workspace> [--provider <name>]
 sshpod status <workspace> [--provider <name>]
-sshpod sync <workspace> [--provider <name>]
 sshpod forward <workspace> [--provider <name>] [--close-wait <seconds>] [[LOCAL:]REMOTE]
 sshpod exec <workspace> [--provider <name>] -- <command> [args...]
 sshpod ssh <workspace> [--provider <name>]
@@ -409,7 +367,7 @@ so the runtime planner can apply the specification's path semantics later.
 | Scenario | Local Podman | Loopback OpenSSH | Separate SSH host |
 | --- | --- | --- | --- |
 | Generated Ubuntu Noble image | Started and checked OS identity | — | — |
-| Rust Trixie, source bind mount, offline Cargo build/run/test | Passed | Passed from a remote clone | Passed from a clone and a synchronized project |
+| Rust Trixie, source bind mount, offline Cargo build/run/test | Passed | Passed from a remote clone | Passed from a remote clone |
 | Interactive terminal, exit status, stop/start | PTY and persistent container ID | PTY, Ctrl-C, remote edits and container state | PTY, Ctrl-C, edits and compiled binary survived restart |
 | Dockerfile build | Tested relative paths, project-root context, reuse and invalid Dockerfile recovery | — | Built a Dockerfile and read a marker created by the build |
 | Ordered OCI and local Features | Tested image and Dockerfile bases, options, frozen locks and drift | — | Tested frozen lock, build order, environment, restart and changed options on rebuild |
@@ -544,7 +502,6 @@ distinguish automated loopback SSH coverage from the separate-host Rust run.
 
 - [x] Remote Podman workspace creation over system SSH
 - [x] Clone and reuse a remote Git workspace source
-- [x] Explicit one-way synchronization of a local project to a dedicated SSH checkout
 
 ### Compatibility and testing
 
@@ -589,15 +546,14 @@ ports. It starts disposable SSH and Git servers and uses a generated identity.
 cargo test --test live_podman -- --ignored
 cargo build --locked
 python3 tests/live/openssh.py target/debug/sshpod
-python3 tests/live/openssh.py target/debug/sshpod --sync
 python3 -B tests/live/openssh.py target/debug/sshpod --forward
 python3 -B tests/live/openssh.py target/debug/sshpod --rust --forward
 SSHPOD_TEST_SIGNING=1 python3 tests/live/openssh.py target/debug/sshpod --rust
 ```
 
-To exercise the combined Dockerfile, Feature, source-sync and TCP workflow on a
+To exercise the combined Dockerfile, Feature and TCP workflow on a
 separate host that you authorize for testing, run the command below. The host
-needs rootless Podman, Git and the Dev Container CLI described above. The test
+needs rootless Podman, tar and the Dev Container CLI described above. The test
 creates a unique checkout and container, removes them after the run and leaves
 Podman's image cache available for subsequent builds.
 

@@ -98,14 +98,6 @@ impl Executor {
             .context("could not start port relay")
     }
 
-    /// Git invokes this transport through a shell. Reuse the OpenSSH argv quoting rules.
-    pub(crate) fn git_transport(&self) -> Result<String> {
-        let Provider::Ssh { ssh_args, .. } = &self.provider else {
-            bail!("sync needs an SSH provider")
-        };
-        Ok(shell_join("ssh", ssh_args))
-    }
-
     /// Replace sshpod with the foreground client so descriptors, signals and
     /// the client's exit status go directly to the caller.
     pub(crate) fn session(&self, args: &[String], tty: bool) -> Result<()> {

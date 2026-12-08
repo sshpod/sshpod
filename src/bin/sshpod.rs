@@ -10,7 +10,13 @@ fn main() -> Result<()> {
             workspace,
             provider,
             devcontainer,
-        } => cli::actions::up::execute(&workspace, provider.as_deref(), devcontainer.as_deref()),
+            repo,
+        } => cli::actions::up::execute(
+            &workspace,
+            provider.as_deref(),
+            devcontainer.as_deref(),
+            repo.as_deref(),
+        ),
         cli::actions::Action::Delete {
             workspace,
             provider,
@@ -54,10 +60,6 @@ fn main() -> Result<()> {
             mapping.as_deref(),
             close_wait,
         ),
-        cli::actions::Action::Sync {
-            workspace,
-            provider,
-        } => cli::actions::sync::execute(&workspace, provider.as_deref()),
         cli::actions::Action::ProviderList => cli::actions::provider::list(),
         cli::actions::Action::ProviderAdd {
             name,

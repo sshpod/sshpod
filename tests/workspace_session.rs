@@ -81,6 +81,103 @@ esac
 }
 
 #[test]
+fn bootstraps_ssh_workspace_from_an_explicit_git_url() -> Result<()> {
+    let f = Fixture::new()?;
+    let settings = f.0.join("sshpod/config.yaml");
+    let contents = fs::read_to_string(&settings)?;
+    let (providers, _) = contents
+        .split_once("workspaces:")
+        .context("missing fixture workspaces")?;
+    fs::write(&settings, providers)?;
+    let project = f.0.join("project");
+    fixture_git(&project, &["init", "-q"])?;
+    fixture_git(&project, &["add", ".devcontainer.json"])?;
+    fixture_git(
+        &project,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--no-gpg-sign",
+            "-qm",
+            "Add configuration",
+        ],
+    )?;
+    let ssh = f.0.join("ssh");
+    let fixture = fs::read_to_string(&ssh)?;
+    script(
+        &ssh,
+        &fixture.replace("exec /bin/sh", "cd \"$HOME\" || exit 97\nexec /bin/sh"),
+    )?;
+    let url = "https://example.invalid/project.git";
+    let up = |provider: &str, repo: &str| {
+        let mut command = f.command(provider);
+        command
+            .current_dir(&f.0)
+            .env("GIT_CONFIG_COUNT", "1")
+            .env(
+                "GIT_CONFIG_KEY_0",
+                format!("url.{}.insteadOf", project.display()),
+            )
+            .env("GIT_CONFIG_VALUE_0", url)
+            .args(["up", "demo", "--provider", provider, "--repo", repo]);
+        command
+    };
+    for (provider, repo, message) in [
+        ("local", url, "--repo requires an SSH provider"),
+        ("remote", "file:///project", "requires a network Git URL"),
+        ("remote", "File:///project", "requires a network Git URL"),
+        ("remote", "/tmp/project:local", "requires a network Git URL"),
+        (
+            "remote",
+            "Https://fixture@example.invalid/project.git",
+            "requires a network Git URL",
+        ),
+        (
+            "remote",
+            "ext::git upload-pack",
+            "requires a network Git URL",
+        ),
+        (
+            "remote",
+            "https://fixture@example.invalid/project.git",
+            "HTTP Git URLs must omit user information",
+        ),
+    ] {
+        let result = up(provider, repo).output()?;
+        assert!(!result.status.success());
+        assert!(String::from_utf8(result.stderr)?.contains(message));
+    }
+    let result = up("remote", url).output()?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let checkout = f.0.join(".local/share/sshpod/workspaces/demo-remote");
+    assert!(checkout.join(".devcontainer.json").is_file());
+    assert!(fs::read_to_string(&settings)?.contains(url));
+    fs::write(checkout.join("remote-edit"), "keep me")?;
+    let result = f
+        .command("remote")
+        .current_dir(&f.0)
+        .args(["up", "demo", "--provider", "remote"])
+        .output()?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let result = up("remote", "https://example.invalid/other.git").output()?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8(result.stderr)?.contains("already has a different source"));
+    assert_eq!(fs::read_to_string(checkout.join("remote-edit"))?, "keep me");
+    Ok(())
+}
+
+#[test]
 fn streams_binary_io_and_preserves_status_and_arguments_on_both_transports() -> Result<()> {
     let f = Fixture::new()?;
     let arg = "two words ' quote \" $HOME ; * a{b,c} \nλ";
@@ -313,23 +410,6 @@ fn delete_preserves_bindings_on_foreign_container_or_runtime_failure() -> Result
 }
 
 #[test]
-fn sync_rejects_an_existing_target_before_transferring_files() -> Result<()> {
-    let f = Fixture::new()?;
-    let yaml = f.0.join("sshpod/config.yaml");
-    let before = fs::read(&yaml)?;
-    let out = f
-        .command("remote")
-        .args(["sync", "demo", "--provider", "remote"])
-        .current_dir(f.0.join("project"))
-        .output()?;
-    assert!(!out.status.success());
-    assert!(String::from_utf8(out.stderr)?.contains("cannot replace an existing target"));
-    assert_eq!(fs::read(yaml)?, before);
-    assert_eq!(fs::read(f.0.join(".gitconfig"))?, GIT.as_bytes());
-    Ok(())
-}
-
-#[test]
 fn refuses_to_rebuild_a_foreign_container() -> Result<()> {
     let f = Fixture::new()?;
     let path = f.0.join("sshpod/config.yaml");
@@ -342,156 +422,6 @@ fn refuses_to_rebuild_a_foreign_container() -> Result<()> {
     assert!(!result.status.success());
     assert!(String::from_utf8(result.stderr)?.contains("unmanaged"));
     assert_eq!(fs::read(path)?, before);
-    Ok(())
-}
-
-#[test]
-fn sync_resolves_configuration_and_temporary_storage_before_snapshotting() -> Result<()> {
-    let f = Fixture::new()?;
-    let project = f.0.join("project");
-    let sync = || {
-        let mut command = f.command("remote");
-        command
-            .current_dir(&project)
-            .args(["sync", "new", "--provider", "remote"]);
-        command
-    };
-    let settings = f.0.join("sshpod");
-    let moved = project.join("settings");
-    fs::rename(&settings, &moved)?;
-    std::os::unix::fs::symlink(&moved, &settings)?;
-    let result = sync().output()?;
-    assert!(!result.status.success());
-    assert!(String::from_utf8(result.stderr)?.contains("configuration must be outside"));
-    fs::remove_file(&settings)?;
-    fs::rename(&moved, &settings)?;
-
-    let config = settings.join("config.yaml");
-    let private_file = project.join("private-fixture-config");
-    fs::rename(&config, &private_file)?;
-    std::os::unix::fs::symlink(&private_file, &config)?;
-    let result = sync().output()?;
-    assert!(!result.status.success());
-    assert!(String::from_utf8(result.stderr)?.contains("configuration must be outside"));
-    fs::remove_file(&config)?;
-    fs::rename(&private_file, &config)?;
-
-    let temp_link = f.0.join("temporary");
-    std::os::unix::fs::symlink(&project, &temp_link)?;
-    let result = sync().env("TMPDIR", &temp_link).output()?;
-    assert!(!result.status.success());
-    assert!(String::from_utf8(result.stderr)?.contains("temporary Git storage must be outside"));
-    Ok(())
-}
-
-struct SyncProject {
-    fixture: Fixture,
-    project: PathBuf,
-    remote: PathBuf,
-}
-
-impl SyncProject {
-    fn new() -> Result<Self> {
-        let f = Fixture::new()?;
-        let project = f.0.join("project");
-        let remote = f.0.join("provider");
-        fs::create_dir_all(remote.join("bin"))?;
-        script(
-            &f.0.join("ssh"),
-            r#"#!/bin/sh
-for command do :; done
-cd "$TEST_PROVIDER" || exit 1
-unset GIT_WORK_TREE GIT_DIR
-export HOME="$TEST_PROVIDER" PATH="$TEST_PROVIDER/bin:/usr/bin:/bin"
-export GIT_CONFIG_GLOBAL="$TEST_PROVIDER/.gitconfig"
-exec /bin/sh -c "$command"
-"#,
-        )?;
-        script(
-            &remote.join("bin/git"),
-            r#"#!/bin/sh
-if test "$1" = init && test -f "$HOME/fail-init"; then exit 69; fi
-exec /usr/bin/git "$@"
-"#,
-        )?;
-        fs::write(
-            remote.join(".gitconfig"),
-            "[core]\n    excludesFile = ~/excludes\n",
-        )?;
-        fs::write(remote.join("excludes"), "collision\n")?;
-        Ok(Self {
-            fixture: f,
-            project,
-            remote,
-        })
-    }
-
-    fn sync(&self) -> Result<Output> {
-        Ok(self
-            .fixture
-            .command("remote")
-            .current_dir(&self.project)
-            .env("TEST_PROVIDER", &self.remote)
-            .args(["sync", "new", "--provider", "remote"])
-            .output()?)
-    }
-
-    fn checkout(&self) -> Result<PathBuf> {
-        let locations = fs::read_dir(self.remote.join(".local/share/sshpod/synced"))?
-            .collect::<std::io::Result<Vec<_>>>()?;
-        ensure!(locations.len() == 1, "expected one reserved checkout");
-        Ok(locations
-            .first()
-            .context("missing reserved checkout")?
-            .path())
-    }
-}
-
-#[test]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "executes Linux provider utilities (including flock) locally"
-)]
-fn sync_resumes_one_private_checkout_and_preserves_first_merge_conflicts() -> Result<()> {
-    let f = SyncProject::new()?;
-    fs::write(f.project.join("collision"), "client contents")?;
-    let fail = f.remote.join("fail-init");
-    fs::write(&fail, "")?;
-    for _ in 0..2 {
-        let result = f.sync()?;
-        assert!(!result.status.success(), "{result:?}");
-    }
-    let checkout = f.checkout()?;
-    let pending = f
-        .fixture
-        .command("remote")
-        .current_dir(&f.project)
-        .args(["up", "new", "--provider", "remote"])
-        .output()?;
-    assert!(!pending.status.success());
-    assert!(String::from_utf8(pending.stderr)?.contains("initial sync incomplete"));
-
-    // An unrelated directory occupying the reserved path must be left alone.
-    let original = f.remote.join("private-original");
-    fs::rename(&checkout, &original)?;
-    fs::create_dir(&checkout)?;
-    fs::write(checkout.join("fixture"), "unrelated")?;
-    let result = f.sync()?;
-    assert!(!result.status.success());
-    assert!(String::from_utf8(result.stderr)?.contains("unrelated data"));
-    assert_eq!(fs::read_to_string(checkout.join("fixture"))?, "unrelated");
-    fs::remove_dir_all(&checkout)?;
-    fs::rename(original, &checkout)?;
-    let conflict = checkout.join("collision");
-    fs::write(&conflict, "remote-only contents")?;
-    fs::remove_file(fail)?;
-    let result = f.sync()?;
-    assert!(!result.status.success(), "{result:?}");
-    assert_eq!(fs::read_to_string(&conflict)?, "remote-only contents");
-    fs::remove_file(&conflict)?;
-    let result = f.sync()?;
-    assert!(result.status.success(), "{result:?}");
-    assert_eq!(fs::read_to_string(&conflict)?, "client contents");
     Ok(())
 }
 
@@ -510,81 +440,4 @@ fn fixture_git(directory: &Path, args: &[&str]) -> Result<String> {
         .output()?;
     ensure!(result.status.success(), "{result:?}");
     Ok(String::from_utf8(result.stdout)?.trim().to_owned())
-}
-
-#[test]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "executes Linux provider utilities (including flock) locally"
-)]
-fn sync_refuses_to_replace_tracked_files_with_a_gitlink() -> Result<()> {
-    let f = SyncProject::new()?;
-    let nested = f.project.join("library");
-    fs::create_dir(&nested)?;
-    fs::write(nested.join("module"), "ordinary tracked contents")?;
-    fs::create_dir_all(f.fixture.0.join("git"))?;
-    fs::write(f.fixture.0.join("git/ignore"), "global-ignore-fixture\n")?;
-    fs::write(f.project.join("global-ignore-fixture"), "excluded")?;
-    let result = f.sync()?;
-    assert!(result.status.success(), "{result:?}");
-    let checkout = f.checkout()?;
-    assert!(!checkout.join("global-ignore-fixture").exists());
-
-    fixture_git(&nested, &["init", "--template="])?;
-    fixture_git(&nested, &["add", "."])?;
-    fixture_git(
-        &nested,
-        &["commit", "--no-gpg-sign", "-qm", "Create fixture"],
-    )?;
-    let result = f.sync()?;
-    assert!(!result.status.success());
-    assert!(String::from_utf8(result.stderr)?.contains("gitlinks"));
-    assert_eq!(
-        fs::read_to_string(checkout.join("library/module"))?,
-        "ordinary tracked contents"
-    );
-    Ok(())
-}
-
-#[test]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "executes Linux provider utilities (including flock) locally"
-)]
-fn sync_heals_the_completed_merge_and_refuses_a_legacy_gitlink() -> Result<()> {
-    let f = SyncProject::new()?;
-    let result = f.sync()?;
-    assert!(result.status.success(), "{result:?}");
-    let checkout = f.checkout()?;
-    let git = |args: &[&str]| fixture_git(&checkout, args);
-
-    // A disconnect after the merge but before recording the baseline.
-    git(&["update-ref", "refs/sshpod/base", "HEAD^"])?;
-    let result = f.sync()?;
-    assert!(result.status.success(), "{result:?}");
-    let head = git(&["rev-parse", "HEAD"])?;
-    assert_eq!(git(&["rev-parse", "refs/sshpod/base"])?, head);
-
-    // Older clients could create an apparently clean baseline with a gitlink.
-    git(&[
-        "update-index",
-        "--add",
-        "--cacheinfo",
-        "160000",
-        &head,
-        "legacy",
-    ])?;
-    git(&[
-        "commit",
-        "--no-gpg-sign",
-        "-qm",
-        "Legacy sync with a gitlink",
-    ])?;
-    git(&["update-ref", "refs/sshpod/base", "HEAD"])?;
-    let legacy = git(&["rev-parse", "HEAD"])?;
-    let result = f.sync()?;
-    assert!(!result.status.success());
-    assert!(String::from_utf8(result.stderr)?.contains("gitlinks"));
-    assert_eq!(git(&["rev-parse", "HEAD"])?, legacy);
-    Ok(())
 }

@@ -45,14 +45,6 @@ pub(crate) struct Workspace {
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkspaceTarget {
     pub(crate) source: String,
-    #[serde(default, rename = "syncFrom", skip_serializing_if = "Option::is_none")]
-    pub(crate) sync_from: Option<PathBuf>,
-    #[serde(
-        default,
-        rename = "syncPending",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub(crate) sync_pending: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) devcontainer: Option<String>,
     #[serde(
@@ -272,14 +264,6 @@ impl Config {
                     !target.source.trim().is_empty(),
                     "workspace {name:?} has an empty source for provider {provider:?}"
                 );
-                if let Some(token) = &target.sync_pending {
-                    ensure!(
-                        target.sync_from.as_deref().is_some_and(Path::is_absolute)
-                            && token.len() == 32
-                            && token.bytes().all(|b| b.is_ascii_hexdigit()),
-                        "workspace {name:?} has invalid sync initialization state on provider {provider:?}"
-                    );
-                }
                 if let Some(rebuild) = &target.rebuild {
                     let valid_id =
                         |id: &str| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit());

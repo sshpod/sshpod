@@ -8,7 +8,6 @@ pub mod provider;
 pub mod rebuild;
 pub mod session;
 pub mod status;
-pub mod sync;
 pub mod up;
 
 /// An operation selected through the command-line interface.
@@ -21,6 +20,7 @@ pub enum Action {
         workspace: String,
         provider: Option<String>,
         devcontainer: Option<String>,
+        repo: Option<String>,
     },
     /// Delete the selected container and forget its target binding.
     Delete {
@@ -65,11 +65,6 @@ pub enum Action {
         provider: Option<String>,
         mapping: Option<String>,
         close_wait: Option<u8>,
-    },
-    /// Synchronize the current project into an SSH workspace.
-    Sync {
-        workspace: String,
-        provider: Option<String>,
     },
     /// Show configured providers.
     ProviderList,

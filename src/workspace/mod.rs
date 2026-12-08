@@ -11,8 +11,6 @@ mod plan;
 mod startup;
 mod substitution;
 pub(crate) use substitution::customizations;
-mod sync;
-pub(crate) use sync::sync;
 mod status;
 pub(crate) use status::status;
 mod rebuild;
@@ -140,6 +138,7 @@ pub(crate) fn up(
     workspace_name: &str,
     requested_provider: Option<&str>,
     requested_devcontainer: Option<&str>,
+    requested_repo: Option<&str>,
     current_directory: &Path,
 ) -> Result<UpResult> {
     validate_name(workspace_name, "workspace")?;
@@ -149,6 +148,7 @@ pub(crate) fn up(
         &mut config,
         workspace_name,
         requested_provider,
+        requested_repo,
         current_directory,
     )?;
 
@@ -228,6 +228,7 @@ fn resolve_up_target(
     config: &mut Config,
     workspace_name: &str,
     requested_provider: Option<&str>,
+    requested_repo: Option<&str>,
     current_directory: &Path,
 ) -> Result<ResolvedTarget> {
     let provider_name = if let Some(name) = requested_provider {
@@ -248,14 +249,21 @@ fn resolve_up_target(
         .get(&provider_name)
         .with_context(|| format!("provider {provider_name:?} does not exist"))?
         .clone();
+    if let Some(repo) = requested_repo {
+        ensure!(
+            matches!(provider, Provider::Ssh { .. }),
+            "--repo requires an SSH provider"
+        );
+        validate_network_git_source(repo)?;
+    }
     if let Some(target) = config
         .workspaces
         .get(workspace_name)
         .and_then(|workspace| workspace.targets.get(&provider_name))
     {
         ensure!(
-            target.sync_pending.is_none(),
-            "initial sync incomplete; run sshpod sync {workspace_name} --provider {provider_name} from its source directory"
+            requested_repo.is_none_or(|repo| repo == target.source),
+            "workspace {workspace_name:?} already has a different source on provider {provider_name:?}; choose a different workspace name"
         );
         return Ok(ResolvedTarget {
             provider_name,
@@ -264,7 +272,10 @@ fn resolve_up_target(
             devcontainer: target.devcontainer.clone(),
         });
     }
-    let source = infer_source(&provider, current_directory)?;
+    let source = match requested_repo {
+        Some(repo) => repo.to_owned(),
+        None => infer_source(&provider, current_directory)?,
+    };
     insert_target(config, workspace_name, &provider_name, &source);
     Ok(ResolvedTarget {
         provider_name,
@@ -334,22 +345,40 @@ fn infer_source(provider: &Provider, current_directory: &Path) -> Result<String>
                 .context("could not execute git to discover the workspace origin")?;
             ensure!(
                 output.status.success(),
-                "cannot infer an SSH workspace source: current directory has no Git origin; add the workspace target to {}",
-                Store::discover()?.path().display()
+                "cannot infer an SSH workspace source: current directory has no Git origin; use --repo <URL> to clone a repository on the provider"
             );
             let source = String::from_utf8(output.stdout)
                 .context("Git origin URL is not valid UTF-8")?
                 .trim()
                 .to_owned();
-            ensure!(
-                is_git_source(&source)
-                    && !Path::new(&source).is_absolute()
-                    && !source.starts_with("file:"),
-                "automatic SSH checkout needs a network Git origin; configure an absolute remote source explicitly"
-            );
+            validate_network_git_source(&source)?;
             Ok(source)
         }
     }
+}
+
+fn validate_network_git_source(source: &str) -> Result<()> {
+    let (scheme_or_host, path) = source.split_once(':').unwrap_or_default();
+    ensure!(
+        is_git_source(source)
+            && !source.starts_with('-')
+            && !scheme_or_host.eq_ignore_ascii_case("file")
+            && (!path.starts_with("//")
+                || matches!(scheme_or_host, "http" | "https" | "ssh" | "git"))
+            && !source.chars().any(char::is_control),
+        "SSH workspace bootstrap requires a network Git URL"
+    );
+    if let Some(authority) = source
+        .strip_prefix("https://")
+        .or_else(|| source.strip_prefix("http://"))
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+    {
+        ensure!(
+            !authority.contains('@'),
+            "use a Git credential helper on the provider or an SSH repository URL; HTTP Git URLs must omit user information"
+        );
+    }
+    Ok(())
 }
 
 fn new_token() -> Result<String> {
@@ -374,8 +403,6 @@ fn insert_target(config: &mut Config, workspace: &str, provider: &str, source: &
                 source: source.to_owned(),
                 devcontainer: None,
                 pending_hook: None,
-                sync_from: None,
-                sync_pending: None,
                 rebuild: None,
             },
         );

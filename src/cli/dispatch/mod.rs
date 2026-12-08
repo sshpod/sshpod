@@ -49,10 +49,6 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             mapping: args.get_one::<String>("mapping").cloned(),
             close_wait: args.get_one::<u8>("close-wait").copied(),
         }),
-        Some(("sync", args)) => Ok(Action::Sync {
-            workspace: required_string(args, "workspace")?,
-            provider: args.get_one::<String>("provider").cloned(),
-        }),
         Some(("provider", arguments)) => provider_action(arguments),
         Some(("doctor", _)) => Ok(Action::Doctor),
         Some((name, _)) => bail!("unsupported command: {name}"),
@@ -70,6 +66,7 @@ fn workspace_action(matches: &ArgMatches, up: bool) -> Result<Action> {
             workspace,
             provider,
             devcontainer: matches.get_one::<String>("config").cloned(),
+            repo: matches.get_one::<String>("repo").cloned(),
         })
     } else {
         Ok(Action::Down {
@@ -123,13 +120,16 @@ mod tests {
             "sandbox",
             "--config",
             ".devcontainer/rust/devcontainer.json",
+            "--repo",
+            "https://example.invalid/project.git",
         ])?;
         assert_eq!(
             handler(&matches)?,
             Action::Up {
                 workspace: "demo".to_owned(),
                 provider: Some("sandbox".to_owned()),
-                devcontainer: Some(".devcontainer/rust/devcontainer.json".to_owned())
+                devcontainer: Some(".devcontainer/rust/devcontainer.json".to_owned()),
+                repo: Some("https://example.invalid/project.git".to_owned()),
             }
         );
         Ok(())

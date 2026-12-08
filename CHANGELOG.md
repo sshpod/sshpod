@@ -4,6 +4,12 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
+## Unreleased
+
+- Align the columns in `sshpod provider list` to the configured providers.
+- Bootstrap SSH workspaces directly from a Git URL with `sshpod up --repo`.
+- Remove `sshpod sync` and its workspace configuration fields.
+
 ## [0.2.0] - 2026-12-07
 
 ### Changed

@@ -23,7 +23,9 @@ pub fn new() -> Command {
         .color(ColorChoice::Auto)
         .styles(styles())
         .subcommand(Command::new("list").about("List configured workspaces and their status"))
-        .subcommand(workspace_command("up", "Create or start a workspace", true))
+        .subcommand(workspace_command("up", "Create or start a workspace", true)
+            .arg(Arg::new("repo").long("repo").value_name("URL")
+                .help("Git repository to clone on the SSH provider (defaults to the current checkout's origin)")))
         .subcommand(workspace_command(
             "down",
             "Stop a workspace without deleting it",
@@ -41,7 +43,6 @@ pub fn new() -> Command {
                 .value_parser(clap::value_parser!(u8).range(1..=30))
                 .help("Allow 1–30 seconds for a reply after TCP half-close (socat only; default 2)"))
             .arg(Arg::new("mapping").value_name("[LOCAL:]REMOTE").help("Forward one port explicitly (local port 0 selects a free port)")))
-        .subcommand(workspace_command("sync", "Send a local project snapshot to a dedicated SSH checkout", false))
         .subcommand(workspace_command("rebuild", "Replace a managed container with one built from its selected configuration", false))
         .subcommand(provider_command())
         .subcommand(Command::new("doctor").about(
@@ -186,6 +187,11 @@ mod tests {
     #[test]
     fn rejects_unknown_commands_and_allows_root_list() {
         assert!(new().try_get_matches_from(["sshpod", "create"]).is_err());
+        assert!(
+            new()
+                .try_get_matches_from(["sshpod", "sync", "demo"])
+                .is_err()
+        );
         assert!(new().try_get_matches_from(["sshpod"]).is_ok());
     }
 }

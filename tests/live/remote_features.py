@@ -32,9 +32,9 @@ def exercise(binary, host, tmp):
         return subprocess.run([binary, *args], cwd=project, env=env, text=True,
                               check=True, stdout=subprocess.PIPE, timeout=600).stdout.strip()
 
-    def remote(*args):
+    def remote(*args, stdin=None):
         return subprocess.check_output(["ssh", "-a", "-oBatchMode=yes", "--", host,
-                                        shlex.join(args)], text=True, timeout=60).strip()
+                                        shlex.join(args)], stdin=stdin, text=True, timeout=60).strip()
 
     def workspace(action, *args):
         return cli(action, name, "--provider", provider, *args)
@@ -42,17 +42,26 @@ def exercise(binary, host, tmp):
     # Never print or copy the host's Git settings.
     git_state = 'if test -f "$HOME/.gitconfig"; then sha256sum < "$HOME/.gitconfig"; else echo absent; fi'
     original_git = remote("sh", "-ec", git_state)
-    remote_home = PurePosixPath(remote("pwd"))
     cli("provider", "add", provider, "--type", "ssh", "--host", host,
         "--ssh-arg=-a", "--ssh-arg=-oBatchMode=yes")
-    output = workspace("sync")
-    destination = PurePosixPath(json.loads(output.split(" to ", 1)[1]))
-    # The test may remove only the checkout made by this invocation.
-    if (destination.parent != remote_home / ".local/share/sshpod/synced"
-            or not destination.name.startswith(f"{name}-{provider}.")):
-        raise RuntimeError("unexpected remote checkout path")
-    path = str(destination)
+    parent = PurePosixPath(remote("sh", "-ec", 'realpath -- "${TMPDIR:-/tmp}"'))
+    if not parent.is_absolute():
+        raise RuntimeError("unexpected remote temporary directory")
+    directory = PurePosixPath(remote("mktemp", "-d", "--", str(parent / "sshpod-fixture.XXXXXXXXXX")))
+    if directory.parent != parent or not directory.name.startswith("sshpod-fixture."):
+        raise RuntimeError("unexpected remote fixture directory")
+    destination = directory / "project"
+    store = tmp / "client/sshpod/config.yaml"
+    configured = False
     try:
+        remote("mkdir", "--", str(destination))
+        archive = shutil.make_archive(str(tmp / "fixture"), "tar", root_dir=project)
+        with open(archive, "rb") as stream:
+            remote("tar", "-xf", "-", "-C", str(destination), stdin=stream)
+        with store.open("a") as stream:
+            stream.write(f"\nworkspaces:\n  {name}:\n    targets:\n      {provider}:\n"
+                         f"        source: {json.dumps(str(destination))}\n")
+        configured = True
         workspace("up")
         assert workspace("exec", "--", "cat", "/dockerfile-marker") == "built"
         assert workspace("exec", "--", "color") == "my favorite color is green"
@@ -62,7 +71,8 @@ def exercise(binary, host, tmp):
         workspace("up")
         settings["features"]["./check-color"]["message"] = "rebuilt"
         config.write_text(json.dumps(settings))
-        workspace("sync")
+        with config.open("rb") as stream:
+            remote("tee", str(destination / ".devcontainer/devcontainer.json"), stdin=stream)
         workspace("rebuild")
         assert workspace("exec", "--", "cat", "/feature-message") == "rebuilt"
 
@@ -93,14 +103,16 @@ def exercise(binary, host, tmp):
                     proc.kill()
                     raise
     finally:
-        workspace("delete")
-        if (remote("realpath", "--", path) != path
-                or remote("git", "-C", path, "config", "--local", "--get", "sshpod.workspace") != name
-                or remote("git", "-C", path, "config", "--local", "--get", "sshpod.provider") != provider):
-            raise RuntimeError("remote checkout identity changed, leaving it in place")
-        remote("rm", "-rf", "--", path)
+        if configured:
+            try:
+                workspace("delete")
+            except subprocess.SubprocessError as error:
+                raise RuntimeError(f"could not remove the test workspace, leaving {directory} in place") from error
+        if remote("realpath", "--", str(directory)) != str(directory):
+            raise RuntimeError("remote fixture directory changed, leaving it in place")
+        remote("rm", "-rf", "--", str(directory))
         assert remote("sh", "-ec", git_state) == original_git
-    print("Passed independent SSH Dockerfile, ordered Features, sync, restart, rebuild and TCP forwarding")
+    print("Passed independent SSH Dockerfile, ordered Features, restart, rebuild and TCP forwarding")
 
 
 if __name__ == "__main__":

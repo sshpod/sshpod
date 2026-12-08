@@ -18,21 +18,39 @@ use crate::{
 pub fn list() -> Result<()> {
     let config = Config::load()?;
     let mut stdout = io::stdout().lock();
-    writeln!(stdout, "NAME\tTYPE\tHOST\tPODMAN\tDEFAULT")?;
     let default_provider = config.default_provider.as_deref();
+    let mut rows = vec![[
+        "NAME".into(),
+        "TYPE".into(),
+        "HOST".into(),
+        "PODMAN".into(),
+        "DEFAULT".into(),
+    ]];
     for (name, provider) in config.providers {
-        writeln!(
-            stdout,
-            "{name}\t{}\t{}\t{}\t{}",
-            provider.kind(),
-            provider.host().unwrap_or("-"),
-            provider.podman(),
-            if default_provider == Some(name.as_str()) {
-                "yes"
-            } else {
-                "-"
-            }
-        )?;
+        let default = if default_provider == Some(name.as_str()) {
+            "yes"
+        } else {
+            "-"
+        };
+        rows.push([
+            name,
+            provider.kind().into(),
+            provider.host().unwrap_or("-").into(),
+            provider.podman().into_owned(),
+            default.into(),
+        ]);
+    }
+    let mut widths = [0; 4];
+    for row in &rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    for row in rows {
+        for (width, cell) in widths.into_iter().zip(&row) {
+            write!(stdout, "{cell:width$}  ")?;
+        }
+        writeln!(stdout, "{}", row[4])?;
     }
     stdout.flush().context("failed to write provider list")
 }

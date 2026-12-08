@@ -16,6 +16,7 @@ pub fn execute(
     workspace_name: &str,
     provider: Option<&str>,
     devcontainer: Option<&str>,
+    repo: Option<&str>,
 ) -> Result<()> {
     let store = Store::discover()?;
     let current_directory = env::current_dir().context("failed to read the current directory")?;
@@ -24,6 +25,7 @@ pub fn execute(
         workspace_name,
         provider,
         devcontainer,
+        repo,
         &current_directory,
     )?;
     report(&result)
