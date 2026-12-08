@@ -1,3 +1,5 @@
+//! Define command arguments, validation, and help text.
+
 use clap::{
     Arg, ArgAction, ColorChoice, Command,
     builder::styling::{AnsiColor, Effects, Style, Styles},

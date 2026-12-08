@@ -1,65 +1,52 @@
+//! Coordinate workspace operations across source, project, and runtime phases.
+
 mod environment;
+mod features;
+mod forward;
+mod lifecycle;
+mod plan;
+mod project;
+mod rebuild;
+mod removal;
+mod runtime;
+mod selection;
+mod session;
+mod source;
+mod startup;
+mod status;
+mod substitution;
+
 use environment::{
     resolved_container_environment, resolved_mounts, resolved_remote_environment,
     substituted_workspace_folder,
 };
-mod features;
-mod forward;
 pub(crate) use forward::forward;
-mod lifecycle;
-mod plan;
-mod startup;
-mod substitution;
-pub(crate) use substitution::customizations;
-mod status;
-pub(crate) use status::{Status, status};
-mod rebuild;
+use project::{Project, load_project};
 pub(crate) use rebuild::rebuild;
-mod removal;
 pub(crate) use removal::delete;
-mod selection;
-mod session;
+use runtime::ensure_runtime_supported;
 pub(crate) use session::enter;
+use source::{checkout_path, infer_source, prepare_source, validate_network_git_source};
+pub(crate) use status::{
+    ObservedState, SetupState, Status, TargetStatus, WorkspaceStatus, list, status,
+};
+pub(crate) use substitution::customizations;
 
 use std::{
     fmt::Write,
     fs::File,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 
 use crate::{
     config::{Config, Store, WorkspaceTarget},
-    devcontainer::{self, ConfigOrigin, ContainerSource, Diagnostic, NormalizedDevContainer},
+    devcontainer::Diagnostic,
     podman,
     provider::{Executor, Provider, validate_name},
 };
-
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) enum ObservedState {
-    Running,
-    Stopped,
-    Missing,
-    Unreachable,
-    Error,
-}
-
-#[derive(Debug)]
-pub(crate) struct TargetStatus {
-    pub(crate) provider: String,
-    pub(crate) state: ObservedState,
-    pub(crate) source: String,
-    pub(crate) setup_pending: bool,
-}
-
-#[derive(Debug)]
-pub(crate) struct WorkspaceStatus {
-    pub(crate) workspace: String,
-    pub(crate) targets: Vec<TargetStatus>,
-}
 
 #[derive(Debug)]
 pub(crate) struct UpResult {
@@ -85,54 +72,6 @@ struct ResolvedTarget {
     provider: Provider,
     source: String,
     devcontainer: Option<String>,
-}
-
-#[derive(Debug)]
-enum Project {
-    Local {
-        root: PathBuf,
-        config_directory: PathBuf,
-        config_path: String,
-        config: NormalizedDevContainer,
-    },
-    Remote {
-        root: String,
-        config_directory: String,
-        config_path: String,
-        config: NormalizedDevContainer,
-    },
-}
-
-impl Project {
-    fn root(&self) -> String {
-        match self {
-            Self::Local { root, .. } => root.display().to_string(),
-            Self::Remote { root, .. } => root.clone(),
-        }
-    }
-
-    fn config_directory(&self) -> String {
-        match self {
-            Self::Local {
-                config_directory, ..
-            } => config_directory.display().to_string(),
-            Self::Remote {
-                config_directory, ..
-            } => config_directory.clone(),
-        }
-    }
-
-    fn config_path(&self) -> &str {
-        match self {
-            Self::Local { config_path, .. } | Self::Remote { config_path, .. } => config_path,
-        }
-    }
-
-    const fn config(&self) -> &NormalizedDevContainer {
-        match self {
-            Self::Local { config, .. } | Self::Remote { config, .. } => config,
-        }
-    }
 }
 
 pub(crate) fn up(
@@ -209,28 +148,6 @@ pub(crate) fn down(
         container,
         already_stopped,
     })
-}
-
-pub(crate) fn list(store: &Store) -> Result<Vec<WorkspaceStatus>> {
-    let config = store.load()?;
-    let mut workspaces = Vec::new();
-    for (workspace_name, workspace) in &config.workspaces {
-        let mut targets = Vec::new();
-        for (provider_name, target) in &workspace.targets {
-            let state = observe_target(&config, workspace_name, provider_name);
-            targets.push(TargetStatus {
-                provider: provider_name.clone(),
-                state,
-                source: target.source.clone(),
-                setup_pending: target.pending_hook.is_some() || target.rebuild.is_some(),
-            });
-        }
-        workspaces.push(WorkspaceStatus {
-            workspace: workspace_name.clone(),
-            targets,
-        });
-    }
-    Ok(workspaces)
 }
 
 fn resolve_up_target(
@@ -334,63 +251,6 @@ fn resolve_configured_target(
     })
 }
 
-fn infer_source(provider: &Provider, current_directory: &Path) -> Result<String> {
-    match provider {
-        Provider::Local { .. } => Ok(current_directory
-            .canonicalize()
-            .with_context(|| {
-                format!(
-                    "failed to resolve current directory {}",
-                    current_directory.display()
-                )
-            })?
-            .display()
-            .to_string()),
-        Provider::Ssh { .. } => {
-            let output = Command::new("git")
-                .current_dir(current_directory)
-                .args(["config", "--get", "remote.origin.url"])
-                .stdin(Stdio::null())
-                .output()
-                .context("could not execute git to discover the workspace origin")?;
-            ensure!(
-                output.status.success(),
-                "cannot infer an SSH workspace source: current directory has no Git origin; use --repo <URL> to clone a repository on the provider"
-            );
-            let source = String::from_utf8(output.stdout)
-                .context("Git origin URL is not valid UTF-8")?
-                .trim()
-                .to_owned();
-            validate_network_git_source(&source)?;
-            Ok(source)
-        }
-    }
-}
-
-fn validate_network_git_source(source: &str) -> Result<()> {
-    let (scheme_or_host, path) = source.split_once(':').unwrap_or_default();
-    ensure!(
-        is_git_source(source)
-            && !source.starts_with('-')
-            && !scheme_or_host.eq_ignore_ascii_case("file")
-            && (!path.starts_with("//")
-                || matches!(scheme_or_host, "http" | "https" | "ssh" | "git"))
-            && !source.chars().any(char::is_control),
-        "SSH workspace bootstrap requires a network Git URL"
-    );
-    if let Some(authority) = source
-        .strip_prefix("https://")
-        .or_else(|| source.strip_prefix("http://"))
-        .and_then(|rest| rest.split(['/', '?', '#']).next())
-    {
-        ensure!(
-            !authority.contains('@'),
-            "use a Git credential helper on the provider or an SSH repository URL; HTTP Git URLs must omit user information"
-        );
-    }
-    Ok(())
-}
-
 fn new_token() -> Result<String> {
     let mut bytes = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -420,390 +280,6 @@ fn insert_target(config: &mut Config, workspace: &str, provider: &str, source: &
         );
 }
 
-fn checkout_path(executor: &Executor, workspace: &str, target: &ResolvedTarget) -> Result<String> {
-    if matches!(target.provider, Provider::Ssh { .. }) && is_git_source(&target.source) {
-        let home = executor.run("pwd", &[])?;
-        return Ok(format!(
-            "{home}/.local/share/sshpod/workspaces/{}-{}",
-            sanitize(workspace),
-            sanitize(&target.provider_name)
-        ));
-    }
-    Ok(target.source.clone())
-}
-
-fn prepare_source(executor: &Executor, workspace: &str, target: &ResolvedTarget) -> Result<String> {
-    match target.provider {
-        Provider::Local { .. } => Ok(target.source.clone()),
-        Provider::Ssh { .. } if is_git_source(&target.source) => {
-            let destination = checkout_path(executor, workspace, target)?;
-            let parent = Path::new(&destination)
-                .parent()
-                .and_then(Path::to_str)
-                .context("invalid checkout path")?;
-            let canonical =
-                executor.run("realpath", &["-m".into(), "--".into(), destination.clone()])?;
-            ensure!(
-                canonical == destination,
-                "remote checkout path traverses a symbolic link"
-            );
-            let probe = executor.run_status("test", &["-e".into(), destination.clone()])?;
-            match probe.status.code() {
-                Some(0) => {
-                    executor.progress(format_args!("Checking the existing Git checkout"));
-                    let root = executor.run(
-                        "git",
-                        &[
-                            "-C".into(),
-                            destination.clone(),
-                            "rev-parse".into(),
-                            "--show-toplevel".into(),
-                        ],
-                    )?;
-                    ensure!(
-                        root == destination,
-                        "existing checkout is not the expected repository root"
-                    );
-                    let origin = executor.run(
-                        "git",
-                        &[
-                            "-C".into(),
-                            destination.clone(),
-                            "config".into(),
-                            "--get".into(),
-                            "remote.origin.url".into(),
-                        ],
-                    )?;
-                    ensure!(
-                        origin == target.source,
-                        "existing remote checkout has a different Git origin; use a different workspace name"
-                    );
-                }
-                Some(1) => {
-                    executor.progress(format_args!("Cloning the Git repository"));
-                    executor.run("mkdir", &["-p".into(), "--".into(), parent.to_owned()])?;
-                    executor.run_logged(
-                        None,
-                        "git",
-                        &[
-                            "clone".into(),
-                            "--progress".into(),
-                            "--".into(),
-                            target.source.clone(),
-                            destination.clone(),
-                        ],
-                    )?;
-                }
-                _ => bail!(
-                    "could not inspect the remote checkout on provider {:?} ({})",
-                    target.provider_name,
-                    probe.status
-                ),
-            }
-            Ok(destination)
-        }
-        Provider::Ssh { .. } => {
-            ensure!(
-                Path::new(&target.source).is_absolute(),
-                "SSH workspace source must be a Git URL or an absolute remote path"
-            );
-            Ok(target.source.clone())
-        }
-    }
-}
-
-fn load_project(
-    executor: &Executor,
-    source: &str,
-    requested: Option<&str>,
-    persisted: Option<&str>,
-    workspace: &str,
-) -> Result<Project> {
-    let mut project = match executor.provider() {
-        Provider::Local { .. } => load_local_project(source, requested, persisted),
-        Provider::Ssh { .. } => load_remote_project(executor, source, requested, persisted),
-    }?;
-    let config = match &mut project {
-        Project::Local { config, .. } | Project::Remote { config, .. } => config,
-    };
-    substitution::resolve_project_fields(config, executor, source, workspace)?;
-    Ok(project)
-}
-
-fn load_local_project(
-    source: &str,
-    requested: Option<&str>,
-    persisted: Option<&str>,
-) -> Result<Project> {
-    let candidates = devcontainer::discover(Path::new(source))?;
-    let paths = candidates
-        .iter()
-        .map(|candidate| candidate.relative_path.clone())
-        .collect::<Vec<_>>();
-    ensure_config_candidates(&paths, source)?;
-    let choice = selection::choose_config(source, &paths, requested, persisted)?;
-    let candidate = candidates
-        .iter()
-        .find(|candidate| candidate.relative_path == choice.path)
-        .context("selected Dev Container configuration disappeared")?;
-    let parsed = devcontainer::load_candidate(candidate)?;
-    let config_directory = parsed.origin.config_dir.clone();
-    let root = candidate.workspace_root.clone();
-    let config = parsed.validate()?;
-    Ok(Project::Local {
-        root,
-        config_directory,
-        config_path: choice.path,
-        config,
-    })
-}
-
-fn load_remote_project(
-    executor: &Executor,
-    source: &str,
-    requested: Option<&str>,
-    persisted: Option<&str>,
-) -> Result<Project> {
-    let relative = if let Some(path) = requested.or(persisted) {
-        ensure!(
-            matches!(
-                path,
-                devcontainer::PRIMARY_CONFIG | devcontainer::ROOT_CONFIG
-            ) || is_nested_config_path(path),
-            "selected Dev Container configuration must be a workspace-relative discovery path"
-        );
-        let probe = executor.run_status_in(Some(source), "test", &["-f".into(), path.into()])?;
-        ensure!(
-            probe.status.success(),
-            "cannot read selected Dev Container configuration {path:?} on provider {:?} ({}); use --config to select another",
-            executor.provider_name(),
-            probe.status
-        );
-        path.to_owned()
-    } else {
-        let candidates = remote_config_candidates(executor, source)?;
-        ensure_config_candidates(&candidates, source)?;
-        selection::choose_config(source, &candidates, None, None)?.path
-    };
-    let path = join_path(source, &relative);
-    let contents = executor.run("cat", &["--".into(), path.clone()])?;
-    let origin = ConfigOrigin::from_path(PathBuf::from(&path), Some(PathBuf::from(source)));
-    let config = devcontainer::parse_bytes(origin, contents.as_bytes())?.validate()?;
-    let config_directory = Path::new(&path)
-        .parent()
-        .context("remote devcontainer path has no parent")?
-        .display()
-        .to_string();
-    Ok(Project::Remote {
-        root: source.to_owned(),
-        config_directory,
-        config_path: relative,
-        config,
-    })
-}
-
-fn ensure_config_candidates(candidates: &[String], source: &str) -> Result<()> {
-    ensure!(
-        !candidates.is_empty(),
-        "no Dev Container configuration found in workspace source {source:?}; checked {}, {}, and {}",
-        devcontainer::PRIMARY_CONFIG,
-        devcontainer::ROOT_CONFIG,
-        devcontainer::NESTED_CONFIG_PATTERN
-    );
-    Ok(())
-}
-
-fn remote_config_candidates(executor: &Executor, source: &str) -> Result<Vec<String>> {
-    let mut candidates = Vec::new();
-    for relative in devcontainer::config_relative_paths() {
-        let probe = executor.run_status_in(
-            Some(source),
-            "test",
-            &["-f".to_owned(), relative.to_owned()],
-        )?;
-        if probe.status.success() {
-            candidates.push(relative.to_owned());
-            continue;
-        }
-        if probe.status.code() != Some(1) {
-            bail!(
-                "failed to inspect devcontainer config on provider {:?} ({}): {}",
-                executor.provider_name(),
-                probe.status,
-                probe.stderr.trim()
-            );
-        }
-    }
-
-    let directory_probe = executor.run_status_in(
-        Some(source),
-        "test",
-        &["-d".to_owned(), ".devcontainer".to_owned()],
-    )?;
-    if directory_probe.status.success() {
-        let output = executor.run_in(
-            Some(source),
-            "find",
-            &[
-                ".devcontainer".to_owned(),
-                "-mindepth".to_owned(),
-                "2".to_owned(),
-                "-maxdepth".to_owned(),
-                "2".to_owned(),
-                "-type".to_owned(),
-                "f".to_owned(),
-                "-name".to_owned(),
-                "devcontainer.json".to_owned(),
-                "-print".to_owned(),
-            ],
-        )?;
-        candidates.extend(parse_nested_candidates(&output)?);
-    } else if directory_probe.status.code() != Some(1) {
-        bail!(
-            "failed to inspect devcontainer directory on provider {:?} ({}): {}",
-            executor.provider_name(),
-            directory_probe.status,
-            directory_probe.stderr.trim()
-        );
-    }
-    Ok(candidates)
-}
-
-fn parse_nested_candidates(output: &str) -> Result<Vec<String>> {
-    let mut candidates = output
-        .lines()
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            ensure!(
-                is_nested_config_path(line),
-                "remote Dev Container discovery returned unsupported path {line:?}"
-            );
-            Ok(line.to_owned())
-        })
-        .collect::<Result<Vec<_>>>()?;
-    candidates.sort();
-    candidates.dedup();
-    Ok(candidates)
-}
-
-fn is_nested_config_path(path: &str) -> bool {
-    let mut parts = path.split('/');
-    matches!(
-        (parts.next(), parts.next(), parts.next(), parts.next()),
-        (Some(".devcontainer"), Some(folder), Some("devcontainer.json"), None)
-            if !folder.is_empty() && !matches!(folder, "." | "..")
-    )
-}
-
-fn supported_user_namespace(args: &[String]) -> bool {
-    let [option] = args else {
-        return args.is_empty();
-    };
-    if option == "--userns=keep-id" {
-        return true;
-    }
-    let Some((uid, gid)) = option
-        .strip_prefix("--userns=keep-id:uid=")
-        .and_then(|s| s.split_once(",gid="))
-    else {
-        return false;
-    };
-    [uid, gid].iter().all(|id| {
-        !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u32>().is_ok()
-    })
-}
-
-/// Keep schema support separate from runtime support. Parsing a valid Dev
-/// Container configuration must not silently discard behavior that the current
-/// Podman orchestration layer cannot honor yet.
-fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
-    let mut unsupported = Vec::new();
-
-    match &config.source {
-        ContainerSource::Image(_) => {}
-        ContainerSource::Build(build) => {
-            if !build.extensions.is_empty() {
-                unsupported.push("unknown legacy build options");
-            }
-        }
-        ContainerSource::Compose(_) => unsupported.push("dockerComposeFile"),
-        ContainerSource::Unspecified => unsupported.push("an image or Dockerfile source"),
-    }
-
-    if !supported_user_namespace(&config.runtime.run_args) {
-        unsupported.push("runArgs");
-    }
-    if config.runtime.override_command == Some(false) {
-        unsupported.push("overrideCommand=false");
-    }
-    if config.explicitly_set.contains("shutdownAction") {
-        unsupported.push("shutdownAction");
-    }
-    if config.runtime.init {
-        unsupported.push("init");
-    }
-    if config.runtime.privileged {
-        unsupported.push("privileged");
-    }
-    if !config.runtime.cap_add.is_empty() {
-        unsupported.push("capAdd");
-    }
-    if !config.runtime.security_opt.is_empty() {
-        unsupported.push("securityOpt");
-    }
-    if !config.ports.app.is_empty() {
-        unsupported.push("appPort");
-    }
-    if config.features.declarations.is_empty() && !config.features.override_install_order.is_empty()
-    {
-        unsupported.push("overrideFeatureInstallOrder without features");
-    }
-    if config.host_requirements.is_some() {
-        unsupported.push("hostRequirements");
-    }
-    if config.explicitly_set.contains("waitFor") {
-        unsupported.push("waitFor");
-    }
-    if config.explicitly_set.contains("updateRemoteUserUID") {
-        unsupported.push("updateRemoteUserUID");
-    }
-    if config.explicitly_set.contains("userEnvProbe") {
-        unsupported.push("userEnvProbe");
-    }
-
-    ensure!(
-        unsupported.is_empty(),
-        "Dev Container configuration parsed successfully, but sshpod's container runtime does not support yet: {}",
-        unsupported.join(", ")
-    );
-    Ok(())
-}
-
-fn observe_target(config: &Config, workspace: &str, provider_name: &str) -> ObservedState {
-    let Some(provider) = config.providers.get(provider_name) else {
-        return ObservedState::Error;
-    };
-    let executor = Executor::new(provider_name, provider);
-    if let Err(error) = podman::check_available(&executor) {
-        return if error.to_string().contains("unreachable") {
-            ObservedState::Unreachable
-        } else {
-            ObservedState::Error
-        };
-    }
-    match podman::managed_container(
-        &executor,
-        &container_name(workspace, provider_name),
-        workspace,
-    ) {
-        Ok(Some(container)) if container.status == "running" => ObservedState::Running,
-        Ok(Some(container)) if container.is_stopped() => ObservedState::Stopped,
-        Ok(None) => ObservedState::Missing,
-        Err(error) if error.to_string().contains("unreachable") => ObservedState::Unreachable,
-        Ok(Some(_)) | Err(_) => ObservedState::Error,
-    }
-}
-
 pub(crate) fn container_name(workspace: &str, provider: &str) -> String {
     format!("sshpod-{}-{}", sanitize(workspace), sanitize(provider))
 }
@@ -830,50 +306,9 @@ fn join_path(base: &str, relative: &str) -> String {
     }
 }
 
-fn is_git_source(source: &str) -> bool {
-    ["https://", "http://", "ssh://", "git://"]
-        .iter()
-        .any(|prefix| source.starts_with(prefix))
-        || source.split_once(':').is_some_and(|(host, path)| {
-            !path.is_empty()
-                && !path.starts_with(':')
-                && !host.is_empty()
-                && host
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'.' | b'_' | b'-'))
-        })
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use crate::devcontainer::{ConfigOrigin, parse_bytes};
-
-    use super::{container_name, ensure_runtime_supported, is_git_source, parse_nested_candidates};
-
-    #[test]
-    fn accepts_only_bounded_numeric_keep_id_mappings() {
-        for invalid in [
-            "--userns=host",
-            "--userns=keep-id:uid=1,gid=2,size=3",
-            "--userns=keep-id:uid=,gid=2",
-            "--userns=keep-id:uid=-1,gid=2",
-            "--userns=keep-id:uid=4294967296,gid=0",
-        ] {
-            assert!(
-                !super::supported_user_namespace(&[invalid.into()]),
-                "{invalid}"
-            );
-        }
-        assert!(!super::supported_user_namespace(&[
-            "--userns=keep-id".into(),
-            "--privileged".into()
-        ]));
-        assert!(super::supported_user_namespace(&[
-            "--userns=keep-id:uid=1234,gid=5678".into()
-        ]));
-    }
+    use super::container_name;
 
     #[test]
     fn deterministic_container_names_include_provider() {
@@ -885,45 +320,5 @@ mod tests {
             container_name("My.Workspace", "sand_box"),
             container_name("My.Workspace", "sand_box")
         );
-    }
-
-    #[test]
-    fn recognizes_remote_git_sources() {
-        assert!(is_git_source("git@github.com:owner/repository.git"));
-        assert!(is_git_source("https://github.com/owner/repository"));
-        assert!(!is_git_source(".local/share/project"));
-    }
-
-    #[test]
-    fn parses_sorted_one_level_remote_config_candidates() -> anyhow::Result<()> {
-        assert_eq!(
-            parse_nested_candidates(
-                ".devcontainer/rust/devcontainer.json\n.devcontainer/go/devcontainer.json"
-            )?,
-            [
-                ".devcontainer/go/devcontainer.json",
-                ".devcontainer/rust/devcontainer.json"
-            ]
-        );
-        assert!(parse_nested_candidates(".devcontainer/rust/deeper/devcontainer.json").is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn runtime_gate_accepts_simple_images_and_feature_builds() -> anyhow::Result<()> {
-        let simple = parse_bytes(
-            ConfigOrigin::from_path(PathBuf::from("simple.jsonc"), None),
-            br#"{"image":"alpine"}"#,
-        )?
-        .validate()?;
-        ensure_runtime_supported(&simple)?;
-
-        let features = parse_bytes(
-            ConfigOrigin::from_path(PathBuf::from("features.jsonc"), None),
-            br#"{"image":"alpine","features":{"example/feature:1":{}}}"#,
-        )?
-        .validate()?;
-        ensure_runtime_supported(&features)?;
-        Ok(())
     }
 }

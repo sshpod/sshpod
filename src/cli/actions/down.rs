@@ -1,3 +1,5 @@
+//! Stop a managed workspace container while retaining its binding.
+
 use std::io::{self, Write};
 
 use anyhow::{Context, Result};

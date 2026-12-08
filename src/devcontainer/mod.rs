@@ -10,6 +10,7 @@ mod discovery;
 mod error;
 mod model;
 mod mount;
+mod normalization;
 mod parser;
 mod port;
 mod validation;

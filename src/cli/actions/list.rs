@@ -1,3 +1,5 @@
+//! Render the configured workspace targets and their observed states.
+
 use std::{
     borrow::Cow,
     io::{self, Write},

@@ -1,3 +1,5 @@
+//! Report workspace replacement and interrupted rebuild recovery.
+
 use anyhow::Result;
 
 use crate::{config::Store, workspace};

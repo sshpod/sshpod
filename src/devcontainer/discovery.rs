@@ -2,22 +2,37 @@ use std::{fs, path::PathBuf};
 
 use super::error::DevContainerError;
 
+/// Conventional project configuration inside the Dev Container directory.
 pub const PRIMARY_CONFIG: &str = ".devcontainer/devcontainer.json";
+/// Conventional project configuration at the workspace root.
 pub const ROOT_CONFIG: &str = ".devcontainer.json";
+/// Display pattern for configurations in direct subdirectories.
 pub const NESTED_CONFIG_PATTERN: &str = ".devcontainer/<folder>/devcontainer.json";
 
+/// A discovery location recognized by the Dev Container specification.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConfigLocation {
+    /// The configuration directly inside `.devcontainer`.
     Primary,
+    /// The configuration at the project root.
     Root,
-    Nested { folder: String },
+    /// A configuration for one profile under `.devcontainer`.
+    Nested {
+        /// Name of the direct subdirectory.
+        folder: String,
+    },
 }
 
+/// One existing file discovered for a project.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConfigCandidate {
+    /// Canonical workspace root used to discover the file.
     pub workspace_root: PathBuf,
+    /// Workspace-relative name used for selection.
     pub relative_path: String,
+    /// Path to the configuration under the canonical root.
     pub path: PathBuf,
+    /// Discovery rule that found this file.
     pub location: ConfigLocation,
 }
 

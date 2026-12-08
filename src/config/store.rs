@@ -1,0 +1,216 @@
+//! Discover, lock, and atomically update the YAML configuration file.
+//! Mutating commands hold the lock across each lifecycle transaction.
+
+use std::{
+    env,
+    ffi::OsStr,
+    fs,
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+
+use super::model::Config;
+
+const CONFIG_DIRECTORY: &str = "sshpod";
+const CONFIG_FILENAME: &str = "config.yaml";
+
+/// Explicit YAML document start written by every sshpod release; the emitter
+/// omits it, so keep on-disk configuration shape stable by prefixing it.
+const DOCUMENT_START: &str = "---\n";
+
+/// A path-bound facade retained for existing workspace and CLI call sites.
+#[derive(Debug)]
+pub(crate) struct Store {
+    path: PathBuf,
+}
+
+impl Store {
+    pub(crate) fn discover() -> Result<Self> {
+        Ok(Self {
+            path: config_path_from(
+                env::var_os("XDG_CONFIG_HOME").as_deref(),
+                env::var_os("HOME").as_deref(),
+            )?,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Serialize read/modify/write operations, including lifecycle checkpoints.
+    /// The OS releases this advisory lock if an operation is interrupted.
+    pub(crate) fn lock(&self) -> Result<fs::File> {
+        let parent = self.path.parent().context("config path has no parent")?;
+        let new = !parent.exists();
+        fs::create_dir_all(parent)?;
+        set_private_directory_permissions(parent, new)?;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(parent.join("config.lock"))
+            .context("open sshpod configuration lock")?;
+        file.try_lock().context(
+            "another sshpod operation holds the configuration lock; retry after it finishes",
+        )?;
+        Ok(file)
+    }
+
+    pub(crate) fn load(&self) -> Result<Config> {
+        Config::load_from(&self.path)
+    }
+
+    pub(crate) fn save(&self, config: &Config) -> Result<()> {
+        config.save_to(&self.path)
+    }
+}
+
+impl Config {
+    /// Load configuration from the XDG path without creating it.
+    pub(crate) fn load() -> Result<Self> {
+        Store::discover()?.load()
+    }
+
+    /// Load configuration from an explicit path without creating it.
+    pub(super) fn load_from(path: &Path) -> Result<Self> {
+        let contents = match fs::read_to_string(path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("failed to read {}", path.display()));
+            }
+        };
+        // serde-saphyr rejects duplicate mapping keys by default, so a
+        // conflicting provider or workspace entry fails the load outright
+        // instead of silently keeping one occurrence.
+        //
+        // Configuration values are strings; strict booleans keep YAML 1.1
+        // spellings such as `host: no` from being coerced to false and
+        // rejected as a type error. The serializer quotes such values, so
+        // files written by sshpod always round-trip.
+        let config = serde_saphyr::from_str_with_options::<Self>(
+            &contents,
+            serde_saphyr::options! {
+                strict_booleans: true,
+            },
+        )
+        .with_context(|| format!("failed to parse sshpod config {}", path.display()))?;
+        config
+            .validate()
+            .with_context(|| format!("invalid sshpod config {}", path.display()))?;
+        Ok(config)
+    }
+
+    /// Validate and atomically save configuration to an explicit path.
+    pub(super) fn save_to(&self, path: &Path) -> Result<()> {
+        self.validate()
+            .with_context(|| format!("invalid sshpod config {}", path.display()))?;
+        let parent = path
+            .parent()
+            .with_context(|| format!("configuration path {} has no parent", path.display()))?;
+        let create_directory = !parent.exists();
+        fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "failed to create configuration directory {}",
+                parent.display()
+            )
+        })?;
+        set_private_directory_permissions(parent, create_directory)?;
+
+        // The document-start marker is written manually, so suppress the
+        // saphyr `%YAML 1.2` directive to keep on-disk shape stable.
+        let body = serde_saphyr::to_string_with_options(
+            self,
+            serde_saphyr::ser_options! {
+                no_lang_directive: true,
+            },
+        )
+        .with_context(|| format!("failed to serialize sshpod config {}", path.display()))?;
+        let mut contents = String::with_capacity(DOCUMENT_START.len() + body.len());
+        contents.push_str(DOCUMENT_START);
+        contents.push_str(&body);
+        // Exclusive creation prevents a stale file or symlink from redirecting
+        // the write. Sibling files keep the final rename on one filesystem.
+        for attempt in 0..128 {
+            let temporary = path.with_extension(format!("tmp.{}.{attempt}", std::process::id()));
+            let mut file = match fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&temporary)
+            {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e).context("create private temporary configuration"),
+            };
+            let result = file
+                .write_all(contents.as_bytes())
+                .and_then(|()| file.sync_all())
+                .and_then(|()| fs::rename(&temporary, path));
+            if result.is_err() {
+                // Best effort cleanup; preserve the original save failure.
+                let _cleanup = fs::remove_file(&temporary);
+            }
+            return result.with_context(|| format!("failed to save {}", path.display()));
+        }
+        bail!(
+            "cannot allocate a temporary configuration file in {}",
+            parent.display()
+        )
+    }
+}
+
+pub(super) fn config_path_from(
+    xdg_config_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Result<PathBuf> {
+    if let Some(xdg) = xdg_config_home {
+        let xdg = Path::new(xdg);
+        if !xdg.as_os_str().is_empty() && xdg.is_absolute() {
+            return Ok(xdg.join(CONFIG_DIRECTORY).join(CONFIG_FILENAME));
+        }
+    }
+    let home = home
+        .context("cannot locate sshpod configuration: set HOME or an absolute XDG_CONFIG_HOME")?;
+    ensure!(
+        !home.is_empty(),
+        "cannot locate sshpod configuration: HOME is empty"
+    );
+    Ok(PathBuf::from(home)
+        .join(".config")
+        .join(CONFIG_DIRECTORY)
+        .join(CONFIG_FILENAME))
+}
+
+#[cfg(unix)]
+fn set_private_directory_permissions(path: &Path, newly_created: bool) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    if newly_created {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).with_context(|| {
+            format!(
+                "failed to secure configuration directory {}",
+                path.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_private_directory_permissions(_path: &Path, _newly_created: bool) -> Result<()> {
+    Ok(())
+}

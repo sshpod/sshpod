@@ -1,3 +1,8 @@
+//! Command-line parsing, dispatch, and output for the sshpod binary.
+//!
+//! Argument definitions produce an action. The binary invokes that action,
+//! directs diagnostics to stderr, and preserves stdout for command results.
+
 pub mod actions;
 pub mod commands;
 pub mod dispatch;

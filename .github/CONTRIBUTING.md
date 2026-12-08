@@ -12,6 +12,8 @@ Cargo.toml. Run `just test` and `just deny` before submitting. Tests must work
 without an installed Podman unless explicitly separated as integration checks.
 Add dependencies only when they solve an immediate need that std cannot reasonably
 handle. Keep CLI parsing, presentation, and Podman execution separate.
+See the [architecture guide](../docs/architecture.md) for module boundaries,
+documentation expectations, and test placement.
 
 Use plain, descriptive commit messages without `feat:`, `chore:`, or similar
 prefixes. Do not add co-author trailers.

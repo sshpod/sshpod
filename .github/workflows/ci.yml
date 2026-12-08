@@ -27,10 +27,10 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [test, security, build]
+    needs: [test, security, coverage, build]
     runs-on: ubuntu-latest
     steps:
-      - name: Require successful tests, dependency checks, and builds
+      - name: Require successful tests, dependency checks, coverage, and builds
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"

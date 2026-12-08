@@ -1,3 +1,5 @@
+//! Remove a managed workspace container and forget its provider binding.
+
 use std::io::{self, Write};
 
 use anyhow::Result;

@@ -28,11 +28,17 @@ unit-test:
 clippy:
     cargo clippy --locked --all-targets --all-features
 
+doc-check:
+    RUSTDOCFLAGS="-D missing-docs -D rustdoc::broken_intra_doc_links" cargo doc --locked --no-deps
+
+coverage:
+    cargo llvm-cov --locked --all-features --summary-only
+
 release-tests:
     bash .github/tests/test-release-bump.sh
     bash .github/tests/test-release-develop.sh
 
-test: fmt-check check unit-test clippy release-tests
+test: fmt-check check unit-test clippy doc-check release-tests
 
 # Opt-in network check: fail when the vendored upstream base schema has changed.
 devcontainer-schema-check:

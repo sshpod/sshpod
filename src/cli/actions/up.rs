@@ -1,3 +1,5 @@
+//! Start or resume workspace setup and show how to open a shell.
+
 use std::{
     env,
     io::{self, IsTerminal, Write},

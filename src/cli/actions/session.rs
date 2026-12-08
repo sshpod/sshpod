@@ -1,3 +1,5 @@
+//! Attach a shell or execute an argument vector inside a running workspace.
+
 use crate::{config::Store, workspace};
 use anyhow::Result;
 

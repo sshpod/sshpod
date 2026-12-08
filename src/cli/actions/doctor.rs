@@ -1,3 +1,5 @@
+//! Report whether the local Podman command is available.
+
 use crate::podman;
 use anyhow::{Context, Result};
 use std::io::{self, Write};

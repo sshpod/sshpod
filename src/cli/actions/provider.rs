@@ -1,3 +1,5 @@
+//! List, register, and remove provider definitions in the local configuration.
+
 use std::{
     io::{self, Write},
     path::PathBuf,

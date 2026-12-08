@@ -1,3 +1,5 @@
+//! Print a project’s resolved tool settings as JSON.
+
 use crate::{config::Store, workspace};
 use anyhow::Result;
 use std::io::{self, Write};

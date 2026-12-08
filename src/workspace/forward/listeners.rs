@@ -235,3 +235,94 @@ fn close_peers(peers: &mut Vec<Peer>) {
     }
     peers.clear();
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Read, path::PathBuf};
+
+    use super::{
+        AtomicBool, Binding, Duration, Event, Executor, Ipv4Addr, Port, Result, Shutdown,
+        TcpListener, TcpStream, Write, bind, close_peers, relay_connections, sync_channel, thread,
+    };
+    use crate::provider::Provider;
+
+    #[test]
+    fn port_conflict_uses_a_fallback_only_when_allowed() -> Result<()> {
+        let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = occupied.local_addr()?.port();
+        let mut binding = Binding {
+            host: Ipv4Addr::LOCALHOST.to_string(),
+            port,
+            local: port,
+            exact: false,
+            label: None,
+            scheme: "tcp",
+            silent: false,
+            elevate: false,
+        };
+        let fallback = bind(&binding)?.local_addr()?;
+        assert!(fallback.ip().is_loopback());
+        assert_ne!(fallback.port(), port);
+
+        binding.exact = true;
+        let Err(error) = bind(&binding) else {
+            anyhow::bail!("an exact mapping must report the occupied port");
+        };
+        assert!(error.to_string().contains("choose a free local port"));
+        Ok(())
+    }
+
+    #[test]
+    fn relay_streams_binary_data_and_closes_the_peer_on_stop() -> Result<()> {
+        let executor = Executor::new(
+            "fixture",
+            &Provider::Local {
+                podman: PathBuf::from("/bin/cat"),
+            },
+        );
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let address = listener.local_addr()?;
+        let mut client = TcpStream::connect(address)?;
+        client.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let (socket, _) = listener.accept()?;
+        let (send, events) = sync_channel(2);
+        send.send(Event::Connection(0, socket))?;
+        let ports = [Port {
+            listener,
+            address,
+            command: Vec::new(),
+        }];
+        let payload = [0, 255, b'\n'];
+
+        thread::scope(|scope| -> Result<()> {
+            let relay = scope.spawn(move || {
+                let mut peers = Vec::new();
+                relay_connections(
+                    &events,
+                    &AtomicBool::new(false),
+                    &executor,
+                    &ports,
+                    &mut peers,
+                    &mut Vec::new(),
+                )?;
+                close_peers(&mut peers);
+                Ok::<(), anyhow::Error>(())
+            });
+            let round_trip = (|| -> Result<[u8; 3]> {
+                client.write_all(&payload)?;
+                client.shutdown(Shutdown::Write)?;
+                let mut echoed = [0; 3];
+                client.read_exact(&mut echoed)?;
+                Ok(echoed)
+            })();
+            let stopped = send.send(Event::Stop);
+            relay
+                .join()
+                .map_err(|_| anyhow::anyhow!("relay thread panicked"))??;
+            stopped?;
+            assert_eq!(round_trip?, payload);
+            assert_eq!(client.read(&mut [0])?, 0);
+            Ok(())
+        })
+    }
+}

@@ -1,0 +1,201 @@
+//! Persisted provider bindings and lifecycle state, including legacy fields.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+
+use crate::provider::{Provider, validate_name};
+
+/// Persistent sshpod configuration and workspace state.
+#[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Config {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) default_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) providers: BTreeMap<String, Provider>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) workspaces: BTreeMap<String, Workspace>,
+}
+
+/// One logical workspace with a target for each configured provider.
+#[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Workspace {
+    #[serde(default)]
+    pub(crate) targets: BTreeMap<String, WorkspaceTarget>,
+}
+
+/// Source used for a workspace on one provider.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WorkspaceTarget {
+    pub(crate) source: String,
+    // Keep the 0.2.0 sync metadata on disk so an unfinished sync can still
+    // be resumed using that release after other configuration writes.
+    #[serde(default, rename = "syncFrom", skip_serializing_if = "Option::is_none")]
+    pub(crate) legacy_sync_from: Option<PathBuf>,
+    #[serde(
+        default,
+        rename = "syncPending",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) legacy_sync_pending: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) devcontainer: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "pendingHook"
+    )]
+    pub(crate) pending_hook: Option<Hook>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rebuild: Option<RebuildJournal>,
+}
+
+impl WorkspaceTarget {
+    pub(crate) fn require_completed_legacy_sync(
+        &self,
+        workspace: &str,
+        provider: &str,
+    ) -> Result<()> {
+        ensure!(
+            self.legacy_sync_pending.is_none(),
+            "workspace {workspace:?} on provider {provider:?} has an unfinished sync from sshpod 0.2.0; finish it with that version from its original local checkout or choose a different workspace name"
+        );
+        Ok(())
+    }
+}
+
+/// Persist before changing either container. Only the committed phase is
+/// allowed to discard the old writable layer.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RebuildJournal {
+    pub(crate) token: String,
+    pub(crate) original: String,
+    pub(crate) was_running: bool,
+    pub(crate) replacement: Option<String>,
+    pub(crate) committed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Hook {
+    OnCreate,
+    UpdateContent,
+    PostCreate,
+    PostStart,
+}
+
+impl Config {
+    pub(crate) fn provider(&self, name: &str) -> Option<&Provider> {
+        self.providers.get(name)
+    }
+
+    pub(crate) fn default_provider(&self) -> Result<Option<(&str, &Provider)>> {
+        let Some(name) = self.default_provider.as_deref() else {
+            return Ok(None);
+        };
+        let provider = self
+            .provider(name)
+            .with_context(|| format!("default provider {name:?} does not exist"))?;
+        Ok(Some((name, provider)))
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        for (name, provider) in &self.providers {
+            validate_name(name, "provider")?;
+            provider.validate(name)?;
+        }
+        self.default_provider()?;
+        for (name, workspace) in &self.workspaces {
+            validate_name(name, "workspace")?;
+            ensure!(
+                !workspace.targets.is_empty(),
+                "workspace {name:?} has no provider targets"
+            );
+            for (provider, target) in &workspace.targets {
+                ensure!(
+                    self.providers.contains_key(provider),
+                    "workspace {name:?} references unknown provider {provider:?}"
+                );
+                ensure!(
+                    !target.source.trim().is_empty(),
+                    "workspace {name:?} has an empty source for provider {provider:?}"
+                );
+                if let Some(token) = &target.legacy_sync_pending {
+                    ensure!(
+                        target
+                            .legacy_sync_from
+                            .as_deref()
+                            .is_some_and(Path::is_absolute)
+                            && token.len() == 32
+                            && token.bytes().all(|b| b.is_ascii_hexdigit()),
+                        "workspace {name:?} has invalid legacy sync state on provider {provider:?}"
+                    );
+                }
+                if let Some(rebuild) = &target.rebuild {
+                    let valid_id =
+                        |id: &str| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit());
+                    ensure!(
+                        rebuild.token.len() == 32
+                            && rebuild.token.bytes().all(|b| b.is_ascii_hexdigit())
+                            && valid_id(&rebuild.original)
+                            && rebuild
+                                .replacement
+                                .as_deref()
+                                .is_none_or(|id| id != rebuild.original && valid_id(id))
+                            && (!rebuild.committed || rebuild.replacement.is_some()),
+                        "workspace {name:?} has invalid rebuild state on provider {provider:?}"
+                    );
+                }
+                if let Some(devcontainer) = &target.devcontainer {
+                    ensure!(
+                        !devcontainer.trim().is_empty(),
+                        "workspace {name:?} has an empty devcontainer path for provider {provider:?}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn add_provider(&mut self, name: &str, provider: Provider) -> Result<()> {
+        validate_name(name, "provider")?;
+        provider.validate(name)?;
+        if self.providers.contains_key(name) {
+            bail!("provider {name:?} already exists");
+        }
+        self.providers.insert(name.to_owned(), provider);
+        Ok(())
+    }
+
+    pub(crate) fn delete_provider(&mut self, name: &str) -> Result<()> {
+        ensure!(
+            self.providers.contains_key(name),
+            "provider {name:?} does not exist"
+        );
+        ensure!(
+            self.default_provider.as_deref() != Some(name),
+            "cannot delete default provider {name:?}; change defaultProvider first"
+        );
+        ensure!(
+            self.workspaces
+                .values()
+                .all(|w| w.targets.get(name).is_none_or(|t| t.rebuild.is_none())),
+            "provider {name:?} has an unfinished workspace rebuild; recover it with sshpod rebuild first"
+        );
+        for workspace in self.workspaces.values_mut() {
+            workspace.targets.remove(name);
+        }
+        self.workspaces
+            .retain(|_, workspace| !workspace.targets.is_empty());
+        self.providers.remove(name);
+        Ok(())
+    }
+}

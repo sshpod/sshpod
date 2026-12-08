@@ -8,6 +8,8 @@ may be combined or rewritten as the prototype evolves.
 
 - Show UTC start and finish times, elapsed time, and live setup output for workspace operations.
 - Use consistent interactive tables for workspace lists, workspace status, and provider lists.
+- Show the provider-specific command for resuming pending hooks or recovering
+  an interrupted rebuild in workspace status.
 - Align the columns in `sshpod provider list` to the configured providers.
 - Bootstrap SSH workspaces directly from a Git URL with `sshpod up --repo`.
 - Remove `sshpod sync` while preserving existing 0.2.0 workspace bindings.

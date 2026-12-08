@@ -1,3 +1,6 @@
+#[path = "workspace_session/recovery.rs"]
+mod recovery;
+
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,

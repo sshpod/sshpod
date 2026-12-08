@@ -1,0 +1,139 @@
+//! Reject execution settings that the Podman workspace runtime cannot honor.
+
+use anyhow::{Result, ensure};
+
+use crate::devcontainer::{ContainerSource, NormalizedDevContainer};
+
+fn supported_user_namespace(args: &[String]) -> bool {
+    let [option] = args else {
+        return args.is_empty();
+    };
+    if option == "--userns=keep-id" {
+        return true;
+    }
+    let Some((uid, gid)) = option
+        .strip_prefix("--userns=keep-id:uid=")
+        .and_then(|s| s.split_once(",gid="))
+    else {
+        return false;
+    };
+    [uid, gid].iter().all(|id| {
+        !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u32>().is_ok()
+    })
+}
+
+/// Keep schema support separate from runtime support. Parsing a valid Dev
+/// Container configuration must not silently discard behavior that the current
+/// Podman orchestration layer cannot honor yet.
+pub(super) fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
+    let mut unsupported = Vec::new();
+
+    match &config.source {
+        ContainerSource::Image(_) => {}
+        ContainerSource::Build(build) => {
+            if !build.extensions.is_empty() {
+                unsupported.push("unknown legacy build options");
+            }
+        }
+        ContainerSource::Compose(_) => unsupported.push("dockerComposeFile"),
+        ContainerSource::Unspecified => unsupported.push("an image or Dockerfile source"),
+    }
+
+    if !supported_user_namespace(&config.runtime.run_args) {
+        unsupported.push("runArgs");
+    }
+    if config.runtime.override_command == Some(false) {
+        unsupported.push("overrideCommand=false");
+    }
+    if config.explicitly_set.contains("shutdownAction") {
+        unsupported.push("shutdownAction");
+    }
+    if config.runtime.init {
+        unsupported.push("init");
+    }
+    if config.runtime.privileged {
+        unsupported.push("privileged");
+    }
+    if !config.runtime.cap_add.is_empty() {
+        unsupported.push("capAdd");
+    }
+    if !config.runtime.security_opt.is_empty() {
+        unsupported.push("securityOpt");
+    }
+    if !config.ports.app.is_empty() {
+        unsupported.push("appPort");
+    }
+    if config.features.declarations.is_empty() && !config.features.override_install_order.is_empty()
+    {
+        unsupported.push("overrideFeatureInstallOrder without features");
+    }
+    if config.host_requirements.is_some() {
+        unsupported.push("hostRequirements");
+    }
+    if config.explicitly_set.contains("waitFor") {
+        unsupported.push("waitFor");
+    }
+    if config.explicitly_set.contains("updateRemoteUserUID") {
+        unsupported.push("updateRemoteUserUID");
+    }
+    if config.explicitly_set.contains("userEnvProbe") {
+        unsupported.push("userEnvProbe");
+    }
+
+    ensure!(
+        unsupported.is_empty(),
+        "Dev Container configuration parsed successfully, but sshpod's container runtime does not support yet: {}",
+        unsupported.join(", ")
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use crate::devcontainer::{ConfigOrigin, parse_bytes};
+
+    use super::ensure_runtime_supported;
+
+    #[test]
+    fn accepts_only_bounded_numeric_keep_id_mappings() {
+        for invalid in [
+            "--userns=host",
+            "--userns=keep-id:uid=1,gid=2,size=3",
+            "--userns=keep-id:uid=,gid=2",
+            "--userns=keep-id:uid=-1,gid=2",
+            "--userns=keep-id:uid=4294967296,gid=0",
+        ] {
+            assert!(
+                !super::supported_user_namespace(&[invalid.into()]),
+                "{invalid}"
+            );
+        }
+        assert!(!super::supported_user_namespace(&[
+            "--userns=keep-id".into(),
+            "--privileged".into()
+        ]));
+        assert!(super::supported_user_namespace(&[
+            "--userns=keep-id:uid=1234,gid=5678".into()
+        ]));
+    }
+
+    #[test]
+    fn runtime_gate_accepts_simple_images_and_feature_builds() -> anyhow::Result<()> {
+        let simple = parse_bytes(
+            ConfigOrigin::from_path(PathBuf::from("simple.jsonc"), None),
+            br#"{"image":"alpine"}"#,
+        )?
+        .validate()?;
+        ensure_runtime_supported(&simple)?;
+
+        let features = parse_bytes(
+            ConfigOrigin::from_path(PathBuf::from("features.jsonc"), None),
+            br#"{"image":"alpine","features":{"example/feature:1":{}}}"#,
+        )?
+        .validate()?;
+        ensure_runtime_supported(&features)?;
+        Ok(())
+    }
+}

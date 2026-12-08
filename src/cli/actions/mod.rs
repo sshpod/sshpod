@@ -1,3 +1,5 @@
+//! Present workspace operations and adapt their results to CLI output.
+
 pub mod customizations;
 pub mod delete;
 pub mod doctor;
@@ -19,67 +21,99 @@ pub enum Action {
     List,
     /// Start one workspace target.
     Up {
+        /// Logical workspace name.
         workspace: String,
+        /// Explicit provider selection, when supplied.
         provider: Option<String>,
+        /// Explicit workspace-relative Dev Container configuration path.
         devcontainer: Option<String>,
+        /// Network Git URL for bootstrapping an SSH workspace.
         repo: Option<String>,
     },
     /// Delete the selected container and forget its target binding.
     Delete {
+        /// Logical workspace name.
         workspace: String,
+        /// Explicit provider selection, when supplied.
         provider: Option<String>,
     },
     /// Replace a managed workspace container.
     Rebuild {
+        /// Logical workspace name.
         workspace: String,
+        /// Explicit provider selection, when supplied.
         provider: Option<String>,
     },
     /// Inspect one workspace target.
     Status {
+        /// Logical workspace name.
         workspace: String,
+        /// Explicit provider selection, when supplied.
         provider: Option<String>,
     },
     /// Stop one workspace target.
     Down {
+        /// Logical workspace name.
         workspace: String,
+        /// Explicit provider selection, when supplied.
         provider: Option<String>,
     },
     /// Run a command or open the preferred shell in an existing workspace.
     Exec {
+        /// Logical workspace name.
         workspace: String,
+        /// Explicit provider selection, when supplied.
         provider: Option<String>,
+        /// Executable followed by its arguments.
         command: Vec<String>,
     },
     /// Attach to the preferred shell and run the configured attach hook.
     Shell {
+        /// Logical workspace name.
         workspace: String,
+        /// Explicit provider selection, when supplied.
         provider: Option<String>,
     },
     /// Print tool-specific settings from the selected project.
     Customizations {
+        /// Logical workspace name.
         workspace: String,
+        /// Explicit provider selection, when supplied.
         provider: Option<String>,
+        /// Tool key to select from the project’s customizations.
         tool: Option<String>,
     },
     /// Forward container TCP streams on local loopback until interrupted.
     Forward {
+        /// Logical workspace name.
         workspace: String,
+        /// Explicit provider selection, when supplied.
         provider: Option<String>,
+        /// Optional mapping that overrides the project’s declared forwarding ports.
         mapping: Option<String>,
+        /// Seconds to wait for relay peers to close.
         close_wait: Option<u8>,
     },
     /// Show configured providers.
     ProviderList,
     /// Add a local or SSH provider.
     ProviderAdd {
+        /// Provider name in the local configuration.
         name: String,
+        /// Transport requested by the CLI, local or SSH.
         provider_type: String,
+        /// Host or alias passed to the system SSH client.
         host: Option<String>,
+        /// Provider-specific Podman command override.
         podman: Option<String>,
+        /// Additional connection arguments passed to the system SSH client.
         ssh_args: Vec<String>,
     },
     /// Delete an unused provider.
-    ProviderDelete { name: String },
+    ProviderDelete {
+        /// Provider name in the local configuration.
+        name: String,
+    },
     /// Check whether the local Podman CLI can be executed.
     Doctor,
 }

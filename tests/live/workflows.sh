@@ -2,6 +2,10 @@
 # Called by just test-integration. Each run owns a fresh, empty Podman store.
 set -euo pipefail
 if ! command -v podman >/dev/null || ! podman --remote=false info >/dev/null; then
+    if [[ ${1:-} == --require-podman ]]; then
+        echo 'A working local Linux Podman runtime is required.' >&2
+        exit 1
+    fi
     echo 'SKIP: a working local Linux Podman runtime is required.' >&2
     exit 0
 fi

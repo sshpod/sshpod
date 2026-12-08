@@ -57,6 +57,10 @@ target in more detail, and `provider list` shows the configured providers
 in the same style. Narrow terminals can show the rows as labeled fields.
 Redirected output keeps the formats used by scripts.
 
+When setup is incomplete, `status` shows the command for the selected
+provider. Use `up` to resume pending hooks and `rebuild` to recover an
+interrupted replacement. Interactive output highlights the setup row in yellow.
+
 `up`, `rebuild`, `down`, and `delete` show UTC start and finish times,
 elapsed time, and the current step on stderr. Setup streams Git clone and
 lifecycle hook output as it runs. `up` exits after setup completes and leaves
@@ -568,14 +572,14 @@ distinguish automated loopback SSH coverage from the separate-host Rust run.
 
 ## Development
 
-CLI definitions live in `src/cli/commands/`, dispatch in `src/cli/dispatch/`, and
-presentation in `src/cli/actions/`. The named binary is in `src/bin/`, with the
-library boundary in `src/lib.rs`. Provider execution, Dev Container parsing,
-configuration, workspace orchestration, and Podman commands remain in small,
-separate modules. There is no async runtime or generic provider/plugin layer.
+See the [architecture guide](docs/architecture.md) for module responsibilities,
+workspace lifecycle, and where to put tests.
 
-Run `just test` for formatting, checking, tests, and strict Clippy. Ordinary tests
-need neither Podman nor SSH. `just ci` additionally runs dependency policy checks.
+Run `just test` for formatting, tests, strict Clippy, and Rust API documentation.
+Ordinary tests need neither Podman nor SSH. `just ci` adds dependency checks.
+Run `just coverage` with `cargo-llvm-cov` and the Rust `llvm-tools` component to
+measure the default Rust test suite. Hosted CI also requires the Linux live
+workflows and a generated coverage artifact.
 The parser conformance suite uses a pinned, offline copy of the official base
 schema; `just devcontainer-schema-check` is the opt-in network check for upstream
 schema drift.
@@ -585,6 +589,7 @@ cargo fmt --check
 cargo check
 cargo test
 cargo clippy --all-targets --all-features -- -D warnings
+cargo doc --locked --no-deps
 ```
 
 Run `just test-integration` for the Ubuntu, Rust, Dockerfile and lifecycle tests.

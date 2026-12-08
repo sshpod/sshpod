@@ -1,7 +1,9 @@
+//! Show runtime state and recovery guidance for one selected workspace target.
+
 use crate::{
     cli::commands::OPTION_STYLE,
     config::Store,
-    workspace::{self, Status},
+    workspace::{self, SetupState, Status},
 };
 use anyhow::Result;
 use clap::builder::styling::AnsiColor;
@@ -18,7 +20,9 @@ pub fn execute(workspace: &str, provider: Option<&str>) -> Result<()> {
     let status = workspace::status(&Store::discover()?, workspace, provider)?;
     let stdout = io::stdout();
     let mut out = stdout.lock();
-    let rows = status_rows(workspace, &status);
+    let setup = setup_hint(workspace, &status);
+    let rows =
+        status_rows(workspace, &status).chain(setup.as_deref().map(|value| ("Setup", value)));
     if let Some(presentation) = Presentation::for_stdout(&stdout) {
         let cells: Vec<_> = rows.map(|(field, value)| table_row(field, value)).collect();
         table::write(&mut out, ["Field", "Value"], &cells, presentation)?;
@@ -28,6 +32,20 @@ pub fn execute(workspace: &str, provider: Option<&str>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Include the selected provider so recovery works for workspaces with multiple targets.
+fn setup_hint(workspace: &str, status: &Status) -> Option<String> {
+    let provider = &status.provider;
+    match status.setup {
+        SetupState::Complete => None,
+        SetupState::PendingHooks => Some(format!(
+            "incomplete (run sshpod up {workspace} --provider {provider} to resume)"
+        )),
+        SetupState::InterruptedRebuild => Some(format!(
+            "interrupted (run sshpod rebuild {workspace} --provider {provider} to recover)"
+        )),
+    }
 }
 
 fn table_row<'a>(field: &'a str, value: &'a str) -> [Cell<'a>; 2] {
@@ -58,11 +76,6 @@ fn status_rows<'a>(
             .devcontainer
             .as_deref()
             .map(|path| ("Dev Container", path)),
-    )
-    .chain(
-        status
-            .setup_pending
-            .then_some(("Setup", "incomplete (run sshpod up to resume)")),
     )
 }
 

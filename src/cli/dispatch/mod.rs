@@ -1,3 +1,5 @@
+//! Convert parsed command arguments into explicit operations for the binary.
+
 use anyhow::{Context, Result, bail};
 use clap::ArgMatches;
 

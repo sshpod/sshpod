@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Command {
+    /// Script text interpreted by the execution environment’s shell.
     Shell(String),
+    /// Executable and arguments passed directly to the process runner.
     Exec(Vec<String>),
 }
 
@@ -13,7 +15,10 @@ pub enum Command {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum LifecycleCommand {
+    /// Script text interpreted by the execution environment’s shell.
     Shell(String),
+    /// Executable and arguments passed directly to the process runner.
     Exec(Vec<String>),
+    /// Named commands that can run concurrently within the same lifecycle stage.
     Parallel(IndexMap<String, Command>),
 }

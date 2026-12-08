@@ -1,3 +1,5 @@
+//! Run a foreground relay from local loopback to workspace TCP ports.
+
 use anyhow::Result;
 
 use crate::{config::Store, workspace};
