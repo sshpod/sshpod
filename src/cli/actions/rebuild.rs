@@ -8,5 +8,8 @@ use crate::{config::Store, workspace};
 ///
 /// Returns an error when the replacement or recovery cannot be completed.
 pub fn execute(name: &str, provider: Option<&str>) -> Result<()> {
-    super::up::report(&workspace::rebuild(&Store::discover()?, name, provider)?)
+    let result = super::progress::timed("Rebuilding", name, || {
+        workspace::rebuild(&Store::discover()?, name, provider)
+    })?;
+    super::up::report(&result)
 }

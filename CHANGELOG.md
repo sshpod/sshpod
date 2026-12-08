@@ -6,9 +6,12 @@ may be combined or rewritten as the prototype evolves.
 
 ## Unreleased
 
+- Show UTC start and finish times, elapsed time, and live setup output for workspace operations.
+- Use consistent interactive tables for workspace lists, workspace status, and provider lists.
 - Align the columns in `sshpod provider list` to the configured providers.
 - Bootstrap SSH workspaces directly from a Git URL with `sshpod up --repo`.
-- Remove `sshpod sync` and its workspace configuration fields.
+- Remove `sshpod sync` while preserving existing 0.2.0 workspace bindings.
+  Complete interrupted syncs with 0.2.0 before starting or rebuilding those targets.
 
 ## [0.2.0] - 2026-12-07
 

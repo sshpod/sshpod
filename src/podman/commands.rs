@@ -86,7 +86,8 @@ pub(crate) fn container_exists(executor: &Executor, name: &str) -> Result<bool> 
 }
 
 pub(crate) fn create(executor: &Executor, spec: &ContainerSpec<'_>) -> Result<String> {
-    let id = executor.run(&executor.provider().podman(), &create_args(spec))?;
+    executor.progress(format_args!("Creating container {}", spec.name));
+    let id = executor.run_with_live_stderr(&executor.provider().podman(), &create_args(spec))?;
     anyhow::ensure!(
         id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
         "Podman create returned an invalid container ID"
@@ -112,6 +113,7 @@ pub(crate) fn remove(executor: &Executor, id: &str) -> Result<()> {
 }
 
 pub(crate) fn start(executor: &Executor, name: &str) -> Result<()> {
+    executor.progress(format_args!("Starting the container"));
     executor.run(
         &executor.provider().podman(),
         &["start".to_owned(), name.to_owned()],
@@ -144,8 +146,7 @@ pub(crate) fn exec(
         program,
         command_args,
     );
-    executor.run(&executor.provider().podman(), &args)?;
-    Ok(())
+    executor.run_logged(None, &executor.provider().podman(), &args)
 }
 
 pub(crate) fn session(

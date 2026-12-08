@@ -213,6 +213,7 @@ impl<'a> CreationPlan<'a> {
             ),
         }?;
         if let Some(features) = &self.features {
+            executor.progress(format_args!("Building Dev Container Features"));
             features.build(executor, &base)
         } else {
             Ok(base)

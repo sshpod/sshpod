@@ -1,3 +1,4 @@
+mod diagnostics;
 mod executor;
 
 use std::{borrow::Cow, path::PathBuf};

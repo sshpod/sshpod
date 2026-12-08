@@ -10,7 +10,9 @@ use crate::{config::Store, workspace};
 ///
 /// Returns an error if the target cannot be inspected, removed, or forgotten.
 pub fn execute(name: &str, provider: Option<&str>) -> Result<()> {
-    let selected = workspace::delete(&Store::discover()?, name, provider)?;
+    let selected = super::progress::timed("Deleting", name, || {
+        workspace::delete(&Store::discover()?, name, provider)
+    })?;
     writeln!(
         io::stdout().lock(),
         "Deleted workspace {name:?} on provider {selected:?}"

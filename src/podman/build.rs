@@ -13,6 +13,7 @@ pub(crate) fn build_image(
     cache_from: &[String],
     options: &[String],
 ) -> Result<String> {
+    executor.progress(format_args!("Building the Dockerfile"));
     let mut args = vec![
         "build".into(),
         "--quiet".into(),
@@ -37,7 +38,7 @@ pub(crate) fn build_image(
     args.extend_from_slice(options);
     args.extend(["--".into(), context.into()]);
     let id = executor
-        .run(&executor.provider().podman(), &args)
+        .run_with_live_stderr(&executor.provider().podman(), &args)
         .with_context(|| {
             format!("could not build Dockerfile {dockerfile:?} with context {context:?}")
         })?;

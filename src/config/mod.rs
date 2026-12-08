@@ -45,6 +45,16 @@ pub(crate) struct Workspace {
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkspaceTarget {
     pub(crate) source: String,
+    // Keep the 0.2.0 sync metadata on disk so an unfinished sync can still
+    // be resumed using that release after other configuration writes.
+    #[serde(default, rename = "syncFrom", skip_serializing_if = "Option::is_none")]
+    pub(crate) legacy_sync_from: Option<PathBuf>,
+    #[serde(
+        default,
+        rename = "syncPending",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) legacy_sync_pending: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) devcontainer: Option<String>,
     #[serde(
@@ -55,6 +65,20 @@ pub(crate) struct WorkspaceTarget {
     pub(crate) pending_hook: Option<Hook>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) rebuild: Option<RebuildJournal>,
+}
+
+impl WorkspaceTarget {
+    pub(crate) fn require_completed_legacy_sync(
+        &self,
+        workspace: &str,
+        provider: &str,
+    ) -> Result<()> {
+        ensure!(
+            self.legacy_sync_pending.is_none(),
+            "workspace {workspace:?} on provider {provider:?} has an unfinished sync from sshpod 0.2.0; finish it with that version from its original local checkout or choose a different workspace name"
+        );
+        Ok(())
+    }
 }
 
 /// Persist before changing either container. Only the committed phase is
@@ -264,6 +288,17 @@ impl Config {
                     !target.source.trim().is_empty(),
                     "workspace {name:?} has an empty source for provider {provider:?}"
                 );
+                if let Some(token) = &target.legacy_sync_pending {
+                    ensure!(
+                        target
+                            .legacy_sync_from
+                            .as_deref()
+                            .is_some_and(Path::is_absolute)
+                            && token.len() == 32
+                            && token.bytes().all(|b| b.is_ascii_hexdigit()),
+                        "workspace {name:?} has invalid legacy sync state on provider {provider:?}"
+                    );
+                }
                 if let Some(rebuild) = &target.rebuild {
                     let valid_id =
                         |id: &str| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit());

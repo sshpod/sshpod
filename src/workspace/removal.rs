@@ -15,9 +15,12 @@ pub(crate) fn delete(store: &Store, workspace: &str, provider: Option<&str>) -> 
     let executor = Executor::new(&target.provider_name, &target.provider);
     super::rebuild::require_idle(&config, workspace, &target.provider_name)?;
     let name = container_name(workspace, &target.provider_name);
+    executor.progress(format_args!("Checking the workspace container"));
     if let Some(container) = podman::managed_container(&executor, &name, workspace)? {
+        executor.progress(format_args!("Removing the container"));
         podman::remove(&executor, &container.id)?;
     }
+    executor.progress(format_args!("Removing the workspace binding"));
     // Removing the binding last lets a retry finish after a failed config save.
     let entry = config
         .workspaces

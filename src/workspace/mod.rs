@@ -12,7 +12,7 @@ mod startup;
 mod substitution;
 pub(crate) use substitution::customizations;
 mod status;
-pub(crate) use status::status;
+pub(crate) use status::{Status, status};
 mod rebuild;
 pub(crate) use rebuild::rebuild;
 mod removal;
@@ -51,6 +51,8 @@ pub(crate) enum ObservedState {
 pub(crate) struct TargetStatus {
     pub(crate) provider: String,
     pub(crate) state: ObservedState,
+    pub(crate) source: String,
+    pub(crate) setup_pending: bool,
 }
 
 #[derive(Debug)]
@@ -154,7 +156,9 @@ pub(crate) fn up(
 
     let executor = Executor::new(&target.provider_name, &target.provider);
     rebuild::require_idle(&config, workspace_name, &target.provider_name)?;
+    executor.progress(format_args!("Preparing the workspace source"));
     let source = prepare_source(&executor, workspace_name, &target)?;
+    executor.progress(format_args!("Loading the Dev Container configuration"));
     let project = load_project(
         &executor,
         &source,
@@ -163,6 +167,7 @@ pub(crate) fn up(
         workspace_name,
     )?;
     ensure_runtime_supported(project.config())?;
+    executor.progress(format_args!("Checking Podman availability"));
     podman::check_available(&executor)?;
     startup::start_project(store, &mut config, &executor, workspace_name, &project)
 }
@@ -178,6 +183,7 @@ pub(crate) fn down(
     let target = resolve_configured_target(&config, workspace_name, requested_provider)?;
     rebuild::require_idle(&config, workspace_name, &target.provider_name)?;
     let executor = Executor::new(&target.provider_name, &target.provider);
+    executor.progress(format_args!("Checking the workspace container"));
     podman::check_available(&executor)?;
     let container = container_name(workspace_name, &target.provider_name);
     let current =
@@ -194,6 +200,7 @@ pub(crate) fn down(
             "container {container} is {}; cannot stop it",
             current.status
         );
+        executor.progress(format_args!("Stopping the container"));
         podman::stop(&executor, &current.id)?;
     }
     Ok(DownResult {
@@ -209,11 +216,13 @@ pub(crate) fn list(store: &Store) -> Result<Vec<WorkspaceStatus>> {
     let mut workspaces = Vec::new();
     for (workspace_name, workspace) in &config.workspaces {
         let mut targets = Vec::new();
-        for provider_name in workspace.targets.keys() {
+        for (provider_name, target) in &workspace.targets {
             let state = observe_target(&config, workspace_name, provider_name);
             targets.push(TargetStatus {
                 provider: provider_name.clone(),
                 state,
+                source: target.source.clone(),
+                setup_pending: target.pending_hook.is_some() || target.rebuild.is_some(),
             });
         }
         workspaces.push(WorkspaceStatus {
@@ -261,6 +270,7 @@ fn resolve_up_target(
         .get(workspace_name)
         .and_then(|workspace| workspace.targets.get(&provider_name))
     {
+        target.require_completed_legacy_sync(workspace_name, &provider_name)?;
         ensure!(
             requested_repo.is_none_or(|repo| repo == target.source),
             "workspace {workspace_name:?} already has a different source on provider {provider_name:?}; choose a different workspace name"
@@ -401,6 +411,8 @@ fn insert_target(config: &mut Config, workspace: &str, provider: &str, source: &
             provider.to_owned(),
             WorkspaceTarget {
                 source: source.to_owned(),
+                legacy_sync_from: None,
+                legacy_sync_pending: None,
                 devcontainer: None,
                 pending_hook: None,
                 rebuild: None,
@@ -438,6 +450,7 @@ fn prepare_source(executor: &Executor, workspace: &str, target: &ResolvedTarget)
             let probe = executor.run_status("test", &["-e".into(), destination.clone()])?;
             match probe.status.code() {
                 Some(0) => {
+                    executor.progress(format_args!("Checking the existing Git checkout"));
                     let root = executor.run(
                         "git",
                         &[
@@ -467,11 +480,14 @@ fn prepare_source(executor: &Executor, workspace: &str, target: &ResolvedTarget)
                     );
                 }
                 Some(1) => {
+                    executor.progress(format_args!("Cloning the Git repository"));
                     executor.run("mkdir", &["-p".into(), "--".into(), parent.to_owned()])?;
-                    executor.run(
+                    executor.run_logged(
+                        None,
                         "git",
                         &[
                             "clone".into(),
+                            "--progress".into(),
                             "--".into(),
                             target.source.clone(),
                             destination.clone(),

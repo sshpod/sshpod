@@ -273,6 +273,7 @@ pub(crate) fn rebuild(store: &Store, workspace: &str, provider: Option<&str>) ->
         legacy: false,
     };
     if let Some(journal) = saved.rebuild.clone() {
+        executor.progress(format_args!("Recovering the interrupted rebuild"));
         let mut txn = Replacement::new(store, &mut config, &executor, workspace, journal);
         return if txn.journal.committed {
             txn.retire_original()?;
@@ -293,6 +294,8 @@ pub(crate) fn rebuild(store: &Store, workspace: &str, provider: Option<&str>) ->
             ))
         };
     }
+    saved.require_completed_legacy_sync(workspace, &target.provider_name)?;
+    executor.progress(format_args!("Checking the workspace container"));
     let name = container_name(workspace, &target.provider_name);
     let old = podman::managed_container(&executor, &name, workspace)?.with_context(|| {
         format!("workspace has no managed container {name}; use sshpod up {workspace}")
@@ -303,6 +306,7 @@ pub(crate) fn rebuild(store: &Store, workspace: &str, provider: Option<&str>) ->
         old.status
     );
     let source = checkout_path(&executor, workspace, &target)?;
+    executor.progress(format_args!("Loading the Dev Container configuration"));
     let project = load_project(
         &executor,
         &source,

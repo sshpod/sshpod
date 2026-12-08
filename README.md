@@ -48,8 +48,20 @@ sshpod up myproject --provider local
 sshpod status myproject --provider local
 ```
 
-Look for `State: running`. Use a different workspace name when adding another
-project to the same provider.
+Look for `running` in the `State` row. Use a different workspace name when
+adding another project to the same provider.
+
+Interactive `list` shows a table with one row per provider target, its
+state, and the configured source. Interactive `status` shows the selected
+target in more detail, and `provider list` shows the configured providers
+in the same style. Narrow terminals can show the rows as labeled fields.
+Redirected output keeps the formats used by scripts.
+
+`up`, `rebuild`, `down`, and `delete` show UTC start and finish times,
+elapsed time, and the current step on stderr. Setup streams Git clone and
+lifecycle hook output as it runs. `up` exits after setup completes and leaves
+the container running for a later `sshpod ssh`. It prints the workspace result
+on stdout and shows the command to open a shell in interactive terminals.
 
 ### 3. Work inside the container
 
@@ -333,6 +345,11 @@ Each target stores its source, selected configuration and, while setup is in
 progress, the next lifecycle hook. An SSH source can be an existing absolute
 directory on that host. Deleting a provider removes its local bindings and
 leaves its containers and source directories intact.
+
+Workspaces synchronized with sshpod 0.2.0 keep using their existing remote
+checkouts. If the first sync was interrupted, finish it with sshpod 0.2.0 from
+the original local checkout before starting or rebuilding that target. You can
+also use a new workspace name to clone the repository with `up --repo`.
 
 ## Dev Container support
 

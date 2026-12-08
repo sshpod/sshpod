@@ -105,6 +105,7 @@ pub(super) fn start_project(
     let config = project.config();
     let source = project.root();
     let name = container_name(workspace, provider);
+    executor.progress(format_args!("Checking the workspace container"));
     let current = podman::managed_container(executor, &name, workspace)?;
     lifecycle::run_host(executor, &source, config.lifecycle.initialize.as_ref())?;
     let plan = CreationPlan::resolve(executor, project, workspace)?;
@@ -137,6 +138,7 @@ pub(super) fn start_project(
             if selection_changed {
                 checkpoint.save(next)?;
             }
+            executor.progress(format_args!("Reusing the running container"));
             (existing, "reused")
         }
     } else {

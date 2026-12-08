@@ -10,6 +10,10 @@ use crate::{
     provider::{Provider, default_local_podman, default_ssh_podman},
 };
 
+use super::table::{self, Cell, Presentation};
+
+const HEADINGS: [&str; 5] = ["NAME", "TYPE", "HOST", "PODMAN", "DEFAULT"];
+
 /// Print configured providers.
 ///
 /// # Errors
@@ -17,15 +21,10 @@ use crate::{
 /// Returns an error when configuration cannot be read or output cannot be written.
 pub fn list() -> Result<()> {
     let config = Config::load()?;
-    let mut stdout = io::stdout().lock();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
     let default_provider = config.default_provider.as_deref();
-    let mut rows = vec![[
-        "NAME".into(),
-        "TYPE".into(),
-        "HOST".into(),
-        "PODMAN".into(),
-        "DEFAULT".into(),
-    ]];
+    let mut rows = Vec::with_capacity(config.providers.len());
     for (name, provider) in config.providers {
         let default = if default_provider == Some(name.as_str()) {
             "yes"
@@ -40,19 +39,51 @@ pub fn list() -> Result<()> {
             default.into(),
         ]);
     }
+    if let Some(presentation) = Presentation::for_stdout(&stdout) {
+        if rows.is_empty() {
+            writeln!(
+                out,
+                "No providers configured. Run sshpod provider add to register one."
+            )
+        } else {
+            let cells: Vec<_> = rows
+                .iter()
+                .map(|[name, kind, host, podman, default]| {
+                    [
+                        Cell::new(name.as_str()),
+                        Cell::new(kind.as_str()),
+                        Cell::new(host.as_str()),
+                        Cell::new(podman.as_str()).keep_end(),
+                        Cell::new(default.as_str()),
+                    ]
+                })
+                .collect();
+            table::write(&mut out, HEADINGS, &cells, presentation)
+        }
+    } else {
+        write_plain(&mut out, &rows)
+    }
+    .and_then(|()| out.flush())
+    .context("failed to write provider list")
+}
+
+fn write_plain(out: &mut impl Write, rows: &[[String; 5]]) -> io::Result<()> {
     let mut widths = [0; 4];
-    for row in &rows {
+    let rows =
+        std::iter::once(HEADINGS).chain(rows.iter().map(|row| row.each_ref().map(String::as_str)));
+    for row in rows.clone() {
         for (width, cell) in widths.iter_mut().zip(row) {
             *width = (*width).max(cell.chars().count());
         }
     }
     for row in rows {
-        for (width, cell) in widths.into_iter().zip(&row) {
-            write!(stdout, "{cell:width$}  ")?;
+        for (width, cell) in widths.into_iter().zip(row) {
+            write!(out, "{cell:width$}  ")?;
         }
-        writeln!(stdout, "{}", row[4])?;
+        let [_, _, _, _, default] = row;
+        writeln!(out, "{default}")?;
     }
-    stdout.flush().context("failed to write provider list")
+    Ok(())
 }
 
 /// Add a provider to persistent configuration.

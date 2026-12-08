@@ -10,8 +10,9 @@ use crate::{config::Store, workspace};
 ///
 /// Returns an error when configuration cannot be read or Podman cannot stop the container.
 pub fn execute(workspace_name: &str, provider: Option<&str>) -> Result<()> {
-    let store = Store::discover()?;
-    let result = workspace::down(&store, workspace_name, provider)?;
+    let result = super::progress::timed("Stopping", workspace_name, || {
+        workspace::down(&Store::discover()?, workspace_name, provider)
+    })?;
     let state = if result.already_stopped {
         "was already stopped"
     } else {

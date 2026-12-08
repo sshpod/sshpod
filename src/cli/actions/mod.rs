@@ -4,10 +4,12 @@ pub mod doctor;
 pub mod down;
 pub mod forward;
 pub mod list;
+mod progress;
 pub mod provider;
 pub mod rebuild;
 pub mod session;
 pub mod status;
+mod table;
 pub mod up;
 
 /// An operation selected through the command-line interface.

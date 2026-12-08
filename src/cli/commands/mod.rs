@@ -1,14 +1,16 @@
 use clap::{
     Arg, ArgAction, ColorChoice, Command,
-    builder::styling::{AnsiColor, Effects, Styles},
+    builder::styling::{AnsiColor, Effects, Style, Styles},
 };
+
+pub(super) const OPTION_STYLE: Style = AnsiColor::Green.on_default();
 
 fn styles() -> Styles {
     Styles::styled()
         .header(AnsiColor::Yellow.on_default() | Effects::BOLD)
         .usage(AnsiColor::Green.on_default() | Effects::BOLD)
         .literal(AnsiColor::Blue.on_default() | Effects::BOLD)
-        .placeholder(AnsiColor::Green.on_default())
+        .placeholder(OPTION_STYLE)
 }
 
 /// Build the sshpod command-line interface.

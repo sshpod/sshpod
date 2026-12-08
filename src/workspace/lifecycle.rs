@@ -16,9 +16,11 @@ pub(crate) fn run_host(
     workspace_directory: &str,
     command: Option<&LifecycleCommand>,
 ) -> Result<()> {
+    if command.is_some() {
+        executor.progress(format_args!("Running initializeCommand on the provider"));
+    }
     run_stage(command, |program, args| {
-        executor.run_in(Some(workspace_directory), program, args)?;
-        Ok(())
+        executor.run_logged(Some(workspace_directory), program, args)
     })
     .context("initializeCommand failed")
 }
@@ -32,6 +34,9 @@ pub(crate) fn run_container(
     name: &str,
     command: Option<&LifecycleCommand>,
 ) -> Result<()> {
+    if command.is_some() {
+        executor.progress(format_args!("Running {name} in the container"));
+    }
     run_stage(command, |program, args| {
         podman::exec(
             executor,

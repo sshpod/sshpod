@@ -1,5 +1,6 @@
 use std::{
-    io::Write,
+    fmt,
+    io::{self, Write},
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, ExitStatus, Stdio},
@@ -7,7 +8,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
-use super::Provider;
+use super::{
+    Provider,
+    diagnostics::{self, Stdout},
+};
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct CommandSpec {
@@ -42,6 +46,11 @@ impl Executor {
 
     pub(crate) fn provider(&self) -> &Provider {
         &self.provider
+    }
+
+    pub(crate) fn progress(&self, message: fmt::Arguments<'_>) {
+        // Diagnostics should not change the outcome if stderr is closed.
+        let _ = writeln!(io::stderr().lock(), "  [{}] {message}", self.name);
     }
 
     #[cfg(test)]
@@ -142,6 +151,58 @@ impl Executor {
         program: &str,
         args: &[String],
     ) -> Result<CommandOutput> {
+        let output = self
+            .command(directory, program, args)
+            .output()
+            .with_context(|| self.execution_context(program))?;
+        Ok(CommandOutput {
+            status: output.status,
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+
+    /// Stream provisioning output to diagnostics without buffering it.
+    pub(crate) fn run_logged(
+        &self,
+        directory: Option<&str>,
+        program: &str,
+        args: &[String],
+    ) -> Result<()> {
+        self.run_visible(directory, program, args, Stdout::Diagnostics)?;
+        Ok(())
+    }
+
+    /// Keep stdout available as a machine-readable result and stream stderr.
+    pub(crate) fn run_with_live_stderr(&self, program: &str, args: &[String]) -> Result<String> {
+        self.run_visible(None, program, args, Stdout::Result)
+    }
+
+    fn run_visible(
+        &self,
+        directory: Option<&str>,
+        program: &str,
+        args: &[String],
+        stdout: Stdout,
+    ) -> Result<String> {
+        let (output, tail) = diagnostics::output(self.command(directory, program, args), stdout)
+            .with_context(|| self.execution_context(program))?;
+        if !output.status.success() {
+            let details = if tail.is_empty() {
+                "no diagnostic output"
+            } else {
+                &tail
+            };
+            bail!(
+                "{program} failed on provider {:?} ({}): {details}",
+                self.name,
+                output.status
+            );
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
+    fn command(&self, directory: Option<&str>, program: &str, args: &[String]) -> Command {
         let spec = self.transport(program, args, directory, false);
         let mut command = Command::new(&spec.program);
         command.args(&spec.args).stdin(Stdio::null());
@@ -150,19 +211,18 @@ impl Executor {
         {
             command.current_dir(Path::new(directory));
         }
-        let output = command.output().with_context(|| match self.provider {
+        command
+    }
+
+    fn execution_context(&self, program: &str) -> String {
+        match self.provider {
             Provider::Local { .. } => {
                 format!("could not execute {program:?} on provider {:?}", self.name)
             }
             Provider::Ssh { .. } => {
                 format!("could not execute system SSH for provider {:?}", self.name)
             }
-        })?;
-        Ok(CommandOutput {
-            status: output.status,
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
+        }
     }
 
     /// Feature installers can emit arbitrary output including secrets and large logs.

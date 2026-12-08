@@ -1,10 +1,13 @@
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
-    io::Write,
-    os::unix::fs::PermissionsExt,
+    io::{BufRead, BufReader, Write},
+    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
 
 const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -67,6 +70,27 @@ esac
         )?;
         Ok(f)
     }
+    fn configure_linux_ssh(&self) -> Result<()> {
+        let ssh = self.0.join("ssh");
+        let fixture = fs::read_to_string(&ssh)?;
+        script(
+            &ssh,
+            &fixture.replace("exec /bin/sh", "cd \"$HOME\" || exit 97\nexec /bin/sh"),
+        )?;
+        // The SSH shim executes locally. Model the Linux provider's GNU
+        // realpath call so the client test also runs on macOS.
+        script(
+            &self.0.join("realpath"),
+            r#"#!/bin/sh
+[ "$#" -eq 3 ] && [ "$1" = -m ] && [ "$2" = -- ] || exit 96
+if [ -L "$3" ]; then
+    readlink "$3"
+else
+    printf '%s\n' "$3"
+fi
+"#,
+        )
+    }
     fn command(&self, target: &str) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_sshpod"));
         c.env("HOME", &self.0)
@@ -81,8 +105,76 @@ esac
 }
 
 #[test]
+fn preserves_completed_sync_targets_from_0_2_0() -> Result<()> {
+    let f = Fixture::new()?;
+    let settings = f.0.join("sshpod/config.yaml");
+    let contents = fs::read_to_string(&settings)?;
+    let legacy = format!("{contents}        syncFrom: '/previous/local/checkout'\n");
+    fs::write(&settings, legacy)?;
+
+    for args in [
+        ["provider", "list"].as_slice(),
+        &["provider", "add", "spare", "--type", "local"],
+        &["up", "demo", "--provider", "remote"],
+    ] {
+        let output = f.command("remote").args(args).output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let saved = fs::read_to_string(&settings)?;
+    assert!(saved.contains("spare:"));
+    assert!(saved.contains("syncFrom: /previous/local/checkout"));
+    assert!(saved.contains(&format!("source: {}/project", f.0.display())));
+    Ok(())
+}
+
+#[test]
+fn blocks_start_and_rebuild_only_for_interrupted_legacy_sync_targets() -> Result<()> {
+    let f = Fixture::new()?;
+    let settings = f.0.join("sshpod/config.yaml");
+    let contents = fs::read_to_string(&settings)?;
+    let legacy = format!(
+        "{contents}        syncFrom: '/previous/local/checkout'\n        syncPending: '0123456789abcdef0123456789abcdef'\n"
+    );
+    fs::write(&settings, &legacy)?;
+
+    for action in ["up", "rebuild"] {
+        let output = f
+            .command("remote")
+            .env("PATH", "")
+            .args([action, "demo", "--provider", "remote"])
+            .output()?;
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr)?;
+        assert!(
+            stderr.contains("unfinished sync from sshpod 0.2.0"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("failed to parse"));
+    }
+    assert_eq!(fs::read_to_string(&settings)?, legacy);
+
+    let output = f
+        .command("local")
+        .args(["up", "demo", "--provider", "local"])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(fs::read_to_string(&settings)?.contains("0123456789abcdef0123456789abcdef"));
+    Ok(())
+}
+
+#[test]
 fn bootstraps_ssh_workspace_from_an_explicit_git_url() -> Result<()> {
     let f = Fixture::new()?;
+    f.configure_linux_ssh()?;
     let settings = f.0.join("sshpod/config.yaml");
     let contents = fs::read_to_string(&settings)?;
     let (providers, _) = contents
@@ -104,12 +196,6 @@ fn bootstraps_ssh_workspace_from_an_explicit_git_url() -> Result<()> {
             "-qm",
             "Add configuration",
         ],
-    )?;
-    let ssh = f.0.join("ssh");
-    let fixture = fs::read_to_string(&ssh)?;
-    script(
-        &ssh,
-        &fixture.replace("exec /bin/sh", "cd \"$HOME\" || exit 97\nexec /bin/sh"),
     )?;
     let url = "https://example.invalid/project.git";
     let up = |provider: &str, repo: &str| {
@@ -150,13 +236,20 @@ fn bootstraps_ssh_workspace_from_an_explicit_git_url() -> Result<()> {
         assert!(!result.status.success());
         assert!(String::from_utf8(result.stderr)?.contains(message));
     }
+    let checkout = f.0.join(".local/share/sshpod/workspaces/demo-remote");
+    fs::create_dir_all(checkout.parent().context("missing checkout parent")?)?;
+    symlink(&project, &checkout)?;
+    let result = up("remote", url).output()?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8(result.stderr)?.contains("checkout path traverses a symbolic link"));
+    fs::remove_file(&checkout)?;
+
     let result = up("remote", url).output()?;
     assert!(
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    let checkout = f.0.join(".local/share/sshpod/workspaces/demo-remote");
     assert!(checkout.join(".devcontainer.json").is_file());
     assert!(fs::read_to_string(&settings)?.contains(url));
     fs::write(checkout.join("remote-edit"), "keep me")?;
@@ -328,6 +421,102 @@ fn rejects_ssh_arguments_that_replace_the_destination() -> Result<()> {
 }
 
 #[test]
+fn streams_provisioning_output_while_the_hook_is_running() -> Result<()> {
+    let f = Fixture::new()?;
+    script(
+        &f.0.join("custom podman"),
+        include_str!("fixtures/podman-lifecycle.sh"),
+    )?;
+    fs::write(
+        f.0.join("project/.devcontainer.json"),
+        br#"{
+            "image":"alpine",
+            "initializeCommand":"echo host-hook-output > /dev/stderr",
+            "postCreateCommand":"echo container-hook-output; echo hook-diagnostic >&2; for step in 1 2 3 4 5 6 7 8 9 10; do test ! -f resume || exit 0; sleep 1; done; exit 71"
+        }"#,
+    )?;
+    let mut child = f
+        .command("local")
+        .args(["up", "demo", "--provider", "local"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stderr = child.stderr.take().context("missing stderr pipe")?;
+    let (sender, receiver) = mpsc::channel();
+    let reader = thread::spawn(move || -> Result<Vec<String>> {
+        let mut lines = Vec::new();
+        for line in BufReader::new(stderr).lines() {
+            let line = line?;
+            if line == "container-hook-output" {
+                let _ = sender.send(());
+            }
+            lines.push(line);
+        }
+        Ok(lines)
+    });
+
+    let live_output = receiver.recv_timeout(Duration::from_secs(5));
+    let resume = fs::write(f.0.join("resume"), "");
+    let output = child.wait_with_output()?;
+    let progress = reader
+        .join()
+        .map_err(|_| anyhow::anyhow!("stderr reader terminated"))??
+        .join("\n");
+    resume?;
+    assert!(
+        live_output.is_ok(),
+        "hook output arrived too late: {progress}"
+    );
+    assert!(output.status.success(), "{progress}");
+    assert!(progress.contains("initializeCommand"));
+    assert!(progress.contains("host-hook-output"));
+    assert!(progress.contains("postCreateCommand"));
+    assert!(progress.contains("hook-diagnostic"));
+    for message in ["Starting workspace", "Finished starting workspace"] {
+        let line = progress
+            .lines()
+            .find(|line| line.contains(message))
+            .with_context(|| format!("missing progress message {message:?}: {progress}"))?;
+        let timestamp = line
+            .strip_prefix('[')
+            .and_then(|line| line.split(']').next())
+            .context("missing progress timestamp")?;
+        assert!(timestamp.ends_with('Z'));
+        timestamp.parse::<jiff::Timestamp>()?;
+    }
+    let stdout = String::from_utf8(output.stdout)?;
+    assert_eq!(
+        stdout,
+        "Workspace \"demo\" created and started on provider \"local\" (sshpod-demo-local)\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn provisioning_completes_if_the_stderr_reader_closes() -> Result<()> {
+    let f = Fixture::new()?;
+    script(
+        &f.0.join("custom podman"),
+        include_str!("fixtures/podman-lifecycle.sh"),
+    )?;
+    fs::write(
+        f.0.join("project/.devcontainer.json"),
+        br#"{"image":"alpine","postCreateCommand":"echo fixture-output && touch completed"}"#,
+    )?;
+    let mut child = f
+        .command("local")
+        .args(["up", "demo", "--provider", "local"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    drop(child.stderr.take());
+    let output = child.wait_with_output()?;
+    assert!(output.status.success());
+    assert!(f.0.join("completed").is_file());
+    Ok(())
+}
+
+#[test]
 fn resumes_failed_hooks_and_detects_creation_drift_before_restart() -> Result<()> {
     let f = Fixture::new()?;
     script(
@@ -348,7 +537,11 @@ fn resumes_failed_hooks_and_detects_creation_drift_before_restart() -> Result<()
             .args(["down", "demo", "--provider", "local"])
             .output()
     };
-    assert!(String::from_utf8(up()?.stderr)?.contains("postCreateCommand"));
+    let failure = up()?;
+    assert!(!failure.status.success());
+    let diagnostics = String::from_utf8(failure.stderr)?;
+    assert!(diagnostics.contains("postCreateCommand failed"));
+    assert!(diagnostics.contains("Failed starting workspace"));
     fs::write(f.0.join("ready"), "")?;
     assert!(up()?.status.success());
     assert!(up()?.status.success());
