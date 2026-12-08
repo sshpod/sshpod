@@ -513,62 +513,15 @@ and session management.
 
 ## Roadmap
 
-Checked items describe behavior verified on this branch. The runtime results
-distinguish automated loopback SSH coverage from the separate-host Rust run.
-[Runtime compatibility matrix](#runtime-compatibility-matrix)
+- Add a read-only compatibility check that reports which Dev Container settings
+  need changes before running `sshpod up`.
+- Evaluate support for session defaults from image metadata, starting with
+  `remoteUser`.
+- Verify workspace creation, lifecycle hooks, and SSH sessions on Linux Arm64.
 
-### Core
-
-- [x] Discover `.devcontainer/devcontainer.json`
-- [x] Discover `.devcontainer.json`
-- [x] Discover `.devcontainer/<folder>/devcontainer.json`
-- [x] Parse JSONC and validate the Dev Container configuration
-- [x] Resolve provider `${localEnv:NAME}` and use `${containerEnv:NAME}` in session environment values
-- [x] Derive the container name from the workspace and provider on every invocation
-
-### Dev Container compatibility
-
-- [x] Start an `image` workspace from a pinned registry reference
-- [x] Build a Dockerfile with a configuration-relative file and context, `build.args`, and `build.target`
-- [x] Use Podman cache repositories and supported `build.options` for Dockerfile builds
-- [x] Set `containerEnv` at creation and string-valued `remoteEnv` for sessions
-- [x] Unset an inherited variable for sessions and container hooks with a null `remoteEnv` entry
-- [x] Bind the project using a string-form `workspaceMount` and enter the configured `workspaceFolder`
-- [x] Attach a named volume using a string-form `mounts` entry
-- [x] Support object-form bind and volume `mounts` entries
-- [x] Run a session as an explicitly configured numeric `remoteUser`
-- [x] Use distinct non-root container and session users with a writable checkout across a restart
-- [x] Forward `forwardPorts` over local and SSH transports on request
-- [x] Apply terminal `portsAttributes` and `otherPortsAttributes` for declared ports
-- [x] Install build-time OCI and local Features with options and explicit install order
-- [x] Expose project `customizations` as JSON for the consuming tool
-- [x] Resolve the seven Dev Container variables in supported runtime settings and tool customizations
-
-### Lifecycle
-
-- [x] Run `onCreateCommand` once, resume a failed `postCreateCommand`, and run `postStartCommand` after each start
-- [x] Run `initializeCommand` on the provider for each `up` and `updateContentCommand` between the container's create and post-create hooks
-- [x] Run `postAttachCommand` before each `sshpod ssh` session
-- [x] Execute named lifecycle commands concurrently and wait before advancing
-- [x] Start, report status, stop, and resume the same workspace container
-- [x] Delete a managed workspace container while preserving its source and named volumes
-- [x] Interactive exec/SSH into a workspace
-- [x] Retain named-volume data across stop/start and read it from a second container
-
-### Local Podman
-
-- [x] Local Podman workspace creation
-
-### SSH/Remote Podman
-
-- [x] Remote Podman workspace creation over system SSH
-- [x] Clone and reuse a remote Git workspace source
-
-### Compatibility and testing
-
-- [x] Unit coverage without requiring Podman or SSH
-- [x] Live tests for generated official Ubuntu and Rust image configurations
-- [x] Run the Rust workflow as a non-root user on a separate SSH host
+See [runtime support](#runtime-support) for current capabilities and the
+[runtime compatibility matrix](#runtime-compatibility-matrix) for tested
+workflows.
 
 ## Development
 
