@@ -15,55 +15,95 @@ The development branch supports persistent, interactive workspaces on a local
 or SSH provider. The commands below describe this checkout. Install from source
 to try them before the next release.
 
-## Quick start
+## Quick start with local Podman
 
-The project must contain a Dev Container configuration with either `image` or a
-simple Dockerfile `build`. sshpod searches these specification-defined locations
-in order:
+Run these commands on a Linux machine with Git, Rust 1.89 or later, and Podman
+working under your user account. Use a Git repository with a
+`.devcontainer/devcontainer.json` that specifies an `image` or a supported Dockerfile
+`build`. If you need a project to try, use the [bundled Rust example](#build-the-rust-example).
 
-1. `.devcontainer/devcontainer.json`
-2. `.devcontainer.json`
-3. `.devcontainer/<folder>/devcontainer.json`
+![Local workflow from provider registration and Git clone to container shell and cleanup](docs/local-workflow.svg)
 
-If several nested configurations exist, an interactive terminal prompts for one.
-Scripts and other non-interactive callers must select one explicitly:
+### 1. Install sshpod and register a local provider
 
-```sh
-sshpod up myproject --config .devcontainer/rust/devcontainer.json
-```
-
-The selection is saved for that workspace/provider target. If no configuration is
-found, sshpod stops with an error listing the checked locations; it does not invent
-a default environment or launch a container.
+From this sshpod checkout, install the CLI and create a provider named `local`.
 
 ```sh
 cargo install --path . --locked
+podman info
 sshpod provider add local --type local
-
-cd /path/to/myproject
-sshpod up myproject
-sshpod status myproject
-sshpod exec myproject -- pwd
-sshpod ssh myproject
-sshpod down myproject
+sshpod provider list
 ```
 
-The first `up` associates the logical workspace name with the current directory.
-`sshpod` and `sshpod list` are equivalent. Containers are named deterministically
-per workspace and provider and carry `sshpod.managed`, `sshpod.workspace`, and
-`sshpod.provider` labels.
+### 2. Clone the project and start its container
 
-For a remote workspace, configure an OpenSSH host or alias:
+Replace the example URL with your repository URL. `myproject` is the workspace name
+you choose. Run the first `up` from the project root so sshpod can associate the
+workspace with that checkout.
+
+```sh
+git clone https://github.com/your-org/your-project.git myproject
+cd myproject
+sshpod up myproject --provider local
+sshpod status myproject --provider local
+```
+
+Look for `State: running`. Use a different workspace name when adding another
+project to the same provider.
+
+### 3. Work inside the container
+
+```sh
+sshpod ssh myproject --provider local
+```
+
+Run `pwd` and `ls` in the shell to confirm you can see your project files. With the
+default bind mount, edits to the project are visible in the local Git checkout.
+Run `exit` to return to your host shell. To run one command without opening an
+interactive shell, use `sshpod exec myproject --provider local -- pwd`.
+
+### 4. Stop the workspace or remove the provider
+
+`down` stops the container so you can resume it later with the same `up` command.
+
+```sh
+sshpod down myproject --provider local
+```
+
+When you are finished with the workspace, delete it before removing the provider.
+Workspace deletion removes the container and its writable layer. The Git checkout
+and named volumes stay on disk. Provider deletion removes its registration and
+workspace bindings, so delete any other managed containers you no longer need
+before deleting their provider.
+
+```sh
+sshpod delete myproject --provider local
+sshpod provider delete local
+sshpod provider list
+```
+
+### Dev Container configuration discovery
+
+sshpod checks `.devcontainer/devcontainer.json`, then `.devcontainer.json`, then
+`.devcontainer/<folder>/devcontainer.json`. If several nested configurations are
+available, an interactive terminal prompts for one. In scripts, select it with
+`--config .devcontainer/rust/devcontainer.json`. sshpod saves the selection for the
+workspace and provider. If no configuration is found, `up` reports the checked
+locations and stops.
+
+[D2 source for the local workflow](docs/local-workflow.d2)
+
+## Quick start with an SSH provider
+
+Use an OpenSSH host, address, or alias for a Linux VM with Podman and Git. If the
+SSH login differs from your local username, use `--host user@address`.
 
 ```sh
 sshpod provider add sandbox --type ssh --host sandbox
 
 sshpod up myproject --provider sandbox --repo https://github.com/your-org/your-project.git
 sshpod status myproject --provider sandbox
-sshpod exec myproject --provider sandbox -- sh
-sshpod exec myproject --provider sandbox -- cargo test
-sshpod down myproject --provider sandbox
-sshpod up myproject --provider sandbox
+sshpod ssh myproject --provider sandbox
 ```
 
 On the first start, sshpod clones the repository on `sandbox` and discovers the

@@ -1,0 +1,50 @@
+# Render with: d2 --layout elk --pad 24 docs/local-workflow.d2 docs/local-workflow.svg
+direction: down
+
+classes: {
+  step: {
+    style: {
+      fill: "#F0F4FF"
+      stroke: "#758BBF"
+      font-color: "#192848"
+      border-radius: 12
+    }
+  }
+}
+
+provider: "Register a local provider\nsshpod provider add local --type local" {
+  class: step
+}
+
+project: "Clone your project\nGit repo with .devcontainer/devcontainer.json" {
+  class: step
+}
+
+start: "Start the workspace from the checkout\nsshpod up myproject --provider local" {
+  class: step
+  style: {
+    fill: "#E6F7EF"
+    stroke: "#46947B"
+  }
+}
+
+session: "Work inside the Podman container\nsshpod ssh myproject --provider local" {
+  class: step
+  style: {
+    fill: "#E6F7EF"
+    stroke: "#46947B"
+  }
+}
+
+cleanup: "Finished with the workspace?\nDelete the workspace, then delete the provider" {
+  class: step
+  style: {
+    fill: "#FFF2D6"
+    stroke: "#BB8D3E"
+  }
+}
+
+provider -> start: "Use Podman on this machine"
+project -> start: "Read config and mount project files"
+start -> session: "Open a shell"
+session -> cleanup: "Exit the shell"
