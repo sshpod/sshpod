@@ -4,7 +4,7 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
-## Unreleased
+## [0.3.0] - 2026-12-08
 
 - Show UTC start and finish times, elapsed time, and live setup output for workspace operations.
 - Use consistent interactive tables for workspace lists, workspace status, and provider lists.
