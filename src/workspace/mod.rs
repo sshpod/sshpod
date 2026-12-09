@@ -26,7 +26,10 @@ pub(crate) use rebuild::rebuild;
 pub(crate) use removal::delete;
 use runtime::ensure_runtime_supported;
 pub(crate) use session::enter;
-use source::{checkout_path, infer_source, prepare_source, validate_network_git_source};
+pub(crate) use source::source_input;
+use source::{
+    checkout_path, infer_source, prepare_source, validate_git_ref, validate_network_git_source,
+};
 pub(crate) use status::{
     ObservedState, SetupState, Status, TargetStatus, WorkspaceStatus, list, status,
 };
@@ -71,6 +74,7 @@ struct ResolvedTarget {
     provider_name: String,
     provider: Provider,
     source: String,
+    git_ref: Option<String>,
     devcontainer: Option<String>,
 }
 
@@ -80,6 +84,7 @@ pub(crate) fn up(
     requested_provider: Option<&str>,
     requested_devcontainer: Option<&str>,
     requested_repo: Option<&str>,
+    git_ref: Option<&str>,
     current_directory: &Path,
 ) -> Result<UpResult> {
     validate_name(workspace_name, "workspace")?;
@@ -90,6 +95,7 @@ pub(crate) fn up(
         workspace_name,
         requested_provider,
         requested_repo,
+        git_ref,
         current_directory,
     )?;
 
@@ -155,6 +161,7 @@ fn resolve_up_target(
     workspace_name: &str,
     requested_provider: Option<&str>,
     requested_repo: Option<&str>,
+    git_ref: Option<&str>,
     current_directory: &Path,
 ) -> Result<ResolvedTarget> {
     let provider_name = if let Some(name) = requested_provider {
@@ -175,6 +182,13 @@ fn resolve_up_target(
         .get(&provider_name)
         .with_context(|| format!("provider {provider_name:?} does not exist"))?
         .clone();
+    if let Some(reference) = git_ref {
+        ensure!(
+            matches!(provider, Provider::Ssh { .. }),
+            "--ref requires an SSH provider"
+        );
+        validate_git_ref(reference)?;
+    }
     if let Some(repo) = requested_repo {
         ensure!(
             matches!(provider, Provider::Ssh { .. }),
@@ -192,10 +206,15 @@ fn resolve_up_target(
             requested_repo.is_none_or(|repo| repo == target.source),
             "workspace {workspace_name:?} already has a different source on provider {provider_name:?}; choose a different workspace name"
         );
+        ensure!(
+            git_ref.is_none_or(|reference| target.git_ref.as_deref() == Some(reference)),
+            "workspace {workspace_name:?} already has a different Git ref; choose a new workspace name"
+        );
         return Ok(ResolvedTarget {
             provider_name,
             provider,
             source: target.source.clone(),
+            git_ref: target.git_ref.clone(),
             devcontainer: target.devcontainer.clone(),
         });
     }
@@ -203,11 +222,12 @@ fn resolve_up_target(
         Some(repo) => repo.to_owned(),
         None => infer_source(&provider, current_directory)?,
     };
-    insert_target(config, workspace_name, &provider_name, &source);
+    insert_target(config, workspace_name, &provider_name, &source, git_ref);
     Ok(ResolvedTarget {
         provider_name,
         provider,
         source,
+        git_ref: git_ref.map(str::to_owned),
         devcontainer: None,
     })
 }
@@ -247,6 +267,7 @@ fn resolve_configured_target(
         provider_name,
         provider,
         source: target.source.clone(),
+        git_ref: target.git_ref.clone(),
         devcontainer: target.devcontainer.clone(),
     })
 }
@@ -261,7 +282,13 @@ fn new_token() -> Result<String> {
     Ok(token)
 }
 
-fn insert_target(config: &mut Config, workspace: &str, provider: &str, source: &str) {
+fn insert_target(
+    config: &mut Config,
+    workspace: &str,
+    provider: &str,
+    source: &str,
+    git_ref: Option<&str>,
+) {
     config
         .workspaces
         .entry(workspace.to_owned())
@@ -271,6 +298,7 @@ fn insert_target(config: &mut Config, workspace: &str, provider: &str, source: &
             provider.to_owned(),
             WorkspaceTarget {
                 source: source.to_owned(),
+                git_ref: git_ref.map(str::to_owned),
                 legacy_sync_from: None,
                 legacy_sync_pending: None,
                 devcontainer: None,

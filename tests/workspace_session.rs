@@ -1,3 +1,6 @@
+#[path = "workspace_session/source.rs"]
+mod source;
+
 #[path = "workspace_session/json.rs"]
 mod json;
 
@@ -94,6 +97,14 @@ if [ -L "$3" ]; then
 else
     printf '%s\n' "$3"
 fi
+"#,
+        )?;
+        script(
+            &self.0.join("mv"),
+            r#"#!/bin/sh
+[ "$#" -eq 5 ] && [ "$1" = -T ] && [ "$2" = --no-clobber ] && [ "$3" = -- ] || exit 96
+[ ! -e "$5" ] && [ ! -L "$5" ] || exit 0
+exec /bin/mv "$4" "$5"
 "#,
         )
     }

@@ -29,7 +29,9 @@ pub fn new() -> Command {
         .subcommand(Command::new("list").about("List configured workspaces and their status").arg(output_format()))
         .subcommand(workspace_command("up", "Create or start a workspace", true)
             .arg(Arg::new("repo").long("repo").value_name("URL")
-                .help("Git repository to clone on the SSH provider (defaults to the current checkout's origin)")))
+                .help("Git repository to clone on the SSH provider (defaults to the current checkout's origin)"))
+            .arg(Arg::new("name").long("name").value_name("WORKSPACE").help("Workspace name when the positional argument is a Git URL"))
+            .arg(Arg::new("git-ref").long("ref").value_name("REF").help("Branch, tag, or full commit ID for a new SSH checkout")))
         .subcommand(workspace_command(
             "down",
             "Stop a workspace without deleting it",

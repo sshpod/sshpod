@@ -3,7 +3,10 @@
 use anyhow::{Context, Result, bail};
 use clap::ArgMatches;
 
-use crate::cli::actions::{Action, json::Inspection};
+use crate::{
+    cli::actions::{Action, json::Inspection},
+    workspace,
+};
 
 /// Convert parsed command-line arguments into an action.
 ///
@@ -70,11 +73,15 @@ fn workspace_action(matches: &ArgMatches, up: bool) -> Result<Action> {
         .clone();
     let provider = matches.get_one::<String>("provider").cloned();
     if up {
+        let repo = matches.get_one::<String>("repo").cloned();
+        let name = matches.get_one::<String>("name");
+        let (workspace, repo) = workspace::source_input(workspace, name.map(String::as_str), repo)?;
         Ok(Action::Up {
             workspace,
             provider,
             devcontainer: matches.get_one::<String>("config").cloned(),
-            repo: matches.get_one::<String>("repo").cloned(),
+            repo,
+            git_ref: matches.get_one::<String>("git-ref").cloned(),
         })
     } else {
         Ok(Action::Down {
@@ -145,6 +152,7 @@ mod tests {
                 provider: Some("sandbox".to_owned()),
                 devcontainer: Some(".devcontainer/rust/devcontainer.json".to_owned()),
                 repo: Some("https://example.invalid/project.git".to_owned()),
+                git_ref: None,
             }
         );
         Ok(())

@@ -35,6 +35,8 @@ pub(crate) struct Workspace {
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkspaceTarget {
     pub(crate) source: String,
+    #[serde(default, rename = "gitRef", skip_serializing_if = "Option::is_none")]
+    pub(crate) git_ref: Option<String>,
     // Keep the 0.2.0 sync metadata on disk so an unfinished sync can still
     // be resumed using that release after other configuration writes.
     #[serde(default, rename = "syncFrom", skip_serializing_if = "Option::is_none")]

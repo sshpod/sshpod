@@ -26,6 +26,20 @@ pub fn execute(
     devcontainer: Option<&str>,
     repo: Option<&str>,
 ) -> Result<()> {
+    execute_with_ref(workspace_name, provider, devcontainer, repo, None)
+}
+
+/// Start a workspace, optionally selecting the initial SSH checkout ref.
+/// # Errors
+///
+/// Returns an error if the ref, configuration, checkout, or runtime fails.
+pub fn execute_with_ref(
+    workspace_name: &str,
+    provider: Option<&str>,
+    devcontainer: Option<&str>,
+    repo: Option<&str>,
+    git_ref: Option<&str>,
+) -> Result<()> {
     let result = progress::timed("Starting", workspace_name, || {
         let store = Store::discover()?;
         let current_directory =
@@ -36,6 +50,7 @@ pub fn execute(
             provider,
             devcontainer,
             repo,
+            git_ref,
             &current_directory,
         )
     })?;

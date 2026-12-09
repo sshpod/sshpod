@@ -31,6 +31,8 @@ pub enum Action {
         devcontainer: Option<String>,
         /// Network Git URL for bootstrapping an SSH workspace.
         repo: Option<String>,
+        /// Branch, tag, or commit to check out when creating an SSH target.
+        git_ref: Option<String>,
     },
     /// Delete the selected container and forget its target binding.
     Delete {

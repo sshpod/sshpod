@@ -1,0 +1,24 @@
+# Git URLs and refs
+
+An SSH workspace can start from a Git URL. The repository basename supplies the
+workspace name. Use `--name` when the same repository needs multiple targets on
+one provider.
+
+```sh
+sshpod up git@github.com:example/infra.git --provider vm
+sshpod up git@github.com:example/infra.git --provider vm --name infra-review --ref feature/vault
+sshpod up infra-release --provider vm --repo git@github.com:example/infra.git --ref v1.2.0
+```
+
+Use `--ref` with a branch, tag, or full commit ID available in the clone. sshpod
+selects the ref before looking for a Dev Container. Branches start on a local
+tracking branch. Tags and full commit IDs start at a detached HEAD. Without a
+ref, the remote's default branch is used.
+
+The target records the repository and requested ref. Reopening a workspace
+preserves its checkout. Use a new workspace name to select a different ref
+without disturbing local edits. Git credentials are resolved on the provider.
+
+Locally, run `sshpod up demo --provider local` from the checkout you want to
+mount. Run `cargo test --locked --test workspace_session source::` to verify
+remote ref selection and checkout reuse with isolated Git repositories.

@@ -6,6 +6,7 @@ may be combined or rewritten as the prototype evolves.
 
 ## Unreleased
 
+- Accept positional Git URLs and select refs for new SSH checkouts.
 - Expose sshpod workspace identity in new containers on local and SSH providers.
 - Label workspace progress with color-coded levels and ISO 8601 timestamps.
 

@@ -537,6 +537,7 @@ workflows.
 ## Feature guides
 
 - [JSON output](docs/json-output.md) for scripts and automation.
+- [Git URLs and refs](docs/git-ref.md) for SSH checkouts.
 
 ## Development
 

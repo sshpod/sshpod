@@ -12,11 +12,13 @@ fn main() -> Result<()> {
             provider,
             devcontainer,
             repo,
-        } => cli::actions::up::execute(
+            git_ref,
+        } => cli::actions::up::execute_with_ref(
             &workspace,
             provider.as_deref(),
             devcontainer.as_deref(),
             repo.as_deref(),
+            git_ref.as_deref(),
         ),
         cli::actions::Action::Delete {
             workspace,
