@@ -178,13 +178,31 @@ impl Executor {
         program: &str,
         args: &[String],
     ) -> Result<()> {
-        self.run_visible(directory, program, args, Stdout::Diagnostics)?;
+        self.run_visible(directory, program, args, Stdout::Diagnostics, None)?;
+        Ok(())
+    }
+
+    /// Stream diagnostics while supplying a configuration document on stdin.
+    pub(crate) fn run_logged_with_input(
+        &self,
+        directory: &str,
+        program: &str,
+        args: &[String],
+        input: &[u8],
+    ) -> Result<()> {
+        self.run_visible(
+            Some(directory),
+            program,
+            args,
+            Stdout::Diagnostics,
+            Some(input),
+        )?;
         Ok(())
     }
 
     /// Keep stdout available as a machine-readable result and stream stderr.
     pub(crate) fn run_with_live_stderr(&self, program: &str, args: &[String]) -> Result<String> {
-        self.run_visible(None, program, args, Stdout::Result)
+        self.run_visible(None, program, args, Stdout::Result, None)
     }
 
     fn run_visible(
@@ -193,9 +211,11 @@ impl Executor {
         program: &str,
         args: &[String],
         stdout: Stdout,
+        input: Option<&[u8]>,
     ) -> Result<String> {
-        let (output, tail) = diagnostics::output(self.command(directory, program, args), stdout)
-            .with_context(|| self.execution_context(program))?;
+        let (output, tail) =
+            diagnostics::output(self.command(directory, program, args), stdout, input)
+                .with_context(|| self.execution_context(program))?;
         if !output.status.success() {
             let details = if tail.is_empty() {
                 "no diagnostic output"

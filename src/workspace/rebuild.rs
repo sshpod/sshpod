@@ -257,17 +257,30 @@ impl<'a> Replacement<'a> {
     }
 }
 
+fn rebuild_target<'a>(
+    config: &'a Config,
+    workspace: &str,
+    provider: &str,
+) -> Result<&'a crate::config::WorkspaceTarget> {
+    let target = config
+        .workspaces
+        .get(workspace)
+        .and_then(|w| w.targets.get(provider))
+        .context("workspace target disappeared")?;
+    ensure!(
+        target.compose.is_none(),
+        "rebuild does not support Compose projects; use sshpod delete {workspace} and then sshpod up {workspace}"
+    );
+    Ok(target)
+}
+
 pub(crate) fn rebuild(store: &Store, workspace: &str, provider: Option<&str>) -> Result<UpResult> {
     validate_name(workspace, "workspace")?;
     let _lock = store.lock()?;
     let mut config = store.load()?;
     let target = resolve_configured_target(&config, workspace, provider)?;
     let executor = Executor::new(&target.provider_name, &target.provider);
-    let saved = config
-        .workspaces
-        .get(workspace)
-        .and_then(|w| w.targets.get(&target.provider_name))
-        .context("workspace target disappeared")?;
+    let saved = rebuild_target(&config, workspace, &target.provider_name)?;
     let result = |operation, diagnostics| UpResult {
         workspace: workspace.to_owned(),
         provider: target.provider_name.clone(),
@@ -318,6 +331,13 @@ pub(crate) fn rebuild(store: &Store, workspace: &str, provider: Option<&str>) ->
         target.devcontainer.as_deref(),
         workspace,
     )?;
+    ensure!(
+        !matches!(
+            project.config().source,
+            crate::devcontainer::ContainerSource::Compose(_)
+        ),
+        "delete the standalone workspace before switching to Compose"
+    );
     ensure_runtime_supported(project.config())?;
     lifecycle::run_host(
         &executor,

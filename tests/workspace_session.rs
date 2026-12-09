@@ -1,3 +1,6 @@
+#[path = "workspace_session/compose.rs"]
+mod compose;
+
 #[path = "workspace_session/session_env.rs"]
 mod session_env;
 

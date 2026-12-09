@@ -9,15 +9,15 @@ use crate::{
     provider::Executor,
 };
 
-struct Checkpoint<'a> {
-    store: &'a Store,
-    config: &'a mut Config,
-    workspace: &'a str,
-    provider: &'a str,
+pub(super) struct Checkpoint<'a> {
+    pub(super) store: &'a Store,
+    pub(super) config: &'a mut Config,
+    pub(super) workspace: &'a str,
+    pub(super) provider: &'a str,
 }
 
 impl Checkpoint<'_> {
-    fn target(&mut self) -> Result<&mut WorkspaceTarget> {
+    pub(super) fn target(&mut self) -> Result<&mut WorkspaceTarget> {
         self.config
             .workspaces
             .get_mut(self.workspace)
@@ -25,7 +25,7 @@ impl Checkpoint<'_> {
             .context("workspace target disappeared")
     }
 
-    fn save(&mut self, next: Option<Hook>) -> Result<()> {
+    pub(super) fn save(&mut self, next: Option<Hook>) -> Result<()> {
         self.target()?.pending_hook = next;
         self.store.save(self.config)
     }

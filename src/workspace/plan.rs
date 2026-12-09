@@ -175,12 +175,7 @@ impl<'a> CreationPlan<'a> {
         rebuild_token: Option<&str>,
     ) -> Result<String> {
         let mut environment = self.environment.clone();
-        environment.extend([
-            ("SSHPOD".into(), "true".into()),
-            ("SSHPOD_WORKSPACE_ID".into(), workspace.into()),
-            ("SSHPOD_WORKSPACE_UID".into(), self.workspace_uid.clone()),
-            ("REMOTE_CONTAINERS".into(), "true".into()),
-        ]);
+        super::environment::add_workspace_markers(&mut environment, workspace, &self.workspace_uid);
         podman::create(
             executor,
             &podman::ContainerSpec {
@@ -259,7 +254,7 @@ fn dockerfile_checksum(executor: &Executor, file: &str) -> Result<String> {
     hex_digest("", &sha.finalize())
 }
 
-fn hex_digest(prefix: &str, bytes: &[u8]) -> Result<String> {
+pub(super) fn hex_digest(prefix: &str, bytes: &[u8]) -> Result<String> {
     use std::fmt::Write;
     let mut value = String::with_capacity(prefix.len() + bytes.len() * 2);
     value.push_str(prefix);

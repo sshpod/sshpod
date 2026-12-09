@@ -23,7 +23,11 @@ pub(super) enum Stdout {
     Result,
 }
 
-pub(super) fn output(mut command: Command, stdout: Stdout) -> Result<(Output, String)> {
+pub(super) fn output(
+    mut command: Command,
+    stdout: Stdout,
+    input: Option<&[u8]>,
+) -> Result<(Output, String)> {
     let (reader, writer) = io::pipe().context("open provisioning diagnostics pipe")?;
     if matches!(stdout, Stdout::Diagnostics) {
         command.stdout(OwnedFd::from(
@@ -39,7 +43,10 @@ pub(super) fn output(mut command: Command, stdout: Stdout) -> Result<(Output, St
         let drain = thread::Builder::new()
             .spawn_scoped(scope, move || relay(reader, finished))
             .context("start provisioning diagnostics reader")?;
-        let output = command.output();
+        let output = match input {
+            Some(bytes) => output_with_input(&mut command, bytes),
+            None => command.output().context("wait for provider command"),
+        };
         drop(command);
         finished.store(true, Ordering::Relaxed);
         let tail = drain
@@ -47,6 +54,21 @@ pub(super) fn output(mut command: Command, stdout: Stdout) -> Result<(Output, St
             .map_err(|_| anyhow::anyhow!("provisioning diagnostics reader terminated"))?;
         Ok((output?, tail))
     })
+}
+
+fn output_with_input(command: &mut Command, input: &[u8]) -> Result<Output> {
+    let mut child = command.stdin(Stdio::piped()).spawn()?;
+    let written = child
+        .stdin
+        .take()
+        .context("open command input")
+        .and_then(|mut stdin| stdin.write_all(input).context("send command input"));
+    let output = child.wait_with_output()?;
+    // A failing process can close stdin before reporting its own error.
+    if output.status.success() {
+        written?;
+    }
+    Ok(output)
 }
 
 fn relay(mut reader: PipeReader, finished: &AtomicBool) -> String {

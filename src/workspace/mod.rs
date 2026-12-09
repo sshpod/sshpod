@@ -1,5 +1,6 @@
 //! Coordinate workspace operations across source, project, and runtime phases.
 
+mod compose;
 mod dotfiles;
 mod environment;
 mod features;
@@ -47,7 +48,7 @@ use anyhow::{Context, Result, ensure};
 
 use crate::{
     config::{Config, Store, WorkspaceTarget},
-    devcontainer::Diagnostic,
+    devcontainer::{ContainerSource, Diagnostic},
     podman,
     provider::{Executor, Provider, validate_name},
 };
@@ -115,6 +116,20 @@ pub(crate) fn up(
     ensure_runtime_supported(project.config())?;
     executor.progress(format_args!("Checking Podman availability"));
     podman::check_available(&executor)?;
+    if let ContainerSource::Compose(compose) = &project.config().source {
+        return compose::start(
+            store,
+            &mut config,
+            &executor,
+            workspace_name,
+            &project,
+            compose,
+        );
+    }
+    ensure!(
+        compose_state(&config, workspace_name, &target.provider_name).is_none(),
+        "workspace is bound to a Compose project; restore its Compose configuration or delete the workspace before changing source type"
+    );
     startup::start_project(store, &mut config, &executor, workspace_name, &project)
 }
 
@@ -132,11 +147,26 @@ pub(crate) fn down(
     executor.progress(format_args!("Checking the workspace container"));
     podman::check_available(&executor)?;
     let container = container_name(workspace_name, &target.provider_name);
+    let already_stopped =
+        if let Some(state) = compose_state(&config, workspace_name, &target.provider_name) {
+            compose::stop(&executor, workspace_name, state)?
+        } else {
+            stop_container(&executor, workspace_name, &container)?
+        };
+    Ok(DownResult {
+        workspace: workspace_name.to_owned(),
+        provider: target.provider_name,
+        container,
+        already_stopped,
+    })
+}
+
+fn stop_container(executor: &Executor, workspace_name: &str, container: &str) -> Result<bool> {
     let current =
-        podman::managed_container(&executor, &container, workspace_name)?.with_context(|| {
+        podman::managed_container(executor, container, workspace_name)?.with_context(|| {
             format!(
                 "workspace {workspace_name:?} has no container on provider {:?}",
-                target.provider_name
+                executor.provider_name()
             )
         })?;
     let already_stopped = current.is_stopped();
@@ -147,14 +177,23 @@ pub(crate) fn down(
             current.status
         );
         executor.progress(format_args!("Stopping the container"));
-        podman::stop(&executor, &current.id)?;
+        podman::stop(executor, &current.id)?;
     }
-    Ok(DownResult {
-        workspace: workspace_name.to_owned(),
-        provider: target.provider_name,
-        container,
-        already_stopped,
-    })
+    Ok(already_stopped)
+}
+
+fn compose_state<'a>(
+    config: &'a Config,
+    workspace: &str,
+    provider: &str,
+) -> Option<&'a crate::config::ComposeState> {
+    config
+        .workspaces
+        .get(workspace)?
+        .targets
+        .get(provider)?
+        .compose
+        .as_ref()
 }
 
 fn resolve_up_target(
@@ -316,6 +355,7 @@ fn insert_target(
                 devcontainer: None,
                 pending_hook: None,
                 rebuild: None,
+                compose: None,
             },
         );
 }

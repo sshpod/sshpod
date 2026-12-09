@@ -86,6 +86,8 @@ pub(crate) struct WorkspaceTarget {
     pub(crate) pending_hook: Option<Hook>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) rebuild: Option<RebuildJournal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) compose: Option<ComposeState>,
 }
 
 impl WorkspaceTarget {
@@ -99,6 +101,34 @@ impl WorkspaceTarget {
             "workspace {workspace:?} on provider {provider:?} has an unfinished sync from sshpod 0.2.0; finish it with that version from its original local checkout or choose a different workspace name"
         );
         Ok(())
+    }
+}
+
+/// The private Compose project used for one workspace target.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ComposeState {
+    pub(crate) project: String,
+    pub(crate) file: String,
+    pub(crate) fingerprint: String,
+}
+
+impl ComposeState {
+    fn is_valid(&self) -> bool {
+        let token = self.project.strip_prefix("sshpod-");
+        let valid_hex = |value: &str, length| {
+            value.len() == length
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        token.is_some_and(|value| valid_hex(value, 32))
+            && self
+                .fingerprint
+                .strip_prefix("compose-v1:")
+                .is_some_and(|value| valid_hex(value, 64))
+            && Path::new(&self.file).is_absolute()
+            && !self.file.chars().any(char::is_control)
     }
 }
 
@@ -177,6 +207,10 @@ impl Config {
                         "workspace {name:?} has invalid legacy sync state on provider {provider:?}"
                     );
                 }
+                ensure!(
+                    target.compose.as_ref().is_none_or(ComposeState::is_valid),
+                    "workspace {name:?} has invalid Compose state on provider {provider:?}"
+                );
                 if let Some(rebuild) = &target.rebuild {
                     let valid_id =
                         |id: &str| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit());

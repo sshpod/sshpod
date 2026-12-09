@@ -16,7 +16,9 @@ pub(crate) fn delete(store: &Store, workspace: &str, provider: Option<&str>) -> 
     super::rebuild::require_idle(&config, workspace, &target.provider_name)?;
     let name = container_name(workspace, &target.provider_name);
     executor.progress(format_args!("Checking the workspace container"));
-    if let Some(container) = podman::managed_container(&executor, &name, workspace)? {
+    if let Some(state) = super::compose_state(&config, workspace, &target.provider_name) {
+        super::compose::delete(&executor, workspace, state)?;
+    } else if let Some(container) = podman::managed_container(&executor, &name, workspace)? {
         executor.progress(format_args!("Removing the container"));
         podman::remove(&executor, &container.id)?;
     }

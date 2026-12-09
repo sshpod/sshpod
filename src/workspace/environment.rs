@@ -7,6 +7,19 @@ use crate::{
 use anyhow::{Result, bail, ensure};
 use std::{collections::BTreeMap, path::Path};
 
+pub(super) fn add_workspace_markers(
+    environment: &mut BTreeMap<String, String>,
+    workspace: &str,
+    uid: &str,
+) {
+    environment.extend([
+        ("SSHPOD".into(), "true".into()),
+        ("SSHPOD_WORKSPACE_ID".into(), workspace.into()),
+        ("SSHPOD_WORKSPACE_UID".into(), uid.into()),
+        ("REMOTE_CONTAINERS".into(), "true".into()),
+    ]);
+}
+
 pub(super) fn substituted_workspace_folder(
     executor: &Executor,
     config: &NormalizedDevContainer,

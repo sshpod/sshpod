@@ -28,6 +28,7 @@ fn supported_user_namespace(args: &[String]) -> bool {
 pub(super) fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
     let mut unsupported = Vec::new();
 
+    let compose = matches!(config.source, ContainerSource::Compose(_));
     match &config.source {
         ContainerSource::Image(_) => {}
         ContainerSource::Build(build) => {
@@ -35,14 +36,26 @@ pub(super) fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Resul
                 unsupported.push("unknown legacy build options");
             }
         }
-        ContainerSource::Compose(_) => unsupported.push("dockerComposeFile"),
+        ContainerSource::Compose(_) => {
+            if !config.features.declarations.is_empty() {
+                unsupported.push("features with Compose");
+            }
+            if config.workspace.mount.is_some() || !config.workspace.mounts.is_empty() {
+                unsupported.push("Dev Container mounts with Compose (use Compose volumes)");
+            }
+            if config.runtime.override_command == Some(true) {
+                unsupported.push("overrideCommand=true with Compose");
+            }
+        }
         ContainerSource::Unspecified => unsupported.push("an image or Dockerfile source"),
     }
 
-    if !supported_user_namespace(&config.runtime.run_args) {
+    if !supported_user_namespace(&config.runtime.run_args)
+        || (compose && !config.runtime.run_args.is_empty())
+    {
         unsupported.push("runArgs");
     }
-    if config.runtime.override_command == Some(false) {
+    if !compose && config.runtime.override_command == Some(false) {
         unsupported.push("overrideCommand=false");
     }
     if config.explicitly_set.contains("shutdownAction") {

@@ -5,11 +5,13 @@ compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
 ## Unreleased
+
+- Start and manage single-file Compose workspaces on local and SSH providers.
+- Print workspace and provider inspection as JSON.
 - Set one-time environment overrides for shell and exec sessions.
 - Opt in to agent forwarding in generated OpenSSH entries.
 - Generate an OpenSSH host entry and relay to a workspace SSH server.
 - Run personal dotfiles installers as a resumable workspace setup step.
-
 - Accept positional Git URLs and select refs for new SSH checkouts.
 - Expose sshpod workspace identity in new containers on local and SSH providers.
 - Label workspace progress with color-coded levels and ISO 8601 timestamps.

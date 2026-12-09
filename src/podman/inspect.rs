@@ -33,6 +33,7 @@ pub(crate) struct ManagedContainer {
     pub(crate) folder: Option<String>,
     pub(crate) has_devcontainer_metadata: bool,
     pub(crate) rebuild_token: Option<String>,
+    pub(crate) compose_project: Option<String>,
 }
 
 impl ManagedContainer {
@@ -118,6 +119,7 @@ fn inspect(
         folder: labels.remove("sshpod.folder"),
         has_devcontainer_metadata: labels.contains_key("devcontainer.metadata"),
         rebuild_token,
+        compose_project: labels.remove("com.docker.compose.project"),
     }))
 }
 

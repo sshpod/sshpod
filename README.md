@@ -122,16 +122,17 @@ SSH login differs from your local username, use `--host user@address`.
 ```sh
 sshpod provider add sandbox --type ssh --host sandbox
 
-sshpod up myproject --provider sandbox --repo https://github.com/your-org/your-project.git
+sshpod up https://github.com/your-org/myproject.git --provider sandbox
 sshpod status myproject --provider sandbox
 sshpod ssh myproject --provider sandbox
 ```
 
 On the first start, sshpod clones the repository on `sandbox` and discovers the
 Dev Container configuration there. The remote host needs read access to the
-repository. For private repositories, use an SSH URL or set up a Git credential
-helper on the provider. From a local clone, you can omit `--repo` to use its
-`remote.origin.url`.
+repository. The URL supplies the workspace name. Use `--name` to override it
+or `--ref` to select a branch, tag, or commit. For private repositories, use an
+SSH URL or set up a Git credential helper on the provider. From a local clone,
+`sshpod up myproject --provider sandbox` can infer the URL from `remote.origin.url`.
 Later starts reuse the remote checkout and its local edits. Use Git to pull or
 push changes from the workspace. SSH options, identities,
 proxy jumps, and hostnames remain in `~/.ssh/config`; sshpod invokes the system
@@ -280,7 +281,8 @@ The command surface is intentionally small:
 
 ```text
 sshpod [list]
-sshpod up <workspace> [--provider <name>] [--config <path>] [--repo <url>]
+sshpod up <workspace> [--provider <name>] [--config <path>] [--repo <url>] [--ref <ref>]
+sshpod up <git-url> [--provider <name>] [--config <path>] [--name <workspace>] [--ref <ref>]
 sshpod down <workspace> [--provider <name>]
 sshpod rebuild <workspace> [--provider <name>]
 sshpod delete <workspace> [--provider <name>]
@@ -378,6 +380,8 @@ so the runtime planner can apply the specification's path semantics later.
 
 ### Runtime support
 
+- Use [Compose workspaces](docs/compose.md) with a selected service and one
+  Compose file on a local or SSH Podman provider.
 - Use an image with `/bin/sh` and `sleep`, or build a Dockerfile with a
   configuration-relative path and context. Dockerfile builds support
   `build.args` and `build.target`. sshpod uses the resulting image ID.
@@ -505,7 +509,7 @@ interrupted, run the same rebuild command from the same client configuration
 to recover. It reports whether it restored the old container or finished
 cleaning up an already committed replacement.
 
-Current runtime exclusions include Compose, Feature-defined runtime properties, generic `runArgs`,
+Current runtime exclusions include Feature-defined runtime properties, generic `runArgs`,
 `waitFor`, user UID updates, and environment
 probing. Secrets metadata and unknown extensions remain inert.
 
@@ -536,8 +540,9 @@ workflows.
 
 ## Feature guides
 
-- [JSON output](docs/json-output.md) for scripts and automation.
 - [Git URLs and refs](docs/git-ref.md) for SSH checkouts.
+- [Compose workspaces](docs/compose.md) for development services.
+- [JSON output](docs/json-output.md) for scripts and automation.
 - [Personal dotfiles](docs/dotfiles.md) for shell and editor setup.
 - [OpenSSH and editor access](docs/openssh.md) for a workspace SSH server.
 - [SSH agent forwarding](docs/agent-forwarding.md) for Git and signing in OpenSSH sessions.
