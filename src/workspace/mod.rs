@@ -10,6 +10,7 @@ mod lifecycle;
 mod logs;
 mod plan;
 mod project;
+mod pull;
 mod rebuild;
 mod removal;
 mod runtime;
@@ -28,10 +29,11 @@ use environment::{
 pub(crate) use forward::forward;
 pub(crate) use logs::read_latest_log;
 use project::{Project, load_project};
+pub(crate) use pull::pull;
 pub(crate) use rebuild::rebuild;
 pub(crate) use removal::delete;
 use runtime::ensure_runtime_supported;
-pub(crate) use session::{enter, enter_for_probe, enter_with_environment};
+pub(crate) use session::{enter, enter_with_environment, open_relay, open_shell};
 pub(crate) use source::source_input;
 use source::{checkout_path, infer_source, prepare_source, validate_git_ref};
 pub(crate) use status::{
@@ -63,6 +65,30 @@ pub(crate) struct UpResult {
     pub(crate) operation: &'static str,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) legacy: bool,
+}
+
+impl UpResult {
+    pub(crate) fn emit_diagnostics(&self) {
+        use crate::progress::{self, Level};
+
+        if self.legacy {
+            progress::emit(
+                Level::Warn,
+                format_args!(
+                    "Legacy managed container has no creation fingerprint; compatibility could not be verified."
+                ),
+            );
+        }
+        for diagnostic in &self.diagnostics {
+            progress::emit(
+                Level::Warn,
+                format_args!(
+                    "[{}] {}: {}",
+                    diagnostic.code, diagnostic.path, diagnostic.message
+                ),
+            );
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -112,15 +138,10 @@ pub(crate) fn up(
     )
 }
 
-pub(crate) fn resume_for_attach(
-    store: &Store,
-    workspace: &str,
-    provider: Option<&str>,
-) -> Result<(String, Option<UpResult>)> {
-    validate_name(workspace, "workspace")?;
+fn resume_for_attach(store: &Store, workspace: &str, provider: &str) -> Result<Option<UpResult>> {
     let _lock = store.lock()?;
     let mut config = store.load()?;
-    let target = resolve_configured_target(&config, workspace, provider)?;
+    let target = resolve_configured_target(&config, workspace, Some(provider))?;
     let binding = config
         .workspaces
         .get(workspace)
@@ -132,14 +153,13 @@ pub(crate) fn resume_for_attach(
     let name = container_name(workspace, &target.provider_name);
     let running = podman::managed_container(&executor, &name, workspace)?
         .is_some_and(|container| container.status == "running");
-    let startup = (!running || binding.pending_hook.is_some())
+    (!running || binding.pending_hook.is_some())
         .then(|| {
             crate::progress::timed("Starting", workspace, || {
                 start_target(store, &mut config, workspace, &target, None)
             })
         })
-        .transpose()?;
-    Ok((target.provider_name, startup))
+        .transpose()
 }
 
 fn start_target(

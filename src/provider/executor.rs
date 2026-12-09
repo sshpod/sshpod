@@ -145,6 +145,16 @@ impl Executor {
                     );
                 }
                 args.extend(ssh_args.iter().cloned());
+                // Bound dead transports (including relays with no traffic).
+                // Explicit sshArgs take precedence over these defaults.
+                args.extend(
+                    [
+                        "-oConnectTimeout=10",
+                        "-oServerAliveInterval=15",
+                        "-oServerAliveCountMax=3",
+                    ]
+                    .map(str::to_owned),
+                );
                 args.extend([
                     if tty { "-t" } else { "-T" }.to_owned(),
                     "--".to_owned(),
@@ -442,7 +452,15 @@ mod tests {
         assert_eq!(spec.program, "ssh");
         assert_eq!(
             spec.args,
-            ["-T", "--", "sandbox", "podman create 'name with space'"]
+            [
+                "-oConnectTimeout=10",
+                "-oServerAliveInterval=15",
+                "-oServerAliveCountMax=3",
+                "-T",
+                "--",
+                "sandbox",
+                "podman create 'name with space'"
+            ]
         );
         assert_eq!(shell_quote("a'b"), "'a'\"'\"'b'");
     }

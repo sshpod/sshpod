@@ -8,12 +8,7 @@ use std::{
 use anstream::AutoStream;
 use anyhow::{Context, Result};
 
-use crate::{
-    cli::commands::OPTION_STYLE,
-    config::Store,
-    progress::{self, Level},
-    workspace,
-};
+use crate::{cli::commands::OPTION_STYLE, config::Store, progress, workspace};
 
 /// Start a workspace on one provider.
 ///
@@ -74,7 +69,7 @@ fn write_attach_hint(out: &mut impl Write, workspace: &str, provider: &str) -> i
 }
 
 pub(super) fn report(result: &workspace::UpResult) -> Result<()> {
-    emit_diagnostics(result);
+    result.emit_diagnostics();
     writeln!(
         io::stdout().lock(),
         "Workspace {:?} {} on provider {:?} ({})",
@@ -84,26 +79,6 @@ pub(super) fn report(result: &workspace::UpResult) -> Result<()> {
         result.container
     )
     .context("failed to write workspace result")
-}
-
-pub(super) fn emit_diagnostics(result: &workspace::UpResult) {
-    if result.legacy {
-        progress::emit(
-            Level::Warn,
-            format_args!(
-                "Legacy managed container has no creation fingerprint; compatibility could not be verified."
-            ),
-        );
-    }
-    for diagnostic in &result.diagnostics {
-        progress::emit(
-            Level::Warn,
-            format_args!(
-                "[{}] {}: {}",
-                diagnostic.code, diagnostic.path, diagnostic.message
-            ),
-        );
-    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,106 @@
+# Run as the workspace user with the verified bind mount as the working directory.
+set -eu
+die() {
+    printf '%s\n' "$1" >&2
+    exit 1
+}
+
+# Avoid redirecting worktree/index operations through inherited Git variables.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_NAMESPACE
+unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+export GIT_NO_REPLACE_OBJECTS=1
+command -v git >/dev/null || die 'Install Git in the workspace image to use sshpod pull.'
+[ "$(pwd -P)" = "$1" ] && [ -d .git ] && [ ! -L .git ] ||
+    die 'The verified checkout mount must contain a standalone Git repository.'
+[ "$(git rev-parse --show-toplevel)" = "$1" ] &&
+    [ "$(git rev-parse --absolute-git-dir)" = "$1/.git" ] &&
+    [ "$(git rev-parse --path-format=absolute --git-common-dir)" = "$1/.git" ] ||
+    die 'Git resolved a different checkout or metadata directory.'
+
+umask 077
+lock=.git/sshpod-pull.lock
+mkdir "$lock" 2>/dev/null ||
+    die 'Cannot lock the checkout for sshpod pull. Check permissions and whether another pull is active.'
+private_ref=
+cleanup() {
+    if [ -n "$private_ref" ]; then
+        git update-ref -d "$private_ref" ||
+            printf '%s\n' 'Could not remove the temporary sshpod pull ref.' >&2
+    fi
+    if [ -n "${scratch:-}" ]; then
+        rmdir "$scratch" || printf '%s\n' 'Could not remove the temporary sshpod pull directory.' >&2
+    fi
+    rmdir "$lock" || printf '%s\n' 'Could not remove the sshpod pull lock.' >&2
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+origin_matches() {
+    # Preserve trailing newlines so empty or duplicate values cannot match.
+    actual=$(git config --get-all remote.origin.url && printf '.') &&
+        [ "$actual" = "$(printf '%s\n.' "$expected")" ]
+}
+clean_checkout() {
+    for state in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply sequencer BISECT_START; do
+        [ ! -e ".git/$state" ] || return 1
+    done
+    entries=$(git ls-files -v) || return 1
+    # These flags can hide changes from status.
+    case "
+$entries" in
+        *'
+'[a-zS]' '*) return 1 ;;
+    esac
+    changes=$(git -c core.fsmonitor=false --no-optional-locks status --porcelain=v1 \
+        --untracked-files=all --ignore-submodules=none) &&
+        [ -z "$changes" ]
+}
+
+# Keep the expected URL in a variable so it never appears in diagnostics.
+expected=$2
+origin_matches || die 'Checkout origin does not match the configured Git URL.'
+branch=$(git symbolic-ref --quiet HEAD) || die 'The checkout is detached. Switch to a branch with an upstream.'
+head=$(git rev-parse --verify HEAD) || die 'The checkout has no current commit.'
+case "$branch" in refs/heads/*) ;; *) die 'HEAD must point to a local branch.' ;; esac
+branch_name=${branch#refs/heads/}
+remote_key=branch.$branch_name.remote
+merge_key=branch.$branch_name.merge
+remote=$(git config --get-all "$remote_key") &&
+    merge=$(git config --get-all "$merge_key") &&
+    git check-ref-format "$merge" &&
+    remote_urls=$(git remote get-url --all -- "$remote" 2>/dev/null) ||
+    die 'Configure one upstream branch on a Git remote for the current branch.'
+case "$merge" in refs/heads/*) ;; *) die 'The upstream must be a branch.' ;; esac
+clean_checkout || die 'The checkout is dirty or a Git operation is in progress. Finish it before pulling.'
+
+# Isolate the fetched commit from other processes that write FETCH_HEAD or
+# remote-tracking refs. Git can still update its normal tracking ref.
+scratch=$(mktemp -d .git/sshpod-pull.XXXXXXXX)
+private_ref=refs/sshpod/${scratch##*/}
+git -c core.hooksPath=/dev/null fetch --no-tags --no-write-fetch-head \
+    --no-recurse-submodules -- "$remote" "$merge:$private_ref" >/dev/null 2>&1 ||
+    die 'Could not fetch the upstream branch. Check the remote and Git credentials inside the workspace.'
+next=$(git rev-parse --verify "$private_ref^{commit}") || die 'The fetched branch has no commit.'
+
+advance=no
+if ! git merge-base --is-ancestor "$next" "$head"; then
+    git merge-base --is-ancestor "$head" "$next" ||
+        die 'The checkout has diverged from its upstream. Merge or rebase it manually.'
+    advance=yes
+fi
+[ "$(git symbolic-ref --quiet HEAD)" = "$branch" ] &&
+    [ "$(git rev-parse --verify HEAD)" = "$head" ] &&
+    [ "$(git config --get-all "$remote_key")" = "$remote" ] &&
+    [ "$(git config --get-all "$merge_key")" = "$merge" ] &&
+    [ "$(git remote get-url --all -- "$remote" 2>/dev/null)" = "$remote_urls" ] &&
+    origin_matches && clean_checkout ||
+    die 'The checkout changed during fetch. Inspect your work before retrying.'
+
+if [ "$advance" = no ]; then
+    printf '%s\n' 'The workspace already contains the upstream commit.'
+    exit 0
+fi
+# Keep Git's index/worktree overwrite checks active, including ignored paths.
+git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false \
+    merge --ff-only --no-autostash --no-overwrite-ignore "$next"

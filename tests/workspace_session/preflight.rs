@@ -96,10 +96,13 @@ exit 1
         r#"#!/bin/sh
 [ "$1" = -o ] && [ "$2" = BatchMode=yes ] || exit 99
 while [ "$1" = -o ]; do shift 2; done
-[ "$1" = -i ] && [ "$3" = -T ] && [ "$4" = -- ] && [ "$5" = my-alias ] || exit 99
+[ "$1" = -i ] || exit 99
+shift 2
+while [ "${1#-o}" != "$1" ]; do shift; done
+[ "$1" = -T ] && [ "$2" = -- ] && [ "$3" = my-alias ] || exit 99
 PATH="$HOME/hostbin"
 export PATH
-exec /bin/sh -c "$6"
+exec /bin/sh -c "$4"
 "#,
     )?;
     let output = f

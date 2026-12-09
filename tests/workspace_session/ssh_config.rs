@@ -30,6 +30,7 @@ fn prints_a_host_entry_and_relays_only_to_container_loopback() -> Result<()> {
     let supplied = std::path::PathBuf::from(env!("CARGO_BIN_EXE_sshpod"));
     let canonical = fs::canonicalize(&supplied)?;
     let snippet = String::from_utf8(snippet.stdout)?;
+    assert!(snippet.contains("  ServerAliveInterval 15\n  ServerAliveCountMax 3\n"));
     assert!(snippet.starts_with("Host demo.remote.sshpod\n  ForwardAgent no\n  User developer\n"));
     assert!(
         [supplied, canonical].iter().any(|executable| {

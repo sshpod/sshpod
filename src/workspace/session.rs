@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    checkout_path, container_name, load_project, resolve_configured_target,
-    resolved_remote_environment, substituted_workspace_folder,
+    container_name, resolve_configured_target, resolved_remote_environment,
+    substituted_workspace_folder,
 };
 use crate::{
     config::Store,
@@ -34,45 +34,110 @@ pub(crate) fn enter_with_environment(
     command: Option<&[String]>,
     overrides: BTreeMap<String, Option<String>>,
 ) -> Result<()> {
-    open_session(store, workspace, provider, command, overrides, false)
+    open_session(
+        store,
+        workspace,
+        provider,
+        SessionRequest {
+            command,
+            overrides,
+            ..SessionRequest::default()
+        },
+    )
 }
 
-pub(crate) fn enter_for_probe(
+pub(crate) fn open_relay(
     store: &Store,
     workspace: &str,
     provider: Option<&str>,
     command: &[String],
+    probe: bool,
 ) -> Result<()> {
     open_session(
         store,
         workspace,
         provider,
-        Some(command),
-        BTreeMap::new(),
-        true,
+        SessionRequest {
+            command: Some(command),
+            binary: true,
+            probe,
+            ..SessionRequest::default()
+        },
     )
+}
+
+pub(crate) fn open_shell(
+    store: &Store,
+    workspace: &str,
+    provider: Option<&str>,
+    overrides: BTreeMap<String, Option<String>>,
+    start: bool,
+) -> Result<()> {
+    open_session(
+        store,
+        workspace,
+        provider,
+        SessionRequest {
+            overrides,
+            start,
+            ..SessionRequest::default()
+        },
+    )
+}
+
+#[derive(Default)]
+struct SessionRequest<'a> {
+    command: Option<&'a [String]>,
+    overrides: BTreeMap<String, Option<String>>,
+    probe: bool,
+    start: bool,
+    binary: bool,
 }
 
 fn open_session(
     store: &Store,
     workspace: &str,
     provider: Option<&str>,
-    command: Option<&[String]>,
-    overrides: BTreeMap<String, Option<String>>,
-    probe: bool,
+    request: SessionRequest<'_>,
 ) -> Result<()> {
     validate_name(workspace, "workspace")?;
     let settings = store.load()?;
     let target = resolve_configured_target(&settings, workspace, provider)?;
     super::rebuild::require_idle(&settings, workspace, &target.provider_name)?;
     let executor = Executor::new(&target.provider_name, &target.provider);
-    let executor = if probe {
+    let executor = if request.probe {
         executor.noninteractive()
     } else {
         executor
     };
     let name = container_name(workspace, &target.provider_name);
-    let container = podman::managed_container(&executor, &name, workspace)?.with_context(|| {
+    let pending = if request.start {
+        let binding = settings
+            .workspaces
+            .get(workspace)
+            .and_then(|entry| entry.targets.get(&target.provider_name))
+            .context("workspace target disappeared")?;
+        binding.require_completed_legacy_sync(workspace, &target.provider_name)?;
+        binding.pending_hook.is_some()
+    } else {
+        false
+    };
+    let container = podman::managed_container(&executor, &name, workspace)?;
+    if request.start && (pending || container.as_ref().is_none_or(|c| c.status != "running")) {
+        if let Some(result) = super::resume_for_attach(store, workspace, &target.provider_name)? {
+            result.emit_diagnostics();
+        }
+        return open_session(
+            store,
+            workspace,
+            Some(&target.provider_name),
+            SessionRequest {
+                start: false,
+                ..request
+            },
+        );
+    }
+    let container = container.with_context(|| {
         format!(
             "container {name} is missing; run sshpod up {workspace} --provider {}",
             target.provider_name
@@ -84,14 +149,8 @@ fn open_session(
         container.status,
         target.provider_name
     );
-    let source = checkout_path(&executor, workspace, &target)?;
-    let project = load_project(
-        &executor,
-        &source,
-        None,
-        target.devcontainer.as_deref(),
-        workspace,
-    )?;
+    let project = super::project::load_session_project(&executor, &target, workspace)?;
+    let source = project.root();
     let config = project.config();
     let folder = match container.folder {
         Some(folder) => folder,
@@ -105,9 +164,9 @@ fn open_session(
         &folder,
         workspace,
     )?;
-    env.extend(overrides);
+    env.extend(request.overrides);
     let shell;
-    let command = if let Some(argv) = command {
+    let command = if let Some(argv) = request.command {
         argv
     } else {
         super::lifecycle::run_container(
@@ -129,5 +188,10 @@ fn open_session(
         config.environment.remote_user.as_deref(),
         &env,
         command,
+        if request.binary {
+            podman::SessionIo::Binary
+        } else {
+            podman::SessionIo::Terminal
+        },
     )
 }

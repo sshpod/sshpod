@@ -52,6 +52,7 @@ pub fn new() -> Command {
         .subcommand(session_environment(workspace_command("ssh", "Open a shell in a running workspace", false))
             .arg(Arg::new("start").long("start").action(ArgAction::SetTrue).help("Start or resume the configured target before attaching")))
         .subcommand(workspace_command("logs", "Read the latest local workspace provisioning log", false))
+        .subcommand(workspace_command("pull", "Fast-forward a running SSH workspace checkout", false))
         .subcommand(workspace_command("status", "Inspect a workspace target", false).arg(output_format()))
         .subcommand(workspace_command("delete", "Remove the workspace container and target binding; keep the checkout and volumes", false))
         .subcommand(workspace_command("customizations", "Print project tool customizations as JSON", false)

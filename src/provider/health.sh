@@ -4,6 +4,12 @@ available() {
     command -v "$1" >/dev/null 2>&1
 }
 if [ "$2" = ssh ]; then
+    if available loginctl && uid=$(id -u) && [ "$uid" != 0 ]; then
+        case "$(loginctl show-user "$uid" --property=Linger --value 2>/dev/null)" in
+            yes) printf 'linger\n' ;;
+            no) printf 'linger-disabled\n' ;;
+        esac
+    fi
     for tool in git flock mktemp; do
         if available "$tool"; then printf '%s\n' "$tool"; else printf '%s-failed\n' "$tool"; fi
     done

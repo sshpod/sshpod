@@ -2,7 +2,7 @@
 
 use anyhow::{Result, ensure};
 
-use crate::devcontainer::{ContainerSource, NormalizedDevContainer};
+use crate::devcontainer::{ContainerSource, NormalizedDevContainer, ShutdownAction};
 
 fn supported_user_namespace(args: &[String]) -> bool {
     let [option] = args else {
@@ -92,7 +92,9 @@ pub(super) fn unsupported_settings(
     if !compose && config.runtime.override_command == Some(false) {
         unsupported.push("overrideCommand=false");
     }
-    if config.explicitly_set.contains("shutdownAction") {
+    if config.explicitly_set.contains("shutdownAction")
+        && config.runtime.shutdown_action != Some(ShutdownAction::None)
+    {
         unsupported.push("shutdownAction");
     }
     if config.runtime.init {
@@ -159,6 +161,37 @@ mod tests {
         assert!(super::supported_user_namespace(&[
             "--userns=keep-id:uid=1234,gid=5678".into()
         ]));
+    }
+
+    #[test]
+    fn accepts_explicit_persistent_shutdown_for_image_and_compose() -> anyhow::Result<()> {
+        for (source, action, supported) in [
+            (r#""image":"alpine""#, "none", true),
+            (r#""image":"alpine""#, "stopContainer", false),
+            (
+                r#""dockerComposeFile":"compose.yaml","service":"web","workspaceFolder":"/workspace""#,
+                "none",
+                true,
+            ),
+            (
+                r#""dockerComposeFile":"compose.yaml","service":"web","workspaceFolder":"/workspace""#,
+                "stopCompose",
+                false,
+            ),
+        ] {
+            let input = format!(r#"{{{source},"shutdownAction":"{action}"}}"#);
+            let config = parse_bytes(
+                ConfigOrigin::from_path(PathBuf::from("shutdown.jsonc"), None),
+                input.as_bytes(),
+            )?
+            .validate()?;
+            assert_eq!(
+                ensure_runtime_supported(&config).is_ok(),
+                supported,
+                "{input}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

@@ -154,10 +154,47 @@ repository. The URL supplies the workspace name. Use `--name` to override it
 or `--ref` to select a branch, tag, or commit. For private repositories, use an
 SSH URL or set up a Git credential helper on the provider. From a local clone,
 `sshpod up myproject --provider sandbox` can infer the URL from `remote.origin.url`.
-Later starts reuse the remote checkout and its local edits. Use Git to pull or
-push changes from the workspace. SSH options, identities,
-proxy jumps, and hostnames remain in `~/.ssh/config`; sshpod invokes the system
-`ssh` command and does not implement or duplicate SSH configuration.
+Later starts reuse the remote checkout and its local edits. Run
+`sshpod pull myproject --provider sandbox` to
+[fast-forward a clean checkout](docs/git-ref.md#refresh-an-existing-checkout).
+
+### Keep remote agents running
+
+A running workspace stays up when a client disconnects. You can set
+`"shutdownAction": "none"` explicitly in `devcontainer.json`. Run
+`sshpod down` when you want to stop the workspace and its processes.
+
+For persistent agent sessions inside the container, configure its SSH server
+and add the alias printed by [`sshpod ssh-config`](docs/openssh.md) to Herdr:
+
+```sh
+herdr machine add myproject.sandbox.sshpod
+```
+
+Herdr reconnects to the remote server and running panes after client loss.
+Use the provider's SSH alias when the agents should run on the Podman host
+itself. See [Herdr machine setup](https://herdr.dev/tui/docs/connecting-machines/#add-a-machine)
+for remote setup and authentication.
+
+On systemd providers, `sshpod doctor --provider sandbox` can flag disabled
+[login lingering](docs/preflight.md). Host logout policy can affect rootless
+Podman. A workspace can keep doing work with no attached clients, so sshpod
+leaves it running until explicitly stopped or the provider stops it.
+
+Provider SSH uses the system OpenSSH client. To reuse connections, opt in on
+the provider's alias in your private `~/.ssh/config`:
+
+```sshconfig
+Host sandbox-vm
+    ControlMaster auto
+    ControlPath ~/.ssh/sshpod-%C
+    ControlPersist 60s
+```
+
+Use a shared connection only for a trusted host. It keeps the original
+connection's authentication and agent forwarding settings. Provider commands
+default to a 10-second connect timeout and three unanswered keepalives at
+15-second intervals. Use provider `sshArgs` to override these defaults.
 
 ## Check, diagnose, and troubleshoot
 
@@ -223,7 +260,9 @@ suppresses it, and `ignore` skips the binding. Browser/preview actions require
 an explicit CLI mapping. Command-regex selectors and automatic elevation are
 unsupported. For `elevateIfNeeded` on a restricted port, select an unprivileged
 local port explicitly. Each foreground session allows up to 64 bindings and 64
-active streams. Forwarding starts only on request.
+active streams. If a relay fails, an open foreground forwarder keeps its
+listeners available for new connections. Restart the forwarder after a
+rebuild to point it at the replacement container.
 
 Podman's attached exec stream delivers client-facing EOF when the relay exits.
 If either side closes its write half, socat gives the other side two seconds
@@ -296,8 +335,9 @@ before and after a restart.
 `exec` runs the UTF-8 arguments after `--` directly in the running container.
 It uses the workspace directory and `remoteUser` when configured. The client
 inherits stdin, stdout and stderr and returns the command's exit status. Pipes
-carry binary data. When all three descriptors are terminals, sshpod requests a
-PTY and the terminal handles signals and combines terminal output.
+carry binary data. When stdin and stdout are terminals, sshpod requests a
+PTY even with local stderr redirected. The terminal handles signals and
+combines remote terminal output.
 `sshpod ssh` tries the container's executable `$SHELL`, then Bash, then
 `/bin/sh`. Both commands use an existing, running target by default.
 Use `sshpod ssh demo --provider vm --start` to start an already
@@ -313,7 +353,9 @@ run an SSH server in the container and print a host entry with
 [agent forwarding](docs/agent-forwarding.md).
 
 `status` shows the provider, container, Podman state, checkout path, saved
-configuration and any incomplete setup. `down` stops the same container ID;
+configuration and any incomplete setup. For a running container, it also
+shows the start time, approximate uptime, and Podman's health status when
+available. `down` stops the same container ID, and
 the writable layer, source and volumes survive the next start. Repeated
 `up` reuses a running container. sshpod verifies all three ownership labels
 before entering, starting or stopping an existing container.
@@ -353,6 +395,7 @@ sshpod rebuild <workspace> [--provider <name>]
 sshpod delete <workspace> [--provider <name>]
 sshpod status <workspace> [--provider <name>] [--output text|json]
 sshpod logs <workspace> [--provider <name>]
+sshpod pull <workspace> [--provider <name>]
 
 # Sessions
 sshpod ssh <workspace> [--provider <name>] [--start] [--env <NAME[=VALUE]>]... [--env-file <path>]...

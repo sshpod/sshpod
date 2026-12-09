@@ -24,6 +24,10 @@ fn main() -> Result<()> {
             workspace,
             provider,
         } => cli::actions::delete::execute(&workspace, provider.as_deref()),
+        Action::Pull {
+            workspace,
+            provider,
+        } => cli::actions::pull::execute(&workspace, provider.as_deref()),
         Action::Rebuild {
             workspace,
             provider,

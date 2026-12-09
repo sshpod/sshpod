@@ -3,7 +3,7 @@
 use crate::{
     cli::commands::OPTION_STYLE,
     config::{Hook, Store},
-    workspace::{self, SetupState, Status},
+    workspace::{self, ObservedState, SetupState, Status},
 };
 use anyhow::Result;
 use clap::builder::styling::AnsiColor;
@@ -22,7 +22,18 @@ pub fn execute(workspace: &str, provider: Option<&str>) -> Result<()> {
     let mut out = stdout.lock();
     let setup = setup_hint(workspace, &status);
     let source = super::list::display_source(&status.source);
+    let started = status.started_at.map(|time| time.to_string());
+    let uptime = status.uptime_seconds.map(format_uptime);
+    let health = (status.observed == ObservedState::Running).then_some(
+        status
+            .health
+            .as_deref()
+            .unwrap_or("no health status reported"),
+    );
     let rows = status_rows(workspace, &status, &source)
+        .chain(started.as_deref().map(|value| ("Started at", value)))
+        .chain(uptime.as_deref().map(|value| ("Uptime", value)))
+        .chain(health.map(|value| ("Health", value)))
         .chain(setup.as_deref().map(|value| ("Setup", value)));
     if let Some(presentation) = Presentation::for_stdout(&stdout) {
         let cells: Vec<_> = rows.map(|(field, value)| table_row(field, value)).collect();
@@ -33,6 +44,17 @@ pub fn execute(workspace: &str, provider: Option<&str>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn format_uptime(seconds: i64) -> String {
+    let (days, hours, minutes) = (seconds / 86_400, seconds / 3_600 % 24, seconds / 60 % 60);
+    if days > 0 {
+        format!("{days}d {hours}h {minutes}m")
+    } else if hours > 0 {
+        format!("{hours}h {minutes}m")
+    } else {
+        format!("{minutes}m {}s", seconds % 60)
+    }
 }
 
 /// Include the selected provider so recovery works for workspaces with multiple targets.

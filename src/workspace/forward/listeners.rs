@@ -193,13 +193,18 @@ fn relay_connections(
             Event::Reap => {
                 let mut index = 0;
                 while let Some(peer) = peers.get_mut(index) {
-                    if let Some(status) = peer.child.try_wait()? {
-                        peers.swap_remove(index);
-                        if !status.success() {
-                            writeln!(diagnostics, "Port relay exited with {status}")?;
+                    match peer.child.try_wait() {
+                        Ok(None) => index += 1,
+                        Ok(Some(status)) => {
+                            peers.swap_remove(index);
+                            if !status.success() {
+                                writeln!(diagnostics, "Port relay exited with {status}")?;
+                            }
                         }
-                    } else {
-                        index += 1;
+                        Err(error) => {
+                            peers.swap_remove(index);
+                            writeln!(diagnostics, "Could not reap port relay: {error}")?;
+                        }
                     }
                 }
             }
@@ -212,8 +217,16 @@ fn relay_connections(
                     continue;
                 }
                 let port = ports.get(id).context("unknown forwarding listener")?;
-                let child = executor.stream(&port.command, &socket)?;
-                peers.push(Peer { socket, child });
+                match executor.stream(&port.command, &socket) {
+                    Ok(child) => peers.push(Peer { socket, child }),
+                    Err(error) => {
+                        writeln!(
+                            diagnostics,
+                            "Port relay on {} failed: {error:#}",
+                            port.address
+                        )?;
+                    }
+                }
             }
         }
     }
@@ -238,7 +251,9 @@ fn close_peers(peers: &mut Vec<Peer>) {
 
 #[cfg(test)]
 mod tests {
-    use std::{io::Read, path::PathBuf};
+    use std::{fs, io::Read, os::unix::fs::symlink, path::PathBuf, process::Command};
+
+    use anyhow::ensure;
 
     use super::{
         AtomicBool, Binding, Duration, Event, Executor, Ipv4Addr, Port, Result, Shutdown,
@@ -272,21 +287,30 @@ mod tests {
         Ok(())
     }
 
+    struct TempDirectory(PathBuf);
+
+    impl Drop for TempDirectory {
+        fn drop(&mut self) {
+            let _removed = fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
-    fn relay_streams_binary_data_and_closes_the_peer_on_stop() -> Result<()> {
+    fn relay_recovers_from_spawn_failure_and_streams_binary_data() -> Result<()> {
+        let created = Command::new("mktemp").arg("-d").output()?;
+        ensure!(created.status.success(), "could not create relay fixture");
+        let directory = TempDirectory(PathBuf::from(String::from_utf8(created.stdout)?.trim()));
+        let program = directory.0.join("podman");
         let executor = Executor::new(
             "fixture",
             &Provider::Local {
-                podman: PathBuf::from("/bin/cat"),
+                podman: program.clone(),
             },
         );
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let address = listener.local_addr()?;
-        let mut client = TcpStream::connect(address)?;
-        client.set_read_timeout(Some(Duration::from_secs(3)))?;
-        let (socket, _) = listener.accept()?;
+        let acceptor = listener.try_clone()?;
         let (send, events) = sync_channel(2);
-        send.send(Event::Connection(0, socket))?;
         let ports = [Port {
             listener,
             address,
@@ -297,30 +321,43 @@ mod tests {
         thread::scope(|scope| -> Result<()> {
             let relay = scope.spawn(move || {
                 let mut peers = Vec::new();
+                let mut diagnostics = Vec::new();
                 relay_connections(
                     &events,
                     &AtomicBool::new(false),
                     &executor,
                     &ports,
                     &mut peers,
-                    &mut Vec::new(),
+                    &mut diagnostics,
                 )?;
                 close_peers(&mut peers);
-                Ok::<(), anyhow::Error>(())
+                Ok::<_, anyhow::Error>(diagnostics)
             });
-            let round_trip = (|| -> Result<[u8; 3]> {
+            let connect = || -> Result<TcpStream> {
+                let client = TcpStream::connect(address)?;
+                client.set_read_timeout(Some(Duration::from_secs(3)))?;
+                let (socket, _) = acceptor.accept()?;
+                send.send(Event::Connection(0, socket))?;
+                Ok(client)
+            };
+            let round_trip = (|| -> Result<_> {
+                assert_eq!(connect()?.read(&mut [0])?, 0);
+                symlink("/bin/cat", program)?;
+                let mut client = connect()?;
                 client.write_all(&payload)?;
                 client.shutdown(Shutdown::Write)?;
                 let mut echoed = [0; 3];
                 client.read_exact(&mut echoed)?;
-                Ok(echoed)
+                Ok((client, echoed))
             })();
             let stopped = send.send(Event::Stop);
-            relay
+            let diagnostics = relay
                 .join()
                 .map_err(|_| anyhow::anyhow!("relay thread panicked"))??;
             stopped?;
-            assert_eq!(round_trip?, payload);
+            let (mut client, echoed) = round_trip?;
+            assert!(String::from_utf8(diagnostics)?.contains("could not start port relay"));
+            assert_eq!(echoed, payload);
             assert_eq!(client.read(&mut [0])?, 0);
             Ok(())
         })

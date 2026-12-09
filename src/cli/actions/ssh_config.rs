@@ -128,6 +128,7 @@ pub fn execute_checked(
     if let Some(user) = user {
         writeln!(out, "  User {user}")?;
     }
+    writeln!(out, "  ServerAliveInterval 15\n  ServerAliveCountMax 3")?;
     writeln!(
         out,
         "  ProxyCommand {quoted} ssh-proxy {workspace} --provider {provider} --port {port}"
@@ -187,11 +188,7 @@ pub fn proxy_checked(
         "sshpod-ssh-proxy".into(),
         port.to_string(),
     ];
-    if check {
-        workspace::enter_for_probe(&store, workspace, provider, &command)
-    } else {
-        workspace::enter(&store, workspace, provider, Some(&command))
-    }
+    workspace::open_relay(&store, workspace, provider, &command, check)
 }
 
 #[cfg(test)]

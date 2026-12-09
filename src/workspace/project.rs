@@ -11,7 +11,10 @@ use crate::{
     provider::{Executor, Provider},
 };
 
-use super::{join_path, logs, selection, substitution};
+use super::{
+    ResolvedTarget, checkout_path, join_path, logs, selection, source::checkout_location,
+    substitution,
+};
 
 #[derive(Debug)]
 pub(super) enum Project {
@@ -68,11 +71,40 @@ pub(super) fn load_project(
     persisted: Option<&str>,
     workspace: &str,
 ) -> Result<Project> {
-    let mut project = match executor.provider() {
+    let project = match executor.provider() {
         Provider::Local { .. } => load_local_project(source, requested, persisted),
         Provider::Ssh { .. } => load_remote_project(executor, source, requested, persisted),
+    };
+    resolve_project(executor, project, workspace, Some(source))
+}
+
+pub(super) fn load_session_project(
+    executor: &Executor,
+    target: &ResolvedTarget,
+    workspace: &str,
+) -> Result<Project> {
+    if let (Provider::Ssh { .. }, Some(relative)) = (executor.provider(), &target.devcontainer) {
+        let location = checkout_location(workspace, target);
+        let project = read_remote_project(executor, &location, relative.clone());
+        return resolve_project(executor, project, workspace, None);
     }
-    .inspect_err(|error| {
+    let source = checkout_path(executor, workspace, target)?;
+    load_project(
+        executor,
+        &source,
+        None,
+        target.devcontainer.as_deref(),
+        workspace,
+    )
+}
+
+fn resolve_project(
+    executor: &Executor,
+    project: Result<Project>,
+    workspace: &str,
+    original_source: Option<&str>,
+) -> Result<Project> {
+    let mut project = project.inspect_err(|error| {
         logs::record_failure(match error.downcast_ref::<DevContainerError>() {
             Some(DevContainerError::Parse { .. }) => {
                 "Could not parse the Dev Container configuration"
@@ -83,14 +115,19 @@ pub(super) fn load_project(
             _ => "Could not locate or read the Dev Container configuration",
         });
     })?;
-    let config = match &mut project {
-        Project::Local { config, .. } | Project::Remote { config, .. } => config,
+    let (source, config) = match &mut project {
+        Project::Local { root, config, .. } => (root.to_string_lossy(), config),
+        Project::Remote { root, config, .. } => (std::borrow::Cow::Borrowed(root.as_str()), config),
     };
-    substitution::resolve_project_fields(config, executor, source, workspace).inspect_err(
-        |_| {
-            logs::record_failure("Could not resolve variables in the Dev Container configuration");
-        },
-    )?;
+    substitution::resolve_project_fields(
+        config,
+        executor,
+        original_source.unwrap_or(&source),
+        workspace,
+    )
+    .inspect_err(|_| {
+        logs::record_failure("Could not resolve variables in the Dev Container configuration");
+    })?;
     Ok(project)
 }
 
@@ -129,28 +166,49 @@ fn load_remote_project(
     persisted: Option<&str>,
 ) -> Result<Project> {
     let relative = if let Some(path) = requested.or(persisted) {
-        ensure!(
-            matches!(
-                path,
-                devcontainer::PRIMARY_CONFIG | devcontainer::ROOT_CONFIG
-            ) || is_nested_config_path(path),
-            "selected Dev Container configuration must be a workspace-relative discovery path"
-        );
-        let probe = executor.run_status_in(Some(source), "test", &["-f".into(), path.into()])?;
-        ensure!(
-            probe.status.success(),
-            "cannot read selected Dev Container configuration {path:?} on provider {:?} ({}); use --config to select another",
-            executor.provider_name(),
-            probe.status
-        );
         path.to_owned()
     } else {
         let candidates = remote_config_candidates(executor, source)?;
         ensure_config_candidates(&candidates, source)?;
         selection::choose_config(source, &candidates, None, None)?.path
     };
+    read_remote_project(executor, source, relative)
+}
+
+fn read_remote_project(executor: &Executor, source: &str, relative: String) -> Result<Project> {
+    ensure!(
+        matches!(
+            relative.as_str(),
+            devcontainer::PRIMARY_CONFIG | devcontainer::ROOT_CONFIG
+        ) || is_nested_config_path(&relative),
+        "selected Dev Container configuration must be a workspace-relative discovery path"
+    );
+    // Resolve the login-relative checkout and read the saved config in one
+    // SSH invocation. NUL separates the root from the JSONC document.
+    let result = executor
+        .run(
+            "/bin/sh",
+            &[
+                "-c".into(),
+                r#"case "$1" in
+    /*) root=$1 ;;
+    *) home=$(pwd -P) && root=${home%/}/$1 || exit 1 ;;
+esac
+file=${root%/}/$2
+test -f "$file" && printf '%s\000' "$root" && exec cat -- "$file""#.into(),
+                "sshpod-config".into(),
+                source.into(),
+                relative.clone(),
+            ],
+        )
+        .with_context(|| format!(
+            "cannot read selected Dev Container configuration {relative:?} on provider {:?}; use --config to select another",
+            executor.provider_name(),
+        ))?;
+    let (source, contents) = result
+        .split_once('\0')
+        .context("missing checkout root in configuration response")?;
     let path = join_path(source, &relative);
-    let contents = executor.run("cat", &["--".into(), path.clone()])?;
     let origin = ConfigOrigin::from_path(PathBuf::from(&path), Some(PathBuf::from(source)));
     let config = devcontainer::parse_bytes(origin, contents.as_bytes())?.validate()?;
     let config_directory = Path::new(&path)

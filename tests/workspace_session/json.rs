@@ -8,6 +8,50 @@ use serde_json::Value;
 use super::Fixture;
 
 #[test]
+fn reports_remote_health_and_uptime_only_for_a_running_container() -> Result<()> {
+    let f = Fixture::new()?;
+    let podman = f.0.join("custom podman");
+    let script = fs::read_to_string(&podman)?.replace(
+        r#""State":{"Status":"%s"}"#,
+        r#""State":{"Status":"%s","StartedAt":"2025-12-01T03:04:05Z","HealthStatus":"unhealthy"}"#,
+    );
+    super::script(&podman, &script)?;
+    let status = |state| -> Result<Value> {
+        let output = f
+            .command("remote")
+            .env("STATE", state)
+            .args(["status", "demo", "--provider", "remote", "--output", "json"])
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let running = status("running")?;
+    assert_eq!(
+        running.get("started_at").and_then(Value::as_str),
+        Some("2025-12-01T03:04:05Z")
+    );
+    assert_eq!(
+        running.get("health").and_then(Value::as_str),
+        Some("unhealthy")
+    );
+    assert!(
+        running
+            .get("uptime_seconds")
+            .and_then(Value::as_i64)
+            .is_some_and(|secs| secs > 0)
+    );
+    let stopped = status("exited")?;
+    for key in ["started_at", "uptime_seconds", "health"] {
+        assert_eq!(stopped.get(key), Some(&Value::Null));
+    }
+    Ok(())
+}
+
+#[test]
 fn prints_structured_inspection_results_and_redacts_repository_credentials() -> Result<()> {
     let f = Fixture::new()?;
     let settings = f.0.join("sshpod/config.yaml");

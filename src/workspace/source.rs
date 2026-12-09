@@ -91,15 +91,25 @@ pub(super) fn checkout_path(
     workspace: &str,
     target: &ResolvedTarget,
 ) -> Result<String> {
+    let location = checkout_location(workspace, target);
     if matches!(target.provider, Provider::Ssh { .. }) && is_git_source(&target.source) {
         let home = executor.run("pwd", &["-P".into()])?;
-        return Ok(format!(
-            "{home}/.local/share/sshpod/workspaces/{}-{}",
+        return Ok(super::join_path(&home, &location));
+    }
+    Ok(location)
+}
+
+/// Managed clones are anchored to the SSH login directory, just like the
+/// provisioning path. A reader can resolve this relative path on the host.
+pub(super) fn checkout_location(workspace: &str, target: &ResolvedTarget) -> String {
+    if matches!(target.provider, Provider::Ssh { .. }) && is_git_source(&target.source) {
+        return format!(
+            ".local/share/sshpod/workspaces/{}-{}",
             sanitize(workspace),
             sanitize(&target.provider_name)
-        ));
+        );
     }
-    Ok(target.source.clone())
+    target.source.clone()
 }
 
 pub(super) fn prepare_source(

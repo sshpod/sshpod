@@ -1,4 +1,7 @@
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    path::{Component, Path},
+};
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -15,9 +18,11 @@ struct Inspection {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
 struct State {
-    #[serde(rename = "Status")]
     status: String,
+    started_at: Option<String>,
+    health_status: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -29,6 +34,8 @@ struct Config {
 pub(crate) struct ManagedContainer {
     pub(crate) id: String,
     pub(crate) status: String,
+    pub(crate) started_at: Option<String>,
+    pub(crate) health: Option<String>,
     pub(crate) fingerprint: Option<String>,
     pub(crate) folder: Option<String>,
     pub(crate) has_devcontainer_metadata: bool,
@@ -72,7 +79,12 @@ fn inspect(
 ) -> Result<Option<ManagedContainer>> {
     // Avoid transferring the container environment and unrelated inspect data
     // over SSH for status and ownership checks.
-    let format = r#"[{"Id":{{json .ID}},"State":{"Status":{{json .State.Status}}},"Config":{"Labels":{{json .Config.Labels}}}}]"#;
+    let format = concat!(
+        r#"[{"Id":{{json .ID}},"State":{"Status":{{json .State.Status}},"#,
+        r#""StartedAt":{{json .State.StartedAt}},"#,
+        r#""HealthStatus":{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}},"#,
+        r#""Config":{"Labels":{{json .Config.Labels}}}}]"#,
+    );
     let output = executor.run_status(
         &executor.provider().podman(),
         &[
@@ -115,6 +127,11 @@ fn inspect(
     Ok(Some(ManagedContainer {
         id: inspection.id,
         status: inspection.state.status,
+        started_at: inspection.state.started_at,
+        health: inspection
+            .state
+            .health_status
+            .filter(|status| !status.is_empty()),
         fingerprint: labels.remove("sshpod.fingerprint"),
         folder: labels.remove("sshpod.folder"),
         has_devcontainer_metadata: labels.contains_key("devcontainer.metadata"),
@@ -135,4 +152,63 @@ pub(crate) fn environment(executor: &Executor, id: &str) -> Result<Vec<String>> 
         ],
     )?;
     serde_json::from_str(&output).context("invalid Podman container environment")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Mount {
+    #[serde(rename = "Type")]
+    kind: String,
+    source: String,
+    destination: String,
+    #[serde(rename = "RW")]
+    writable: bool,
+}
+
+pub(crate) fn checkout_mount(executor: &Executor, id: &str, source: &str) -> Result<String> {
+    let output = executor.run(
+        &executor.provider().podman(),
+        &[
+            "container".into(),
+            "inspect".into(),
+            "--format".into(),
+            "{{json .Mounts}}".into(),
+            id.into(),
+        ],
+    )?;
+    let mounts: Option<Vec<Mount>> =
+        serde_json::from_str(&output).context("invalid Podman mount inspection")?;
+    verified_checkout_mount(mounts.unwrap_or_default(), source)
+}
+
+fn verified_checkout_mount(mut mounts: Vec<Mount>, source: &str) -> Result<String> {
+    let mut matches = mounts
+        .iter()
+        .enumerate()
+        .filter(|(_, mount)| mount.kind == "bind" && mount.source == source && mount.writable);
+    let (index, mount) = matches
+        .next()
+        .context("container has no writable bind mount for the configured checkout")?;
+    ensure!(
+        matches.next().is_none(),
+        "container has multiple writable mounts for the configured checkout"
+    );
+    let path = Path::new(&mount.destination);
+    ensure!(
+        path.is_absolute()
+            && path.parent().is_some()
+            && path
+                .components()
+                .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
+            && !mount.destination.chars().any(char::is_control),
+        "container checkout mount has an invalid destination"
+    );
+    ensure!(
+        !mounts
+            .iter()
+            .enumerate()
+            .any(|(other, m)| other != index && Path::new(&m.destination).starts_with(path)),
+        "another container mount overlaps the checkout"
+    );
+    Ok(mounts.swap_remove(index).destination)
 }

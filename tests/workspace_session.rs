@@ -16,6 +16,9 @@ mod ssh_config;
 #[path = "workspace_session/dotfiles.rs"]
 mod dotfiles;
 
+#[path = "workspace_session/pull.rs"]
+mod pull;
+
 #[path = "workspace_session/source.rs"]
 mod source;
 
@@ -67,8 +70,11 @@ impl Fixture {
         script(
             &dir.join("ssh"),
             r#"#!/bin/sh
-[ "$1" = "-i" ] && [ "$2" = "identity file" ] && [ "$3" = "-T" ] && [ "$4" = "--" ] && [ "$5" = "my-alias" ] || exit 98
-exec /bin/sh -c "$6"
+[ "$1" = "-i" ] && [ "$2" = "identity file" ] || exit 98
+shift 2
+while [ "${1#-o}" != "$1" ]; do shift; done
+[ "$1" = "-T" ] && [ "$2" = "--" ] && [ "$3" = "my-alias" ] || exit 98
+exec /bin/sh -c "$4"
 "#,
         )?;
         script(

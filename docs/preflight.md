@@ -19,6 +19,10 @@ status if a required check fails. Unavailable prerequisites and optional tools
 such as the Dev Container CLI appear as skipped. Plain `doctor` retains the
 local Podman version check.
 
+On an SSH provider, when `loginctl` reports the non-root account's lingering
+setting, the report includes **Login lingering**. A disabled setting produces
+an advisory because host logout policy can stop rootless Podman.
+
 If the probe times out during a Podman runtime or Compose check, that check
 appears as skipped with an incomplete inspection. The report still records
 the probe failure and preserves any completed checks.

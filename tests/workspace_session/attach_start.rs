@@ -2,9 +2,9 @@
 
 use std::{fs, os::unix::fs::PermissionsExt, process::Output};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
-use super::{Fixture, script};
+use super::{Fixture, fixture_git, script};
 
 fn lifecycle_fixture(config: &str) -> Result<Fixture> {
     let f = Fixture::new()?;
@@ -67,6 +67,57 @@ fn starts_a_stopped_target_and_skips_startup_for_a_ready_target() -> Result<()> 
     let log = stdout(execute(&f, "local", "logs", &[])?)?;
     assert!(log.contains("Finished postStartCommand"));
     assert!(log.contains("Startup completed"));
+    Ok(())
+}
+
+#[test]
+fn warm_git_workspace_attach_uses_three_ssh_invocations() -> Result<()> {
+    let f = lifecycle_fixture(r#"{"image":"alpine","shutdownAction":"none"}"#)?;
+    f.configure_linux_ssh()?;
+    let repo = f.0.join("project");
+    fixture_git(&repo, &["init", "-q"])?;
+    fixture_git(&repo, &["add", ".devcontainer.json"])?;
+    fixture_git(&repo, &["commit", "--no-gpg-sign", "-qm", "Add workspace"])?;
+    let url = "git@example.invalid:org/demo.git";
+    let settings = f.0.join("sshpod/config.yaml");
+    let original = fs::read_to_string(&settings)?;
+    let (providers, _) = original
+        .split_once("workspaces:")
+        .context("missing workspace fixture")?;
+    fs::write(&settings, providers)?;
+    stdout(
+        f.command("remote")
+            .env("GIT_CONFIG_COUNT", "1")
+            .env(
+                "GIT_CONFIG_KEY_0",
+                format!("url.{}.insteadOf", repo.display()),
+            )
+            .env("GIT_CONFIG_VALUE_0", url)
+            .args(["up", "demo", "--provider", "remote", "--repo", url])
+            .output()?,
+    )?;
+
+    let ssh = f.0.join("ssh");
+    let fixture = fs::read_to_string(&ssh)?.replace(
+        r#"exec /bin/sh -c "$4""#,
+        r#"case "$4" in
+    *"container inspect"*) echo inspect ;;
+    *"sshpod-config"*) echo config ;;
+    *"exec -i"*) echo attach ;;
+    *) echo unexpected ;;
+esac >> "$HOME/invocations"
+exec /bin/sh -c "$4""#,
+    );
+    script(&ssh, &fixture)?;
+
+    for options in [&[][..], &["--start"][..]] {
+        fs::write(f.0.join("invocations"), "")?;
+        stdout(execute(&f, "remote", "ssh", options)?)?;
+        assert_eq!(
+            fs::read_to_string(f.0.join("invocations"))?,
+            "inspect\nconfig\nattach\n"
+        );
+    }
     Ok(())
 }
 

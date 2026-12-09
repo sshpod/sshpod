@@ -90,6 +90,9 @@ fn status(name: &str, provider: Option<&str>) -> Result<Value> {
         "git_ref": state.git_ref,
         "pending_hook": state.pending_hook.map(crate::config::Hook::name),
         "setup": setup,
+        "started_at": state.started_at.map(|time| time.to_string()),
+        "uptime_seconds": state.uptime_seconds,
+        "health": state.health,
     }))
 }
 

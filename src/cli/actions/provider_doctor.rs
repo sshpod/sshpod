@@ -25,6 +25,7 @@ struct CheckResult {
 #[serde(rename_all = "lowercase")]
 enum Outcome {
     Pass,
+    Warn,
     Fail,
     Skip,
 }
@@ -33,6 +34,7 @@ impl Outcome {
     const fn label(self) -> &'static str {
         match self {
             Self::Pass => "pass",
+            Self::Warn => "warn",
             Self::Fail => "fail",
             Self::Skip => "skip",
         }
@@ -209,6 +211,19 @@ fn report(
                 .into_iter()
                 .map(|(key, check, detail)| required(key, check, detail)),
         );
+        if has("linger") || has("linger-disabled") {
+            let enabled = has("linger");
+            checks.push(CheckResult {
+                check: "Login lingering",
+                status: if enabled { Outcome::Pass } else { Outcome::Warn },
+                detail: if enabled {
+                    "enabled for the SSH login account"
+                } else {
+                    "disabled; rootless Podman may stop on logout; ask the host admin about loginctl enable-linger"
+                }
+                .into(),
+            });
+        }
     }
     checks.push(row(
         has("devcontainer"),
@@ -257,6 +272,22 @@ fn row(
 #[cfg(test)]
 mod tests {
     use super::{Cow, Outcome, Requirements, report};
+
+    #[test]
+    fn disabled_lingering_warns_without_failing_provider_readiness() {
+        let checks = report(
+            true,
+            "connected\nlinger-disabled\ngit\nflock\nmktemp\nrealpath\nmv\npodman\nruntime-started\nruntime\n",
+            None,
+            Requirements::default(),
+        );
+        assert!(checks.iter().all(|row| row.status != Outcome::Fail));
+        assert!(
+            checks
+                .iter()
+                .any(|row| row.check == "Login lingering" && row.status == Outcome::Warn)
+        );
+    }
 
     #[test]
     fn keeps_ssh_and_tool_results_after_the_runtime_check_times_out() {

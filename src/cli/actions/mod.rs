@@ -11,6 +11,7 @@ pub mod list;
 pub mod logs;
 pub mod provider;
 pub mod provider_doctor;
+pub mod pull;
 pub mod rebuild;
 pub mod session;
 pub mod ssh_config;
@@ -54,6 +55,13 @@ pub enum Action {
     },
     /// Replace a managed workspace container.
     Rebuild {
+        /// Logical workspace name.
+        workspace: String,
+        /// Explicit provider selection, when supplied.
+        provider: Option<String>,
+    },
+    /// Fetch and fast-forward the checkout in a running SSH workspace.
+    Pull {
         /// Logical workspace name.
         workspace: String,
         /// Explicit provider selection, when supplied.

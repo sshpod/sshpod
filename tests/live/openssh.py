@@ -15,6 +15,7 @@ import socket
 import subprocess as sp
 import sys
 import tempfile
+import termios
 import time
 import uuid
 
@@ -47,38 +48,56 @@ def server(args, listen):
                 print(proc.stderr.read().decode(), file=sys.stderr)
 
 
-def tty_shell(args, cwd, env):
+@contextlib.contextmanager
+def terminal(args, cwd, env):
     master, slave = pty.openpty()
     try:
-        with sp.Popen(args, cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
+        try:
+            termios.tcsetwinsize(slave, (24, 80))
+            child = sp.Popen(args, cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=sp.PIPE)
+        finally:
             os.close(slave)
+        with child:
             try:
-                # A real terminal must reach the container. Wait for the shell to
-                # process input before sending the next command.
-                os.write(master, b'test -t 0 && test -t 1 && printf "tty-%s\\n" ready\n')
-                data = b""
-                deadline = time.monotonic() + 20
-                while b"tty-ready" not in data:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(data)
-                    if select.select([master], [], [], 0.2)[0]:
-                        data += os.read(master, 4096)
-                os.write(master, b'printf "wait-%s\\n" started; sleep 30\n')
-                deadline = time.monotonic() + 10
-                data = b""
-                while b"wait-started" not in data:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(data)
-                    if select.select([master], [], [], 0.2)[0]:
-                        data += os.read(master, 4096)
-                os.write(master, b"\x03")
-                os.write(master, b"exit 23\n")
-                assert child.wait(timeout=10) == 23
+                yield master, child
             finally:
                 if child.poll() is None:
                     child.kill()
     finally:
         os.close(master)
+
+
+def expect_terminal(master, marker):
+    data = b""
+    deadline = time.monotonic() + 20
+    while marker not in data:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
+            raise TimeoutError(data)
+        try:
+            data += os.read(master, 4096)
+        except OSError as error:
+            raise RuntimeError(f"Terminal closed before {marker!r}: {data!r}") from error
+
+
+def tty_shell(args, cwd, env):
+    with terminal(args, cwd, env) as (master, child):
+        # Stderr is redirected locally. The command's stdin/stdout must still
+        # be terminals, and the remote PTY must handle control characters.
+        os.write(master, b'test -t 0 && test -t 1 && printf "tty-%s\\n" ready\n')
+        expect_terminal(master, b"tty-ready")
+        os.write(master, b'printf "wait-%s\\n" started; sleep 30\n')
+        expect_terminal(master, b"wait-started")
+        os.write(master, b"\x03")
+        os.write(master, b"exit 23\n")
+        assert child.wait(timeout=10) == 23
+
+
+def disconnect_client(args, cwd, env):
+    with terminal(args, cwd, env) as (master, _):
+        os.write(master, b'printf "checkout-%s\\n" saved > reconnect-marker; printf "client-%s\\n" ready\n')
+        expect_terminal(master, b"client-ready")
+        # The fixture kills the client while the terminal is still attached.
 
 
 def test(binary, root, rust, forward, require_arm64):
@@ -163,6 +182,8 @@ ForceCommand {wrapper}
             "printenv SSHPOD_WORKSPACE_ID > /tmp/sshpod-workspace-id"
         ),
         "workspaceFolder": "/project",
+        "shutdownAction": "none",
+        "mounts": [f"type=volume,source={workspace},target=/fixture-volume"],
         "remoteEnv": {"SIDE": "${localEnv:SSHPOD_FIXTURE_SIDE}"},
     })
     if forward:
@@ -223,12 +244,27 @@ ForceCommand {wrapper}
             result = run(binary, "exec", workspace, "--", "sh", "-c",
                          'cat; printf "%s" "$1" >&2; exit 37', "sh", "two ' $ ; *", input=data)
             assert (result.returncode, result.stdout, result.stderr) == (37, data, b"two ' $ ; *")
-            tty_shell([binary, "ssh", workspace], repo, env)
+            status_args = (binary, "status", workspace, "--output", "json")
+            before = json.loads(ok(*status_args))
+            assert before["container"] == container and before["started_at"], before
+            disconnect_client([binary, "ssh", workspace], repo, env)
+            tty_shell([binary, "ssh", workspace, "--start"], repo, env)
+            reconnected = json.loads(ok(*status_args))
+            assert reconnected["state"] == "running", reconnected
+            assert reconnected["started_at"] == before["started_at"], reconnected
+            assert sp.check_output(["podman", "container", "inspect", "--format", "{{.ID}}", container]).decode().strip() == cid
+            sp.run(["podman", "exec", "--user", "root", cid, "sh", "-c",
+                    "echo volume-persistent > /fixture-volume/data"], check=True)
             ok(binary, "exec", workspace, "--", "sh", "-c",
                'test -z "${SSH_AUTH_SOCK:-}" && echo persistent > /tmp/fixture-data')
             ok(binary, "down", workspace)
             assert b"State: exited" in ok(binary, "status", workspace)
             tty_shell([binary, "ssh", workspace, "--start"], repo, env)
+            restarted = json.loads(ok(*status_args))
+            assert restarted["started_at"] and restarted["started_at"] != before["started_at"], restarted
+            assert sp.check_output(["podman", "container", "inspect", "--format", "{{.ID}}", container]).decode().strip() == cid
+            assert ok(binary, "exec", workspace, "--", "cat", "reconnect-marker") == b"checkout-saved\n"
+            assert ok(binary, "exec", workspace, "--", "cat", "/fixture-volume/data") == b"volume-persistent\n"
             assert ok(binary, "exec", workspace, "--", "cat", "/tmp/fixture-data") == b"persistent\n"
             assert ok(binary, "exec", workspace, "--", "sh", "-c", 'cat ~/.gitconfig') == gitconfig
             if rust:
@@ -262,6 +298,8 @@ ForceCommand {wrapper}
                         cid = entry["Id"]
             if cid:
                 sp.run(["podman", "rm", "-f", cid], check=True, stdout=sp.DEVNULL)
+            if sp.run(["podman", "volume", "exists", workspace]).returncode == 0:
+                sp.run(["podman", "volume", "rm", workspace], check=True, stdout=sp.DEVNULL)
 
 
 if __name__ == "__main__":
@@ -277,4 +315,4 @@ if __name__ == "__main__":
         test(str(args.binary.resolve()), Path(temp), args.rust, args.forward, args.require_arm64)
     if args.forward:
         print("Passed local and OpenSSH TCP forwarding, port conflicts, binary streams and foreground cleanup")
-    print("Passed loopback OpenSSH", "clone,", "terminal, streams, exit status, Git configuration and resume")
+    print("Passed loopback OpenSSH", "clone,", "terminal reconnect, streams, Git configuration and stop/start persistence")

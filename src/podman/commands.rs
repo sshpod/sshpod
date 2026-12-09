@@ -145,6 +145,12 @@ pub(crate) fn exec(
     executor.run_logged(None, &executor.provider().podman(), &args)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum SessionIo {
+    Terminal,
+    Binary,
+}
+
 pub(crate) fn session(
     executor: &Executor,
     container: &str,
@@ -152,10 +158,13 @@ pub(crate) fn session(
     user: Option<&str>,
     environment: &BTreeMap<String, Option<String>>,
     command: &[String],
+    io: SessionIo,
 ) -> Result<()> {
     use std::io::{self, IsTerminal};
     let (program, rest) = command.split_first().context("missing container command")?;
-    let tty = io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal();
+    let tty = matches!(io, SessionIo::Terminal)
+        && io::stdin().is_terminal()
+        && io::stdout().is_terminal();
     let mut args = exec_args(container, folder, user, environment, program, rest);
     args.insert(1, if tty { "-it" } else { "-i" }.to_owned());
     executor.session(&args, tty)

@@ -7,6 +7,7 @@ use crate::{
     provider::{Executor, ProviderUnavailable, validate_name},
 };
 use anyhow::{Context, Result};
+use jiff::Timestamp;
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum ObservedState {
@@ -41,6 +42,9 @@ pub(crate) struct Status {
     pub(crate) setup: SetupState,
     pub(crate) pending_hook: Option<Hook>,
     pub(crate) git_ref: Option<String>,
+    pub(crate) started_at: Option<Timestamp>,
+    pub(crate) uptime_seconds: Option<i64>,
+    pub(crate) health: Option<String>,
 }
 
 /// The next operation needed to finish workspace setup.
@@ -75,15 +79,40 @@ pub(crate) fn status(store: &Store, workspace: &str, provider: Option<&str>) -> 
         .get(workspace)
         .and_then(|w| w.targets.get(&target.provider_name))
         .context("workspace target disappeared")?;
-    let (state, observed, source) = match live_status(&executor, workspace, &container, &target) {
-        Ok(status) => status,
-        Err(error) if error.is::<ProviderUnavailable>() => (
-            "unreachable".into(),
-            ObservedState::Unreachable,
-            target.source.clone(),
-        ),
-        Err(error) => return Err(error),
+    let (current, source, unreachable) =
+        match podman::managed_container(&executor, &container, workspace) {
+            Ok(current) => {
+                let source = match checkout_path(&executor, workspace, &target) {
+                    Ok(path) => path,
+                    Err(error) if error.is::<ProviderUnavailable>() => target.source.clone(),
+                    Err(error) => return Err(error),
+                };
+                (current, source, false)
+            }
+            Err(error) if error.is::<ProviderUnavailable>() => (None, target.source.clone(), true),
+            Err(error) => return Err(error),
+        };
+    let (observed, state) = if unreachable {
+        (ObservedState::Unreachable, "unreachable".to_owned())
+    } else {
+        let observed = observed_container(current.as_ref());
+        let state = current
+            .as_ref()
+            .map_or_else(|| "missing".to_owned(), |c| c.status.clone());
+        (observed, state)
     };
+    let running = current.filter(|c| c.status == "running");
+    let started_at = running.as_ref().and_then(|c| {
+        c.started_at
+            .as_deref()?
+            .parse::<Timestamp>()
+            .ok()
+            .filter(|time| *time > Timestamp::UNIX_EPOCH)
+    });
+    let uptime_seconds = started_at.and_then(|start| {
+        let now = Timestamp::now();
+        (start <= now).then(|| (now - start).as_secs())
+    });
     Ok(Status {
         provider: target.provider_name,
         container,
@@ -94,20 +123,10 @@ pub(crate) fn status(store: &Store, workspace: &str, provider: Option<&str>) -> 
         setup: SetupState::from_target(binding),
         pending_hook: binding.pending_hook,
         git_ref: target.git_ref,
+        started_at,
+        uptime_seconds,
+        health: running.and_then(|c| c.health),
     })
-}
-
-fn live_status(
-    executor: &Executor,
-    workspace: &str,
-    name: &str,
-    target: &super::ResolvedTarget,
-) -> Result<(String, ObservedState, String)> {
-    let current = podman::managed_container(executor, name, workspace)?;
-    let observed = observed_container(current.as_ref());
-    let state = current.map_or_else(|| "missing".to_owned(), |c| c.status);
-    let source = checkout_path(executor, workspace, target)?;
-    Ok((state, observed, source))
 }
 
 pub(crate) fn list(store: &Store) -> Result<Vec<WorkspaceStatus>> {
@@ -137,13 +156,6 @@ fn observe_target(config: &Config, workspace: &str, provider_name: &str) -> Obse
         return ObservedState::Error;
     };
     let executor = Executor::new(provider_name, provider);
-    if let Err(error) = podman::check_available(&executor) {
-        return if error.is::<ProviderUnavailable>() {
-            ObservedState::Unreachable
-        } else {
-            ObservedState::Error
-        };
-    }
     match podman::managed_container(
         &executor,
         &container_name(workspace, provider_name),
