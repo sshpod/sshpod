@@ -541,6 +541,7 @@ workflows.
 - [Personal dotfiles](docs/dotfiles.md) for shell and editor setup.
 - [OpenSSH and editor access](docs/openssh.md) for a workspace SSH server.
 - [SSH agent forwarding](docs/agent-forwarding.md) for Git and signing in OpenSSH sessions.
+- [Session environment overrides](docs/session-environment.md) for local env files and per-command values.
 
 ## Development
 

@@ -71,6 +71,8 @@ pub enum Action {
         provider: Option<String>,
         /// Executable followed by its arguments.
         command: Vec<String>,
+        /// Environment overrides for this session.
+        environment: session::Environment,
     },
     /// Attach to the preferred shell and run the configured attach hook.
     Shell {
@@ -78,6 +80,8 @@ pub enum Action {
         workspace: String,
         /// Explicit provider selection, when supplied.
         provider: Option<String>,
+        /// Environment overrides for this session.
+        environment: session::Environment,
     },
     /// Generate an OpenSSH configuration entry.
     SshConfig {

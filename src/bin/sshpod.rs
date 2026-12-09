@@ -1,13 +1,13 @@
 use anyhow::Result;
-use sshpod::cli;
+use sshpod::cli::{self, actions::Action};
 
 fn main() -> Result<()> {
     let action = cli::start()?;
 
     match action {
-        cli::actions::Action::List => cli::actions::list::execute(),
-        cli::actions::Action::Json(inspection) => cli::actions::json::execute(&inspection),
-        cli::actions::Action::Up {
+        Action::List => cli::actions::list::execute(),
+        Action::Json(inspection) => cli::actions::json::execute(&inspection),
+        Action::Up {
             workspace,
             provider,
             devcontainer,
@@ -20,28 +20,40 @@ fn main() -> Result<()> {
             repo.as_deref(),
             git_ref.as_deref(),
         ),
-        cli::actions::Action::Delete {
+        Action::Delete {
             workspace,
             provider,
         } => cli::actions::delete::execute(&workspace, provider.as_deref()),
-        cli::actions::Action::Rebuild {
+        Action::Rebuild {
             workspace,
             provider,
         } => cli::actions::rebuild::execute(&workspace, provider.as_deref()),
-        cli::actions::Action::Down {
+        Action::Down {
             workspace,
             provider,
         } => cli::actions::down::execute(&workspace, provider.as_deref()),
-        cli::actions::Action::Exec {
+        Action::Exec {
             workspace,
             provider,
             command,
-        } => cli::actions::session::execute(&workspace, provider.as_deref(), &command),
-        cli::actions::Action::Shell {
+            environment,
+        } => cli::actions::session::execute_with_environment(
+            &workspace,
+            provider.as_deref(),
+            Some(&command),
+            &environment,
+        ),
+        Action::Shell {
             workspace,
             provider,
-        } => cli::actions::session::shell(&workspace, provider.as_deref()),
-        cli::actions::Action::SshConfig {
+            environment,
+        } => cli::actions::session::execute_with_environment(
+            &workspace,
+            provider.as_deref(),
+            None,
+            &environment,
+        ),
+        Action::SshConfig {
             workspace,
             provider,
             port,
@@ -54,23 +66,23 @@ fn main() -> Result<()> {
             user.as_deref(),
             forward_agent,
         ),
-        cli::actions::Action::SshProxy {
+        Action::SshProxy {
             workspace,
             provider,
             port,
         } => cli::actions::ssh_config::proxy(&workspace, provider.as_deref(), port),
-        cli::actions::Action::Status {
+        Action::Status {
             workspace,
             provider,
         } => cli::actions::status::execute(&workspace, provider.as_deref()),
-        cli::actions::Action::Customizations {
+        Action::Customizations {
             workspace,
             provider,
             tool,
         } => {
             cli::actions::customizations::execute(&workspace, provider.as_deref(), tool.as_deref())
         }
-        cli::actions::Action::Forward {
+        Action::Forward {
             workspace,
             provider,
             mapping,
@@ -81,8 +93,14 @@ fn main() -> Result<()> {
             mapping.as_deref(),
             close_wait,
         ),
-        cli::actions::Action::ProviderList => cli::actions::provider::list(),
-        cli::actions::Action::ProviderAdd {
+        action => provider_action(action),
+    }
+}
+
+fn provider_action(action: Action) -> Result<()> {
+    match action {
+        Action::ProviderList => cli::actions::provider::list(),
+        Action::ProviderAdd {
             name,
             provider_type,
             host,
@@ -95,7 +113,8 @@ fn main() -> Result<()> {
             podman.as_deref(),
             &ssh_args,
         ),
-        cli::actions::Action::ProviderDelete { name } => cli::actions::provider::delete(&name),
-        cli::actions::Action::Doctor => cli::actions::doctor::execute(),
+        Action::ProviderDelete { name } => cli::actions::provider::delete(&name),
+        Action::Doctor => cli::actions::doctor::execute(),
+        _ => anyhow::bail!("expected a provider action"),
     }
 }

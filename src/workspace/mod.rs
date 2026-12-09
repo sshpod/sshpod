@@ -26,7 +26,7 @@ use project::{Project, load_project};
 pub(crate) use rebuild::rebuild;
 pub(crate) use removal::delete;
 use runtime::ensure_runtime_supported;
-pub(crate) use session::enter;
+pub(crate) use session::{enter, enter_with_environment};
 pub(crate) use source::source_input;
 use source::{
     checkout_path, infer_source, prepare_source, validate_git_ref, validate_network_git_source,

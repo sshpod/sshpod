@@ -37,7 +37,7 @@ pub fn new() -> Command {
             "Stop a workspace without deleting it",
             false,
         ))
-        .subcommand(workspace_command("exec", "Run a command in a running workspace", false)
+        .subcommand(session_environment(workspace_command("exec", "Run a command in a running workspace", false))
             .arg(Arg::new("command").last(true).required(true).num_args(1..).value_name("COMMAND")))
         .subcommand(workspace_command("ssh-config", "Print an OpenSSH entry for an SSH server inside the workspace", false)
             .arg(ssh_port())
@@ -45,7 +45,7 @@ pub fn new() -> Command {
             .arg(Arg::new("user").long("user").value_name("USER").help("OpenSSH login user inside the workspace")))
         .subcommand(workspace_command("ssh-proxy", "Relay an OpenSSH connection to the workspace", false)
             .hide(true).arg(ssh_port()))
-        .subcommand(workspace_command("ssh", "Open a shell in a running workspace", false))
+        .subcommand(session_environment(workspace_command("ssh", "Open a shell in a running workspace", false)))
         .subcommand(workspace_command("status", "Inspect a workspace target", false).arg(output_format()))
         .subcommand(workspace_command("delete", "Remove the workspace container and target binding; keep the checkout and volumes", false))
         .subcommand(workspace_command("customizations", "Print project tool customizations as JSON", false)
@@ -60,6 +60,25 @@ pub fn new() -> Command {
         .subcommand(Command::new("doctor").about(
             "Check that the local Podman CLI can run and report its version",
         ).arg(output_format()))
+}
+
+fn session_environment(command: Command) -> Command {
+    command
+        .arg(
+            Arg::new("env")
+                .long("env")
+                .value_name("NAME[=VALUE]")
+                .action(ArgAction::Append)
+                .help("Set a variable for this session or inherit a named client variable"),
+        )
+        .arg(
+            Arg::new("env-file")
+                .long("env-file")
+                .value_name("PATH")
+                .action(ArgAction::Append)
+                .value_parser(clap::value_parser!(std::path::PathBuf))
+                .help("Read literal NAME=VALUE settings from a local file"),
+        )
 }
 
 fn ssh_port() -> Arg {

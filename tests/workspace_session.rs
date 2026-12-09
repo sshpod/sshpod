@@ -1,3 +1,6 @@
+#[path = "workspace_session/session_env.rs"]
+mod session_env;
+
 #[path = "workspace_session/ssh_config.rs"]
 mod ssh_config;
 

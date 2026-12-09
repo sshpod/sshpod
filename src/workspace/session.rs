@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::{
     checkout_path, container_name, load_project, resolve_configured_target,
     resolved_remote_environment, substituted_workspace_folder,
@@ -21,6 +23,16 @@ pub(crate) fn enter(
     workspace: &str,
     provider: Option<&str>,
     command: Option<&[String]>,
+) -> Result<()> {
+    enter_with_environment(store, workspace, provider, command, BTreeMap::new())
+}
+
+pub(crate) fn enter_with_environment(
+    store: &Store,
+    workspace: &str,
+    provider: Option<&str>,
+    command: Option<&[String]>,
+    overrides: BTreeMap<String, Option<String>>,
 ) -> Result<()> {
     validate_name(workspace, "workspace")?;
     let settings = store.load()?;
@@ -53,7 +65,7 @@ pub(crate) fn enter(
         Some(folder) => folder,
         None => substituted_workspace_folder(&executor, config, &source, workspace)?,
     };
-    let env = resolved_remote_environment(
+    let mut env = resolved_remote_environment(
         &executor,
         &container.id,
         &config.environment.remote,
@@ -61,6 +73,7 @@ pub(crate) fn enter(
         &folder,
         workspace,
     )?;
+    env.extend(overrides);
     let shell;
     let command = if let Some(argv) = command {
         argv

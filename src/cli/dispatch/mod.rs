@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use clap::ArgMatches;
 
 use crate::{
-    cli::actions::{Action, json::Inspection},
+    cli::actions::{Action, json::Inspection, session::Environment},
     workspace,
 };
 
@@ -36,6 +36,7 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             provider: args.get_one::<String>("provider").cloned(),
         }),
         Some(("exec", args)) => Ok(Action::Exec {
+            environment: Environment::from_matches(args),
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
             command: args
@@ -45,6 +46,7 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
                 .collect(),
         }),
         Some(("ssh", args)) => Ok(Action::Shell {
+            environment: Environment::from_matches(args),
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
         }),
