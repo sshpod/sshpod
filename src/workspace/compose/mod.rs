@@ -2,6 +2,8 @@
 
 mod plan;
 
+use std::path::Path;
+
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
@@ -9,11 +11,11 @@ use crate::{
     config::{ComposeState, Config, Hook, Store},
     devcontainer::ComposeConfig,
     podman,
-    provider::Executor,
+    provider::{Executor, Provider},
 };
 
 use super::{
-    Project, UpResult, container_name, lifecycle, new_token,
+    Project, ResolvedTarget, UpResult, container_name, lifecycle, new_token,
     startup::{self, Checkpoint, HookTarget},
 };
 use plan::ComposePlan;
@@ -36,19 +38,34 @@ pub(super) fn start(
         provider,
     };
     let current = podman::managed_container(executor, &name, workspace)?;
-    let saved = checkpoint.target()?.compose.clone();
-    let namespace = project_namespace(&mut checkpoint, saved.as_ref(), current.as_ref())?;
+    let binding = checkpoint.target()?;
+    let saved = binding.compose.clone();
+    let source_key = match project {
+        Project::Local { root, .. } => project_key(workspace, provider, &root.to_string_lossy())?,
+        Project::Remote { .. } => project_key(workspace, provider, &binding.source)?,
+    };
+    let namespace = project_namespace(
+        checkpoint.config,
+        &source_key,
+        saved.as_ref(),
+        current.as_ref(),
+    )?;
     lifecycle::run_host(
         executor,
         &project.root(),
         config.lifecycle.initialize.as_ref(),
     )?;
     let plan = ComposePlan::resolve(executor, project, workspace, compose, &namespace)?;
-    let state = validated_state(
+    let state = ComposeState {
+        project: namespace,
+        file: plan.file,
+        fingerprint: plan.fingerprint,
+        source_key: Some(source_key),
+    };
+    validate_replacement(
         executor,
         workspace,
-        &plan,
-        namespace,
+        &state,
         saved.as_ref(),
         current.as_ref(),
     )?;
@@ -105,7 +122,8 @@ pub(super) fn start(
 }
 
 fn project_namespace(
-    checkpoint: &mut Checkpoint<'_>,
+    config: &Config,
+    source_key: &str,
     saved: Option<&ComposeState>,
     current: Option<&podman::ManagedContainer>,
 ) -> Result<String> {
@@ -117,44 +135,52 @@ fn project_namespace(
         current.is_none(),
         "workspace already has a standalone container; delete it before switching to Compose"
     );
-    let key = project_key(
-        checkpoint.workspace,
-        checkpoint.provider,
-        &checkpoint.target()?.source,
-    )?;
-    match checkpoint.config.retained_compose_projects.get(&key) {
+    match config.retained_compose_projects.get(source_key) {
         Some(project) => Ok(project.clone()),
         None => Ok(format!("sshpod-{}", new_token()?)),
     }
 }
 
-fn validated_state(
+fn validate_replacement(
     executor: &Executor,
     workspace: &str,
-    plan: &ComposePlan,
-    namespace: String,
+    state: &ComposeState,
     saved: Option<&ComposeState>,
     current: Option<&podman::ManagedContainer>,
-) -> Result<ComposeState> {
+) -> Result<()> {
     if let Some(saved) = saved
-        && (saved.file != plan.file || saved.fingerprint != plan.fingerprint)
+        && (saved.file != state.file || saved.fingerprint != state.fingerprint)
     {
         let has_resources = current.is_some()
-            || !podman::project_containers(executor, &namespace, false)?.is_empty();
+            || !podman::project_containers(executor, &state.project, false)?.is_empty();
         ensure!(
             !has_resources,
             "Compose configuration drift for {workspace}; restore the creation settings or run sshpod delete {workspace} --provider {} before creating a replacement",
             executor.provider_name()
         );
     }
-    Ok(ComposeState {
-        project: namespace,
-        file: plan.file.clone(),
-        fingerprint: plan.fingerprint.clone(),
-    })
+    Ok(())
 }
 
-pub(super) fn project_key(workspace: &str, provider: &str, source: &str) -> Result<String> {
+pub(super) fn retention_key(
+    workspace: &str,
+    target: &ResolvedTarget,
+    state: &ComposeState,
+) -> Result<String> {
+    if let Some(key) = &state.source_key {
+        return Ok(key.clone());
+    }
+    // Older bindings did not store the physical source identity. Recover it
+    // if the checkout is still present and keep the historical fallback otherwise.
+    if matches!(target.provider, Provider::Local { .. })
+        && let Ok(root) = Path::new(&target.source).canonicalize()
+    {
+        return project_key(workspace, &target.provider_name, &root.to_string_lossy());
+    }
+    project_key(workspace, &target.provider_name, &target.source)
+}
+
+fn project_key(workspace: &str, provider: &str, source: &str) -> Result<String> {
     let input = serde_json::to_vec(&(workspace, provider, source))?;
     super::plan::hex_digest("", &Sha256::digest(input))
 }

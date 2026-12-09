@@ -2,17 +2,17 @@
 
 use std::{
     io::{self, Read},
-    os::{
-        fd::OwnedFd,
-        unix::{net::UnixStream, process::CommandExt},
-    },
+    os::{fd::OwnedFd, unix::process::CommandExt},
     process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    process::{Pid, Signal, kill_process_group},
+};
 
 const OUTPUT_LIMIT: usize = 4096;
 
@@ -27,7 +27,7 @@ pub(crate) fn run(
     timeout: Duration,
     accept: impl Fn(&[u8]) -> bool,
 ) -> Result<ProbeOutput> {
-    let (mut reader, writer) = UnixStream::pair().context("open probe output stream")?;
+    let (mut reader, writer) = io::pipe().context("open probe output pipe")?;
     let child = command
         .process_group(0)
         .stdout(OwnedFd::from(writer))
@@ -42,7 +42,12 @@ pub(crate) fn run(
         let Some(remaining) = time_left(deadline) else {
             return Ok(timed_out(&output));
         };
-        reader.set_read_timeout(Some(remaining))?;
+        let wait = Timespec::try_from(remaining).context("convert probe timeout")?;
+        match poll(&mut [PollFd::new(&reader, PollFlags::IN)], Some(&wait)) {
+            Ok(0) | Err(rustix::io::Errno::INTR) => continue,
+            Ok(_) => {}
+            Err(error) => return Err(error).context("wait for diagnostic probe output"),
+        }
         match reader.read(&mut buffer) {
             Ok(0) => break,
             Ok(count) => {
@@ -57,14 +62,6 @@ pub(crate) fn run(
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                ) =>
-            {
-                return Ok(timed_out(&output));
-            }
             Err(error) => return Err(error).context("read diagnostic probe output"),
         }
     }

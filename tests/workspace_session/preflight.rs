@@ -207,7 +207,7 @@ fn combined_check_shows_compatibility_and_provider_results() -> Result<()> {
         };
         assert!(report.contains(static_result));
         assert!(report.contains("Provider: local"));
-        assert!(report.contains("pass  Podman runtime"));
+        assert!(report.contains("pass  Podman runtime"), "{report}");
     }
 
     script(&podman, "#!/bin/sh\n[ \"$1\" = --version ]\n")?;
@@ -242,7 +242,8 @@ fn combined_check_requires_tools_only_when_the_project_needs_them() -> Result<()
     )?;
     let output = check()?;
     assert!(!output.status.success());
-    assert!(String::from_utf8(output.stdout)?.contains("fail  Dev Container CLI"));
+    let report = String::from_utf8(output.stdout)?;
+    assert!(report.contains("fail  Dev Container CLI"), "{report}");
     script(&f.0.join("devcontainer"), "#!/bin/sh\nexit 0\n")?;
     assert!(check()?.status.success());
 

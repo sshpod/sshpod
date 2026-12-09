@@ -34,7 +34,10 @@ case "$1 ${2-}" in
     'compose --project-name')
         test "$#" -ge 6
         project="$3"
-        test "$4" = --file && test "$5" = "$PWD/compose.yaml"
+        if [ "$4" != --file ] || [ "$5" != "$(pwd -P)/compose.yaml" ]; then
+            printf '%s\n' 'Compose file argument must use the physical working directory' >&2
+            exit 96
+        fi
         shift 5
         case "$1" in
             --file)
@@ -42,7 +45,10 @@ case "$1 ${2-}" in
                 shift 5
                 test "$*" = '-- app db'
                 if test -f "$HOME/compose-project"; then
-                    test "$project" = "$(cat "$HOME/compose-project")"
+                    if [ "$project" != "$(cat "$HOME/compose-project")" ]; then
+                        printf '%s\n' 'Replacement used a different Compose project namespace' >&2
+                        exit 96
+                    fi
                 fi
                 printf '%s' "$project" > "$HOME/compose-project"
                 cat > "$HOME/compose-override"

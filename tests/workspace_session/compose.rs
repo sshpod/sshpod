@@ -259,3 +259,33 @@ fn selects_a_profiled_primary_with_the_default_services() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn retains_compose_namespace_if_a_symlinked_checkout_is_removed_before_delete() -> Result<()> {
+    let f = fixture()?;
+    let project = f.0.join("project");
+    let link = f.0.join("project-link");
+    std::os::unix::fs::symlink(&project, &link)?;
+    let config = f.0.join("sshpod/config.yaml");
+    let bindings = fs::read_to_string(&config)?;
+    let aliased = bindings.replacen(
+        &format!("source: '{}'", project.display()),
+        &format!("source: '{}'", link.display()),
+        1,
+    );
+    assert_ne!(aliased, bindings);
+    fs::write(config, aliased)?;
+    succeeded(workspace_command(&f, "local", "up", &[])?)?;
+    let original = fs::read_to_string(f.0.join("compose-project"))?;
+    let saved = f.0.join("saved-checkout");
+    fs::rename(&project, &saved)?;
+    succeeded(
+        f.command("local")
+            .args(["delete", "demo", "--provider", "local"])
+            .output()?,
+    )?;
+    fs::rename(saved, &project)?;
+    succeeded(workspace_command(&f, "local", "up", &[])?)?;
+    assert_eq!(fs::read_to_string(f.0.join("compose-project"))?, original);
+    Ok(())
+}

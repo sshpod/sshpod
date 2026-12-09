@@ -119,11 +119,19 @@ pub(crate) struct ComposeState {
     pub(crate) project: String,
     pub(crate) file: String,
     pub(crate) fingerprint: String,
+    // Saved while the checkout still exists so cleanup can retain the same
+    // namespace even after a symlink or its target has been removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source_key: Option<String>,
 }
 
 impl ComposeState {
     fn is_valid(&self) -> bool {
         Self::valid_project(&self.project)
+            && self
+                .source_key
+                .as_deref()
+                .is_none_or(|key| valid_hex(key, 64))
             && self
                 .fingerprint
                 .split_once(':')

@@ -1,6 +1,7 @@
 //! Inspect configured provider prerequisites without running project code.
 
 use std::{
+    borrow::Cow,
     io::{self, Write},
     time::Duration,
 };
@@ -17,7 +18,7 @@ use crate::{
 struct CheckResult {
     check: &'static str,
     status: Outcome,
-    detail: &'static str,
+    detail: Cow<'static, str>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -123,14 +124,23 @@ fn inspect(executor: &Executor, requirements: Requirements) -> Vec<CheckResult> 
     );
     let (output, trouble) = match probe::run(command, Duration::from_secs(10), |_| false) {
         Ok(probe::ProbeOutput::Completed(status, output)) if status.success() => (output, None),
-        Ok(probe::ProbeOutput::Completed(_, output)) => {
-            (output, Some("provider probe exited unsuccessfully"))
+        Ok(probe::ProbeOutput::Completed(_, output)) => (
+            output,
+            Some(Cow::Borrowed("provider probe exited unsuccessfully")),
+        ),
+        Ok(probe::ProbeOutput::TimedOut(output)) => {
+            (output, Some(Cow::Borrowed("provider probe timed out")))
         }
-        Ok(probe::ProbeOutput::TimedOut(output)) => (output, Some("provider probe timed out")),
-        Ok(probe::ProbeOutput::Matched) => {
-            (String::new(), Some("provider probe ended unexpectedly"))
-        }
-        Err(_) => (String::new(), Some("provider probe could not run")),
+        Ok(probe::ProbeOutput::Matched) => (
+            String::new(),
+            Some(Cow::Borrowed("provider probe ended unexpectedly")),
+        ),
+        Err(error) => (
+            String::new(),
+            Some(Cow::Owned(format!(
+                "provider probe could not run: {error:#}"
+            ))),
+        ),
     };
     report(remote, &output, trouble, requirements)
 }
@@ -138,7 +148,7 @@ fn inspect(executor: &Executor, requirements: Requirements) -> Vec<CheckResult> 
 fn report(
     remote: bool,
     output: &str,
-    trouble: Option<&'static str>,
+    trouble: Option<Cow<'static, str>>,
     requirements: Requirements,
 ) -> Vec<CheckResult> {
     let has = |key: &str| output.lines().any(|line| line == key);
@@ -156,9 +166,11 @@ fn report(
                 "authenticated without prompts"
             } else {
                 "check host reachability, trusted host key, and SSH credentials"
-            },
+            }
+            .into(),
         });
     }
+    let finished = trouble.is_none();
     if let Some(detail) = trouble
         && (connected || !remote)
     {
@@ -169,7 +181,7 @@ fn report(
         });
     }
     let required = |key: &str, check, detail| {
-        let completed = connected && (trouble.is_none() || has(&format!("{key}-failed")));
+        let completed = connected && (finished || has(&format!("{key}-failed")));
         row(has(key), completed, false, check, detail)
     };
     checks.push(required(
@@ -193,7 +205,7 @@ fn report(
     }
     checks.push(row(
         has("devcontainer"),
-        connected && (trouble.is_none() || has("devcontainer-failed")),
+        connected && (finished || has("devcontainer-failed")),
         !requirements.features,
         "Dev Container CLI",
         if requirements.features {
@@ -233,20 +245,20 @@ fn row(
     CheckResult {
         check,
         status,
-        detail,
+        detail: detail.into(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, Requirements, report};
+    use super::{Cow, Outcome, Requirements, report};
 
     #[test]
     fn keeps_ssh_and_tool_results_after_the_runtime_check_times_out() {
         let checks = report(
             true,
             "connected\ngit\nflock-failed\nmktemp\nrealpath\nmv\npodman\nruntime-started\n",
-            Some("provider probe timed out"),
+            Some(Cow::Borrowed("provider probe timed out")),
             Requirements::default(),
         );
         for (check, outcome) in [

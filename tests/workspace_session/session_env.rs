@@ -11,6 +11,11 @@ fn applies_literal_session_overrides_without_saving_them() -> Result<()> {
     let f = Fixture::new()?;
     let file = f.0.join("local.env");
     fs::write(&file, "# local settings\nMODE=file\nEXTRA=dollar $HOME\n")?;
+    // Model a host utility that accepts only a single variable name.
+    script(
+        &f.0.join("printenv"),
+        "#!/bin/sh\nexec /usr/bin/printenv \"$1\"\n",
+    )?;
     let podman = f.0.join("custom podman");
     let fixture = fs::read_to_string(&podman)?;
     let remote_check = fixture.replace(
@@ -40,10 +45,9 @@ fn applies_literal_session_overrides_without_saving_them() -> Result<()> {
                 "--env",
                 "CLIENT_ONLY",
                 "--",
-                "printenv",
-                "MODE",
-                "EXTRA",
-                "CLIENT_ONLY",
+                "/bin/sh",
+                "-c",
+                r#"set -u; printf '%s\n' "$MODE" "$EXTRA" "$CLIENT_ONLY""#,
             ])
             .output()?;
         ensure!(
