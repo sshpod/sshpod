@@ -1,3 +1,6 @@
+#[path = "workspace_session/json.rs"]
+mod json;
+
 #[path = "workspace_session/recovery.rs"]
 mod recovery;
 

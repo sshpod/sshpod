@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail};
 use clap::ArgMatches;
 
-use crate::cli::actions::Action;
+use crate::cli::actions::{Action, json::Inspection};
 
 /// Convert parsed command-line arguments into an action.
 ///
@@ -12,6 +12,7 @@ use crate::cli::actions::Action;
 /// Returns an error if the parsed arguments contain no supported subcommand.
 pub fn handler(matches: &ArgMatches) -> Result<Action> {
     match matches.subcommand() {
+        Some(("list", args)) if json(args) => Ok(Action::Json(Inspection::Workspaces)),
         None | Some(("list", _)) => Ok(Action::List),
         Some(("up", arguments)) => workspace_action(arguments, true),
         Some(("down", arguments)) => workspace_action(arguments, false),
@@ -23,6 +24,10 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
         }),
+        Some(("status", args)) if json(args) => Ok(Action::Json(Inspection::Workspace {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+        })),
         Some(("status", args)) => Ok(Action::Status {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
@@ -52,6 +57,7 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             close_wait: args.get_one::<u8>("close-wait").copied(),
         }),
         Some(("provider", arguments)) => provider_action(arguments),
+        Some(("doctor", args)) if json(args) => Ok(Action::Json(Inspection::Doctor)),
         Some(("doctor", _)) => Ok(Action::Doctor),
         Some((name, _)) => bail!("unsupported command: {name}"),
     }
@@ -80,6 +86,7 @@ fn workspace_action(matches: &ArgMatches, up: bool) -> Result<Action> {
 
 fn provider_action(matches: &ArgMatches) -> Result<Action> {
     match matches.subcommand() {
+        Some(("list", args)) if json(args) => Ok(Action::Json(Inspection::Providers)),
         Some(("list", _)) => Ok(Action::ProviderList),
         Some(("add", arguments)) => Ok(Action::ProviderAdd {
             name: required_string(arguments, "name")?,
@@ -96,6 +103,12 @@ fn provider_action(matches: &ArgMatches) -> Result<Action> {
         Some((name, _)) => bail!("unsupported provider command: {name}"),
         None => bail!("no provider command selected"),
     }
+}
+
+fn json(matches: &ArgMatches) -> bool {
+    matches
+        .get_one::<String>("output")
+        .is_some_and(|format| format == "json")
 }
 
 fn required_string(matches: &ArgMatches, name: &str) -> Result<String> {

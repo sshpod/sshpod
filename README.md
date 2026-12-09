@@ -534,6 +534,10 @@ See [runtime support](#runtime-support) for current capabilities and the
 [runtime compatibility matrix](#runtime-compatibility-matrix) for tested
 workflows.
 
+## Feature guides
+
+- [JSON output](docs/json-output.md) for scripts and automation.
+
 ## Development
 
 See the [architecture guide](docs/architecture.md) for module responsibilities,

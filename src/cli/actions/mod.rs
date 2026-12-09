@@ -5,6 +5,7 @@ pub mod delete;
 pub mod doctor;
 pub mod down;
 pub mod forward;
+pub mod json;
 pub mod list;
 pub mod provider;
 pub mod rebuild;
@@ -18,6 +19,8 @@ pub mod up;
 pub enum Action {
     /// Show configured workspaces and their observed state.
     List,
+    /// Write structured JSON for an inspection command.
+    Json(json::Inspection),
     /// Start one workspace target.
     Up {
         /// Logical workspace name.

@@ -57,7 +57,7 @@ fn write_tsv(out: &mut impl Write, workspaces: &[WorkspaceStatus]) -> io::Result
     Ok(())
 }
 
-fn state_label(state: &ObservedState) -> &'static str {
+pub(super) fn state_label(state: &ObservedState) -> &'static str {
     match state {
         ObservedState::Running => "running",
         ObservedState::Stopped => "stopped",
@@ -110,7 +110,7 @@ fn write_table(
     table::write(out, HEADERS, &rows, presentation)
 }
 
-fn display_source(source: &str) -> Cow<'_, str> {
+pub(super) fn display_source(source: &str) -> Cow<'_, str> {
     // Transport URLs may carry credentials. Keep these parts out of the table.
     let trimmed = source.trim_start();
     match trimmed.split_once("://") {

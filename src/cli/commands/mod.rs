@@ -26,7 +26,7 @@ pub fn new() -> Command {
         .long_about("Start and stop development containers from a project's devcontainer.json using local Podman or Podman on an existing SSH host.")
         .color(ColorChoice::Auto)
         .styles(styles())
-        .subcommand(Command::new("list").about("List configured workspaces and their status"))
+        .subcommand(Command::new("list").about("List configured workspaces and their status").arg(output_format()))
         .subcommand(workspace_command("up", "Create or start a workspace", true)
             .arg(Arg::new("repo").long("repo").value_name("URL")
                 .help("Git repository to clone on the SSH provider (defaults to the current checkout's origin)")))
@@ -38,7 +38,7 @@ pub fn new() -> Command {
         .subcommand(workspace_command("exec", "Run a command in a running workspace", false)
             .arg(Arg::new("command").last(true).required(true).num_args(1..).value_name("COMMAND")))
         .subcommand(workspace_command("ssh", "Open a shell in a running workspace", false))
-        .subcommand(workspace_command("status", "Inspect a workspace target", false))
+        .subcommand(workspace_command("status", "Inspect a workspace target", false).arg(output_format()))
         .subcommand(workspace_command("delete", "Remove the workspace container and target binding; keep the checkout and volumes", false))
         .subcommand(workspace_command("customizations", "Print project tool customizations as JSON", false)
             .arg(Arg::new("tool").long("tool").value_name("NAME")))
@@ -51,7 +51,14 @@ pub fn new() -> Command {
         .subcommand(provider_command())
         .subcommand(Command::new("doctor").about(
             "Check that the local Podman CLI can run and report its version",
-        ))
+        ).arg(output_format()))
+}
+
+fn output_format() -> Arg {
+    Arg::new("output")
+        .long("output")
+        .value_parser(["text", "json"])
+        .help("Select human-readable text or JSON output")
 }
 
 fn workspace_command(name: &'static str, about: &'static str, accepts_config: bool) -> Command {
@@ -86,7 +93,11 @@ fn provider_command() -> Command {
         .about("Manage local and SSH providers")
         .subcommand_required(true)
         .arg_required_else_help(true)
-        .subcommand(Command::new("list").about("List configured providers"))
+        .subcommand(
+            Command::new("list")
+                .about("List configured providers")
+                .arg(output_format()),
+        )
         .subcommand(
             Command::new("add")
                 .about("Add a local or SSH provider")

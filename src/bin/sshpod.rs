@@ -6,6 +6,7 @@ fn main() -> Result<()> {
 
     match action {
         cli::actions::Action::List => cli::actions::list::execute(),
+        cli::actions::Action::Json(inspection) => cli::actions::json::execute(&inspection),
         cli::actions::Action::Up {
             workspace,
             provider,
