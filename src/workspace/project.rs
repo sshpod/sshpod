@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
-    devcontainer::{self, ConfigOrigin, NormalizedDevContainer},
+    devcontainer::{self, ConfigOrigin, DevContainerError, NormalizedDevContainer},
     provider::{Executor, Provider},
 };
 
-use super::{join_path, selection, substitution};
+use super::{join_path, logs, selection, substitution};
 
 #[derive(Debug)]
 pub(super) enum Project {
@@ -71,11 +71,26 @@ pub(super) fn load_project(
     let mut project = match executor.provider() {
         Provider::Local { .. } => load_local_project(source, requested, persisted),
         Provider::Ssh { .. } => load_remote_project(executor, source, requested, persisted),
-    }?;
+    }
+    .inspect_err(|error| {
+        logs::record_failure(match error.downcast_ref::<DevContainerError>() {
+            Some(DevContainerError::Parse { .. }) => {
+                "Could not parse the Dev Container configuration"
+            }
+            Some(DevContainerError::Validation(_)) => {
+                "The Dev Container configuration failed validation"
+            }
+            _ => "Could not locate or read the Dev Container configuration",
+        });
+    })?;
     let config = match &mut project {
         Project::Local { config, .. } | Project::Remote { config, .. } => config,
     };
-    substitution::resolve_project_fields(config, executor, source, workspace)?;
+    substitution::resolve_project_fields(config, executor, source, workspace).inspect_err(
+        |_| {
+            logs::record_failure("Could not resolve variables in the Dev Container configuration");
+        },
+    )?;
     Ok(project)
 }
 

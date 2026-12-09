@@ -9,7 +9,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Project, join_path, resolved_container_environment, resolved_mounts,
+    Project, join_path, logs, resolved_container_environment, resolved_mounts,
     substituted_workspace_folder,
 };
 use crate::{
@@ -192,6 +192,7 @@ impl<'a> CreationPlan<'a> {
                     .or(self.keep_id.then_some("--userns=keep-id")),
             },
         )
+        .inspect_err(|_| logs::record_failure("Podman could not create the workspace container"))
     }
 
     pub(super) fn image(&self, executor: &Executor) -> Result<String> {
@@ -213,11 +214,14 @@ impl<'a> CreationPlan<'a> {
                 args,
                 cache_from,
                 options,
-            ),
+            )
+            .inspect_err(|_| logs::record_failure("Podman could not build the workspace image")),
         }?;
         if let Some(features) = &self.features {
             executor.progress(format_args!("Building Dev Container Features"));
-            features.build(executor, &base)
+            features
+                .build(executor, &base)
+                .inspect_err(|_| logs::record_failure("Could not build the Dev Container Features"))
         } else {
             Ok(base)
         }

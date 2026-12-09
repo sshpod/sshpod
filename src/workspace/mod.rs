@@ -176,7 +176,9 @@ fn start_project(
     let executor = Executor::new(&target.provider_name, &target.provider);
     rebuild::require_idle(config, workspace_name, &target.provider_name)?;
     executor.progress(format_args!("Preparing the workspace source"));
-    let source = prepare_source(&executor, workspace_name, target)?;
+    let source = prepare_source(&executor, workspace_name, target).inspect_err(|_| {
+        logs::record_failure("Could not prepare the workspace checkout");
+    })?;
     executor.progress(format_args!("Loading the Dev Container configuration"));
     let project = load_project(
         &executor,
@@ -185,7 +187,9 @@ fn start_project(
         target.devcontainer.as_deref(),
         workspace_name,
     )?;
-    ensure_runtime_supported(project.config())?;
+    ensure_runtime_supported(project.config()).inspect_err(|_| {
+        logs::record_failure("The Dev Container configuration uses unsupported runtime settings");
+    })?;
     executor.progress(format_args!("Checking Podman availability"));
     podman::check_available(&executor)?;
     if let ContainerSource::Compose(compose) = &project.config().source {

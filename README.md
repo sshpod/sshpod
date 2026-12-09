@@ -256,7 +256,8 @@ inherits stdin, stdout and stderr and returns the command's exit status. Pipes
 carry binary data. When all three descriptors are terminals, sshpod requests a
 PTY and the terminal handles signals and combines terminal output.
 `sshpod ssh` tries the container's executable `$SHELL`, then Bash, then
-`/bin/sh`. Use `sshpod ssh demo --provider vm --start` to start an already
+`/bin/sh`. Both commands use an existing, running target by default.
+Use `sshpod ssh demo --provider vm --start` to start an already
 configured target and finish pending setup before attaching. A running target
 with completed setup opens without rerunning startup hooks.
 
@@ -300,6 +301,7 @@ sshpod status <workspace> [--provider <name>]
 sshpod forward <workspace> [--provider <name>] [--close-wait <seconds>] [[LOCAL:]REMOTE]
 sshpod exec <workspace> [--provider <name>] -- <command> [args...]
 sshpod ssh <workspace> [--provider <name>] [--start]
+sshpod ssh-config <workspace> [--provider <name>] [--port <port>] [--user <user>] [--check] [--forward-agent]
 sshpod logs <workspace> [--provider <name>]
 sshpod provider list
 sshpod provider add <name> --type local [--podman <command>]
@@ -375,7 +377,8 @@ OpenSSH argument. Connection flags include `-i`, `-J`, `-F`, `-l`, `-p`
 and selected connection-related `-o` options. For example, use
 `--ssh-arg=-i --ssh-arg=/path/to/identity`. Use an OpenSSH host alias for
 more complex settings. sshpod supplies the destination, command and terminal
-mode. `doctor` checks the local `podman` on PATH.
+mode. `doctor` checks the local `podman` on PATH. Use `doctor --provider <name>`
+to check the configured provider and its prerequisites.
 
 Each target stores its source, selected configuration and, while setup is in
 progress, the next lifecycle hook. An SSH source can be an existing absolute

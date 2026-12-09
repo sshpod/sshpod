@@ -184,15 +184,22 @@ fn report(
         let completed = connected && (finished || has(&format!("{key}-failed")));
         row(has(key), completed, false, check, detail)
     };
+    let runtime_check = |key: &str, check, detail| {
+        let started = connected && has(&format!("{key}-started"));
+        let completed = started && (finished || has(&format!("{key}-failed")));
+        let mut result = row(has(key), completed, false, check, detail);
+        if started && result.status == Outcome::Skip {
+            result.detail = "inspection did not finish".into();
+        }
+        result
+    };
     checks.push(required(
         "podman",
         "Podman CLI",
         "check the configured Podman executable",
     ));
-    checks.push(row(
-        has("runtime"),
-        connected && has("runtime-started"),
-        false,
+    checks.push(runtime_check(
+        "runtime",
         "Podman runtime",
         "run podman info on the provider",
     ));
@@ -215,10 +222,8 @@ fn report(
         },
     ));
     if requirements.compose {
-        checks.push(row(
-            has("compose"),
-            connected && has("compose-started"),
-            false,
+        checks.push(runtime_check(
+            "compose",
             "Podman Compose",
             "install a Podman Compose backend for this project",
         ));
@@ -263,10 +268,11 @@ mod tests {
         );
         for (check, outcome) in [
             ("SSH connection", Outcome::Pass),
+            ("Provider probe", Outcome::Fail),
             ("Git", Outcome::Pass),
             ("flock", Outcome::Fail),
             ("Podman CLI", Outcome::Pass),
-            ("Podman runtime", Outcome::Fail),
+            ("Podman runtime", Outcome::Skip),
         ] {
             assert!(
                 checks
@@ -274,6 +280,46 @@ mod tests {
                     .any(|row| row.check == check && row.status == outcome),
                 "{check}"
             );
+        }
+    }
+
+    #[test]
+    fn distinguishes_interrupted_compose_checks_from_missing_backends() {
+        let requirements = Requirements {
+            compose: true,
+            ..Requirements::default()
+        };
+        let started = "connected\ndevcontainer-failed\npodman\nruntime\ncompose-started\n";
+        for (output, trouble, outcome, detail) in [
+            (
+                started.to_owned(),
+                Some(Cow::Borrowed("provider probe timed out")),
+                Outcome::Skip,
+                "inspection did not finish",
+            ),
+            (
+                format!("{started}compose-failed\n"),
+                None,
+                Outcome::Fail,
+                "install a Podman Compose backend for this project",
+            ),
+            (
+                format!("{started}compose\n"),
+                None,
+                Outcome::Pass,
+                "available",
+            ),
+            (
+                "connected\ndevcontainer-failed\n".to_owned(),
+                None,
+                Outcome::Skip,
+                "prerequisite unavailable",
+            ),
+        ] {
+            let checks = report(false, &output, trouble, requirements);
+            assert!(checks.iter().any(|row| {
+                row.check == "Podman Compose" && row.status == outcome && row.detail == detail
+            }));
         }
     }
 }

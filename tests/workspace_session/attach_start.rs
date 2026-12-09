@@ -105,7 +105,8 @@ fn resumes_failed_setup_and_keeps_secret_hook_output_out_of_offline_logs() -> Re
 
 #[test]
 fn finds_the_log_of_a_first_start_that_failed_before_saving_the_workspace() -> Result<()> {
-    let f = lifecycle_fixture("invalid devcontainer")?;
+    let f =
+        lifecycle_fixture(r#"{"image":"private-config-value","remoteUser":["sensitive-input"]}"#)?;
     let config = f.0.join("sshpod/config.yaml");
     let bindings = fs::read_to_string(&config)?;
     let (providers, _) = bindings
@@ -121,6 +122,9 @@ fn finds_the_log_of_a_first_start_that_failed_before_saving_the_workspace() -> R
     assert!(!fs::read_to_string(config)?.contains("workspaces:"));
     let log = stdout(f.command("local").args(["logs", "demo"]).output()?)?;
     assert!(log.contains("Loading the Dev Container configuration"));
+    assert!(log.contains("Could not parse the Dev Container configuration"));
     assert!(log.contains("Startup failed"));
+    assert!(!log.contains("private-config-value"));
+    assert!(!log.contains("sensitive-input"));
     Ok(())
 }

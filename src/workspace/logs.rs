@@ -17,6 +17,11 @@ use crate::{
 
 use super::{new_token, preferred, resolve_configured_target, selection};
 
+// Use fixed messages because error chains can include repository or subprocess data.
+pub(super) fn record_failure(reason: &'static str) {
+    progress::record_progress(Level::Error, format_args!("{reason}"));
+}
+
 pub(super) fn record_attempt<T>(
     store: &Store,
     workspace: &str,

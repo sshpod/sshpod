@@ -4,7 +4,7 @@ mod plan;
 
 use std::path::Path;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
 };
 
 use super::{
-    Project, ResolvedTarget, UpResult, container_name, lifecycle, new_token,
+    Project, ResolvedTarget, UpResult, container_name, lifecycle, logs, new_token,
     startup::{self, Checkpoint, HookTarget},
 };
 use plan::ComposePlan;
@@ -91,7 +91,9 @@ pub(super) fn start(
         .cloned();
 
     executor.progress(format_args!("Starting the Compose services"));
-    runtime_project(&state).start(executor, &plan.services, &plan.override_file)?;
+    runtime_project(&state)
+        .start(executor, &plan.services, &plan.override_file)
+        .inspect_err(|_| logs::record_failure("Podman could not start the Compose services"))?;
     let current = podman::managed_container(executor, &name, workspace)?
         .context("Compose did not create the selected workspace service")?;
     verify_project(Some(&current), &state)?;
@@ -153,11 +155,13 @@ fn validate_replacement(
     {
         let has_resources = current.is_some()
             || !podman::project_containers(executor, &state.project, false)?.is_empty();
-        ensure!(
-            !has_resources,
-            "Compose configuration drift for {workspace}; restore the creation settings or run sshpod delete {workspace} --provider {} before creating a replacement",
-            executor.provider_name()
-        );
+        if has_resources {
+            logs::record_failure("Compose configuration drift blocked workspace startup");
+            bail!(
+                "Compose configuration drift for {workspace}; restore the creation settings or run sshpod delete {workspace} --provider {} before creating a replacement",
+                executor.provider_name()
+            );
+        }
     }
     Ok(())
 }

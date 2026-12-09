@@ -20,9 +20,9 @@ if available devcontainer; then printf 'devcontainer\n'; else printf 'devcontain
 if "$1" --version >/dev/null 2>&1; then
     printf 'podman\n'
     printf 'runtime-started\n'
-    if "$1" info >/dev/null 2>&1; then printf 'runtime\n'; fi
+    if "$1" info >/dev/null 2>&1; then printf 'runtime\n'; else printf 'runtime-failed\n'; fi
     if [ "${3-}" = compose ]; then
         printf 'compose-started\n'
-        if "$1" compose version >/dev/null 2>&1; then printf 'compose\n'; fi
+        if "$1" compose version >/dev/null 2>&1; then printf 'compose\n'; else printf 'compose-failed\n'; fi
     fi
 fi

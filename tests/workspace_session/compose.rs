@@ -138,6 +138,8 @@ fn rejects_foreign_or_changed_stack_and_invalid_service_selection() -> Result<()
     let drift = workspace_command(&f, "local", "up", &[])?;
     assert!(!drift.status.success());
     assert!(String::from_utf8_lossy(&drift.stderr).contains("Compose configuration drift"));
+    let log = succeeded(workspace_command(&f, "local", "logs", &[])?)?;
+    assert!(log.contains("Compose configuration drift blocked workspace startup"));
 
     fs::write(f.0.join("compose-project"), "unrelated-project")?;
     for action in ["down", "delete"] {
