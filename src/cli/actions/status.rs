@@ -2,7 +2,7 @@
 
 use crate::{
     cli::commands::OPTION_STYLE,
-    config::Store,
+    config::{Hook, Store},
     workspace::{self, SetupState, Status},
 };
 use anyhow::Result;
@@ -21,8 +21,9 @@ pub fn execute(workspace: &str, provider: Option<&str>) -> Result<()> {
     let stdout = io::stdout();
     let mut out = stdout.lock();
     let setup = setup_hint(workspace, &status);
-    let rows =
-        status_rows(workspace, &status).chain(setup.as_deref().map(|value| ("Setup", value)));
+    let source = super::list::display_source(&status.source);
+    let rows = status_rows(workspace, &status, &source)
+        .chain(setup.as_deref().map(|value| ("Setup", value)));
     if let Some(presentation) = Presentation::for_stdout(&stdout) {
         let cells: Vec<_> = rows.map(|(field, value)| table_row(field, value)).collect();
         table::write(&mut out, ["Field", "Value"], &cells, presentation)?;
@@ -53,7 +54,7 @@ fn table_row<'a>(field: &'a str, value: &'a str) -> [Cell<'a>; 2] {
     let cell = match (field, value) {
         ("State", "running") => cell.styled(OPTION_STYLE),
         ("State", _) => cell.styled(AnsiColor::Red.on_default()),
-        ("Setup", _) => cell.keep_end().styled(AnsiColor::Yellow.on_default()),
+        ("Setup" | "Pending hook", _) => cell.keep_end().styled(AnsiColor::Yellow.on_default()),
         _ => cell.keep_end(),
     };
     [Cell::new(field), cell]
@@ -62,15 +63,22 @@ fn table_row<'a>(field: &'a str, value: &'a str) -> [Cell<'a>; 2] {
 fn status_rows<'a>(
     workspace: &'a str,
     status: &'a Status,
+    source: &'a str,
 ) -> impl Iterator<Item = (&'static str, &'a str)> {
     [
         ("Workspace", workspace),
         ("Provider", status.provider.as_str()),
         ("Container", status.container.as_str()),
         ("State", status.state.as_str()),
-        ("Source", status.source.as_str()),
+        ("Source", source),
     ]
     .into_iter()
+    .chain(status.git_ref.as_deref().map(|value| ("Git ref", value)))
+    .chain(
+        status
+            .pending_hook
+            .map(|hook| ("Pending hook", Hook::name(hook))),
+    )
     .chain(
         status
             .devcontainer

@@ -14,13 +14,17 @@ sshpod doctor --output json | jq -r '.podman_version'
 - `list` returns an array of workspaces with `workspace` and `targets`. Each
   target includes `provider`, `state`, `source`, and `setup_pending`.
 - `status` returns `workspace`, `provider`, `container`, `state`, `source`,
-  `devcontainer`, and `setup`. Setup is `complete`, `pending-hooks`, or
-  `interrupted-rebuild`. The `devcontainer` path can be null.
-- Both workspace commands use `running`, `stopped`, `not-created`, or `error`
-  for state. `list` can also report `unreachable` for a provider.
+  `devcontainer`, `git_ref`, `pending_hook`, and `setup`. Setup is `complete`,
+  `pending-hooks`, or `interrupted-rebuild`. The Dev Container path, ref, and
+  hook can be null. When the SSH host is unreachable, the report still
+  includes the saved target details.
+- Both workspace commands use `running`, `stopped`, `not-created`,
+  `unreachable`, or `error` for state.
 - `provider list` returns provider objects with `name`, `type`, `host`,
   `podman`, and `default`. Local providers have a null host.
-- `doctor` returns the local executable's `podman_version`.
+- `doctor` returns the local executable's `podman_version`. With `--provider`,
+  it returns `provider` and `checks`. Each check has `check`, `status`, and
+  `detail`. Failed required checks produce JSON and a nonzero exit status.
 
 Git URL user information, query strings, and fragments are omitted from
 reported sources. Run `cargo test --locked --test workspace_session json::`

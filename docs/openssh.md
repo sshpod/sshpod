@@ -8,11 +8,16 @@ The container also needs `socat` or BusyBox `nc` for the stdio relay.
 
 ```sh
 sshpod up demo --provider vm
-sshpod ssh-config demo --provider vm --port 2222 --user developer
+sshpod ssh-config demo --provider vm --port 2222 --user developer --check
 ```
 
 Place the printed `Host` entry in the OpenSSH configuration used by your client.
-Keep `sshpod` on the client's PATH. Then connect using the host entry:
+The entry uses the absolute binary path, so your editor can connect even when
+its PATH differs from your shell's. Regenerate the entry if you move the
+binary or an upgrade removes the referenced executable. The optional `--check`
+verifies that the running workspace's relay receives an SSH identification line
+before printing the entry. It uses non-interactive SSH on providers and stops
+after 30 seconds. It does not authenticate as the container user. Connect using the printed host entry.
 
 ```sh
 ssh demo.vm.sshpod

@@ -79,7 +79,7 @@ pub(super) fn load_project(
     Ok(project)
 }
 
-fn load_local_project(
+pub(super) fn load_local_project(
     source: &str,
     requested: Option<&str>,
     persisted: Option<&str>,

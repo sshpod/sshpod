@@ -60,10 +60,9 @@ impl ComposePlan {
         }
         .model_digest(executor)?;
         let folder = substituted_workspace_folder(executor, project.config(), &source, workspace)?;
-        ensure!(
-            Path::new(&folder).is_absolute() && !folder.chars().any(char::is_control),
-            "workspaceFolder must resolve to an absolute path"
-        );
+        if let Some(reason) = super::super::environment::workspace_folder_problem(&folder, true) {
+            anyhow::bail!("{reason}");
+        }
         let mut service = workspace_service(executor, project, workspace, &source, &folder)?;
         let lifecycle = &project.config().lifecycle;
         let input = serde_json::to_vec(&(

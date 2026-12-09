@@ -59,18 +59,21 @@ fn main() -> Result<()> {
             port,
             user,
             forward_agent,
-        } => cli::actions::ssh_config::execute_with_agent(
+            check,
+        } => cli::actions::ssh_config::execute_checked(
             &workspace,
             provider.as_deref(),
             port,
             user.as_deref(),
             forward_agent,
+            check,
         ),
         Action::SshProxy {
             workspace,
             provider,
             port,
-        } => cli::actions::ssh_config::proxy(&workspace, provider.as_deref(), port),
+            check,
+        } => cli::actions::ssh_config::proxy_checked(&workspace, provider.as_deref(), port, check),
         Action::Status {
             workspace,
             provider,
@@ -115,6 +118,10 @@ fn provider_action(action: Action) -> Result<()> {
         ),
         Action::ProviderDelete { name } => cli::actions::provider::delete(&name),
         Action::Doctor => cli::actions::doctor::execute(),
+        Action::ProviderDoctor { provider, json } => {
+            cli::actions::provider_doctor::execute(&provider, json)
+        }
+        Action::Check { config } => cli::actions::check::execute(config.as_deref()),
         _ => anyhow::bail!("expected a provider action"),
     }
 }

@@ -1,5 +1,6 @@
 //! Coordinate workspace operations across source, project, and runtime phases.
 
+mod compatibility;
 mod compose;
 mod dotfiles;
 mod environment;
@@ -18,6 +19,7 @@ mod startup;
 mod status;
 mod substitution;
 
+pub(crate) use compatibility::check_compatibility;
 use environment::{
     resolved_container_environment, resolved_mounts, resolved_remote_environment,
     substituted_workspace_folder,
@@ -27,7 +29,7 @@ use project::{Project, load_project};
 pub(crate) use rebuild::rebuild;
 pub(crate) use removal::delete;
 use runtime::ensure_runtime_supported;
-pub(crate) use session::{enter, enter_with_environment};
+pub(crate) use session::{enter, enter_for_probe, enter_with_environment};
 pub(crate) use source::source_input;
 use source::{checkout_path, infer_source, prepare_source, validate_git_ref};
 pub(crate) use status::{

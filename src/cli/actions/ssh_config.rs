@@ -1,10 +1,20 @@
 //! Print a host entry and relay a standard OpenSSH session to a workspace.
 
-use std::io::{self, Write};
+use std::{
+    fs,
+    io::{self, Write},
+    os::unix::fs::MetadataExt,
+    path::PathBuf,
+    time::Duration,
+};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
-use crate::{config::Store, provider::validate_name, workspace};
+use crate::{
+    config::Store,
+    provider::{probe, validate_name},
+    workspace,
+};
 
 // The client speaks SSH through this connection. The project supplies the
 // daemon and host keys. Only the numeric port is passed into this fixed script.
@@ -43,11 +53,66 @@ pub fn execute_with_agent(
     user: Option<&str>,
     forward_agent: bool,
 ) -> Result<()> {
+    execute_checked(workspace, provider, port, user, forward_agent, false)
+}
+
+/// Optionally verify the OpenSSH relay before printing its configuration.
+///
+/// # Errors
+///
+/// Returns an error if the workspace or executable is invalid, the requested
+/// probe fails, or the configuration cannot be written.
+pub fn execute_checked(
+    workspace: &str,
+    provider: Option<&str>,
+    port: u16,
+    user: Option<&str>,
+    forward_agent: bool,
+    check: bool,
+) -> Result<()> {
     ensure!(port != 0, "SSH server port must be between 1 and 65535");
     if let Some(user) = user {
         validate_name(user, "SSH user")?;
     }
     let provider = workspace::connection_provider(&Store::discover()?, workspace, provider)?;
+    let executable = executable_path()?;
+    let path = executable
+        .to_str()
+        .context("sshpod path must be UTF-8 to generate an OpenSSH entry")?;
+    ensure!(
+        !path.chars().any(char::is_control),
+        "sshpod path contains a control character"
+    );
+    if check {
+        let port = port.to_string();
+        let command = probe::client_command(
+            &executable,
+            &[
+                "ssh-proxy",
+                workspace,
+                "--provider",
+                &provider,
+                "--port",
+                &port,
+                "--check",
+            ],
+        );
+        let outcome = probe::run(command, Duration::from_secs(30), |bytes| {
+            bytes.split_inclusive(|b| *b == b'\n').any(|line| {
+                line.ends_with(b"\n")
+                    && (line.starts_with(b"SSH-2.0-") || line.starts_with(b"SSH-1.99-"))
+            })
+        })
+        .context("verify workspace SSH server and relay")?;
+        match outcome {
+            probe::ProbeOutput::Matched => {}
+            probe::ProbeOutput::TimedOut(_) => bail!("workspace SSH relay check timed out"),
+            probe::ProbeOutput::Completed(..) => bail!(
+                "workspace relay did not receive an SSH identification line; check the daemon, port and relay tools"
+            ),
+        }
+    }
+    let quoted = quote_executable(path);
     let mut out = io::stdout().lock();
     writeln!(
         out,
@@ -65,9 +130,28 @@ pub fn execute_with_agent(
     }
     writeln!(
         out,
-        "  ProxyCommand sshpod ssh-proxy {workspace} --provider {provider} --port {port}"
+        "  ProxyCommand {quoted} ssh-proxy {workspace} --provider {provider} --port {port}"
     )?;
     Ok(())
+}
+
+fn executable_path() -> Result<PathBuf> {
+    let running = std::env::current_exe().context("locate sshpod executable")?;
+    let original = fs::metadata(&running)
+        .context("access the running sshpod executable; restart after upgrading")?;
+    if let Some(invoked) = std::env::args_os().next().map(PathBuf::from)
+        && invoked.is_absolute()
+        && let Ok(candidate) = fs::metadata(&invoked)
+        && (candidate.dev(), candidate.ino()) == (original.dev(), original.ino())
+    {
+        return Ok(invoked);
+    }
+    Ok(running)
+}
+
+fn quote_executable(path: &str) -> String {
+    // Protect the shell path and OpenSSH's percent-token expansion independently.
+    format!("'{}'", path.replace('%', "%%").replace('\'', "'\\''"))
 }
 
 fn alias_component(name: &str) -> String {
@@ -80,17 +164,43 @@ fn alias_component(name: &str) -> String {
 ///
 /// Returns an error if the target cannot be entered or the relay cannot run.
 pub fn proxy(workspace: &str, provider: Option<&str>, port: u16) -> Result<()> {
+    proxy_checked(workspace, provider, port, false)
+}
+
+/// Open the workspace relay, with non-interactive provider SSH for probes.
+///
+/// # Errors
+///
+/// Returns an error if the port, workspace or relay is unavailable.
+pub fn proxy_checked(
+    workspace: &str,
+    provider: Option<&str>,
+    port: u16,
+    check: bool,
+) -> Result<()> {
     ensure!(port != 0, "SSH server port must be between 1 and 65535");
-    workspace::enter(
-        &Store::discover()?,
-        workspace,
-        provider,
-        Some(&[
-            "/bin/sh".into(),
-            "-c".into(),
-            CONNECT.into(),
-            "sshpod-ssh-proxy".into(),
-            port.to_string(),
-        ]),
-    )
+    let store = Store::discover()?;
+    let command = [
+        "/bin/sh".into(),
+        "-c".into(),
+        CONNECT.into(),
+        "sshpod-ssh-proxy".into(),
+        port.to_string(),
+    ];
+    if check {
+        workspace::enter_for_probe(&store, workspace, provider, &command)
+    } else {
+        workspace::enter(&store, workspace, provider, Some(&command))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn quotes_shell_characters_and_open_ssh_tokens_in_the_binary_path() {
+        assert_eq!(
+            super::quote_executable("/path with spaces/sshpod'%.bin"),
+            "'/path with spaces/sshpod'\\''%%.bin'"
+        );
+    }
 }

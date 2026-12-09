@@ -34,11 +34,43 @@ pub(crate) fn enter_with_environment(
     command: Option<&[String]>,
     overrides: BTreeMap<String, Option<String>>,
 ) -> Result<()> {
+    open_session(store, workspace, provider, command, overrides, false)
+}
+
+pub(crate) fn enter_for_probe(
+    store: &Store,
+    workspace: &str,
+    provider: Option<&str>,
+    command: &[String],
+) -> Result<()> {
+    open_session(
+        store,
+        workspace,
+        provider,
+        Some(command),
+        BTreeMap::new(),
+        true,
+    )
+}
+
+fn open_session(
+    store: &Store,
+    workspace: &str,
+    provider: Option<&str>,
+    command: Option<&[String]>,
+    overrides: BTreeMap<String, Option<String>>,
+    probe: bool,
+) -> Result<()> {
     validate_name(workspace, "workspace")?;
     let settings = store.load()?;
     let target = resolve_configured_target(&settings, workspace, provider)?;
     super::rebuild::require_idle(&settings, workspace, &target.provider_name)?;
     let executor = Executor::new(&target.provider_name, &target.provider);
+    let executor = if probe {
+        executor.noninteractive()
+    } else {
+        executor
+    };
     let name = container_name(workspace, &target.provider_name);
     let container = podman::managed_container(&executor, &name, workspace)?.with_context(|| {
         format!(

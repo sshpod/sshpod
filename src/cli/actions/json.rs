@@ -87,6 +87,8 @@ fn status(name: &str, provider: Option<&str>) -> Result<Value> {
         "state": state_label(&state.observed),
         "source": display_source(&state.source),
         "devcontainer": state.devcontainer,
+        "git_ref": state.git_ref,
+        "pending_hook": state.pending_hook.map(crate::config::Hook::name),
         "setup": setup,
     }))
 }

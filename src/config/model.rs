@@ -169,6 +169,18 @@ pub(crate) enum Hook {
     PostStart,
 }
 
+impl Hook {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::OnCreate => "onCreateCommand",
+            Self::UpdateContent => "updateContentCommand",
+            Self::PostCreate => "postCreateCommand",
+            Self::Dotfiles => "dotfiles installer",
+            Self::PostStart => "postStartCommand",
+        }
+    }
+}
+
 impl Config {
     pub(crate) fn target_dotfiles(&self, workspace: &str, provider: &str) -> Option<&Dotfiles> {
         let target = self.workspaces.get(workspace)?.targets.get(provider)?;

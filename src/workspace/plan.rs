@@ -2,7 +2,6 @@ use std::{
     collections::BTreeMap,
     fs::File,
     io::{self, Read},
-    path::Path,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -66,10 +65,9 @@ impl<'a> CreationPlan<'a> {
         let config = project.config();
         let source = project.root();
         let folder = substituted_workspace_folder(executor, config, &source, workspace)?;
-        ensure!(
-            Path::new(&folder).is_absolute() && !folder.contains(','),
-            "workspaceFolder must resolve to an absolute path without commas"
-        );
+        if let Some(reason) = super::environment::workspace_folder_problem(&folder, false) {
+            bail!("{reason}");
+        }
         let mounts = resolved_mounts(executor, config, &source, &folder, workspace)?;
         let environment = resolved_container_environment(
             executor,

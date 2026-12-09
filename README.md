@@ -303,7 +303,8 @@ sshpod provider add <name> --type local [--podman <command>]
 sshpod provider add <name> --type ssh --host <ssh-config-host> [--podman <command>] [--ssh-arg <arg>]...
 sshpod provider delete <name>
 sshpod customizations <workspace> [--provider <name>] [--tool <tool-name>]
-sshpod doctor
+sshpod doctor [--provider <name>] [--output text|json]
+sshpod check [--config <path>]
 ```
 
 Configuration is YAML at `$XDG_CONFIG_HOME/sshpod/config.yaml`. If
@@ -536,8 +537,6 @@ and session management.
 
 ## Roadmap
 
-- Add a read-only compatibility check that reports which Dev Container settings
-  need changes before running `sshpod up`.
 - Evaluate support for session defaults from image metadata, starting with
   `remoteUser`.
 - Verify workspace creation, lifecycle hooks, and SSH sessions on Linux Arm64.
@@ -548,6 +547,7 @@ workflows.
 
 ## Feature guides
 
+- [Provider readiness and compatibility](docs/preflight.md) for checking a host and checkout before startup.
 - [Git URLs and refs](docs/git-ref.md) for SSH checkouts.
 - [Compose workspaces](docs/compose.md) for development services.
 - [JSON output](docs/json-output.md) for scripts and automation.

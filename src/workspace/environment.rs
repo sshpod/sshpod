@@ -20,6 +20,20 @@ pub(super) fn add_workspace_markers(
     ]);
 }
 
+pub(super) fn workspace_folder_problem(folder: &str, compose: bool) -> Option<&'static str> {
+    if !Path::new(folder).is_absolute() || (!compose && folder.contains(',')) {
+        return Some(if compose {
+            "workspaceFolder must resolve to an absolute path"
+        } else {
+            "workspaceFolder must resolve to an absolute path without commas"
+        });
+    }
+    if folder.chars().any(char::is_control) {
+        return Some("workspaceFolder must not contain control characters");
+    }
+    None
+}
+
 pub(super) fn substituted_workspace_folder(
     executor: &Executor,
     config: &NormalizedDevContainer,

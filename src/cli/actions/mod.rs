@@ -1,5 +1,6 @@
 //! Present workspace operations and adapt their results to CLI output.
 
+pub mod check;
 pub mod customizations;
 pub mod delete;
 pub mod doctor;
@@ -8,6 +9,7 @@ pub mod forward;
 pub mod json;
 pub mod list;
 pub mod provider;
+pub mod provider_doctor;
 pub mod rebuild;
 pub mod session;
 pub mod ssh_config;
@@ -20,6 +22,11 @@ pub mod up;
 pub enum Action {
     /// Show configured workspaces and their observed state.
     List,
+    /// Check a Dev Container in the current checkout.
+    Check {
+        /// Explicit workspace-relative Dev Container configuration path.
+        config: Option<String>,
+    },
     /// Write structured JSON for an inspection command.
     Json(json::Inspection),
     /// Start one workspace target.
@@ -95,6 +102,8 @@ pub enum Action {
         user: Option<String>,
         /// Opt in to forwarding the local OpenSSH agent to the session.
         forward_agent: bool,
+        /// Verify the relay and SSH server before printing the entry.
+        check: bool,
     },
     /// Relay OpenSSH protocol bytes to the container.
     SshProxy {
@@ -104,6 +113,8 @@ pub enum Action {
         provider: Option<String>,
         /// SSH daemon port in the container.
         port: u16,
+        /// Use non-interactive SSH when verifying a provider relay.
+        check: bool,
     },
     /// Print tool-specific settings from the selected project.
     Customizations {
@@ -147,4 +158,11 @@ pub enum Action {
     },
     /// Check whether the local Podman CLI can be executed.
     Doctor,
+    /// Inspect a configured provider.
+    ProviderDoctor {
+        /// Configured provider name.
+        provider: String,
+        /// Print JSON output.
+        json: bool,
+    },
 }

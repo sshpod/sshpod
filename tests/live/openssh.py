@@ -190,7 +190,16 @@ ForceCommand {wrapper}
         try:
             ok(binary, "provider", "add", "sandbox", "--type", "ssh", "--host", "fixture",
                "--ssh-arg=-F", "--ssh-arg", alias)
+            untrusted = run(binary, "doctor", "--provider", "sandbox", "--output", "json")
+            assert untrusted.returncode != 0, untrusted
+            checks = json.loads(untrusted.stdout)["checks"]
+            assert any(row["check"] == "SSH connection" and row["status"] == "fail" for row in checks), checks
+            assert not (root / "known_hosts").exists()
             ok(binary, "up", workspace, "--provider", "sandbox", timeout=1200 if rust else 90)
+            report = json.loads(ok(binary, "doctor", "--provider", "sandbox", "--output", "json"))
+            assert any(row["check"] == "SSH connection" and row["status"] == "pass"
+                       for row in report["checks"]), report
+            assert all(row["status"] != "fail" for row in report["checks"]), report
             cid = sp.check_output(["podman", "container", "inspect", "--format", "{{.ID}}", container]).strip().decode()
             assert b"State: running" in ok(binary, "status", workspace)
             assert ok(binary, "exec", workspace, "--", "pwd") == b"/project\n"

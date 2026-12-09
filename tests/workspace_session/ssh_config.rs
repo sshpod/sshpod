@@ -27,9 +27,22 @@ fn prints_a_host_entry_and_relays_only_to_container_loopback() -> Result<()> {
         "{}",
         String::from_utf8_lossy(&snippet.stderr)
     );
-    assert_eq!(
-        String::from_utf8(snippet.stdout)?,
-        "Host demo.remote.sshpod\n  ForwardAgent no\n  User developer\n  ProxyCommand sshpod ssh-proxy demo --provider remote --port 2222\n"
+    let supplied = std::path::PathBuf::from(env!("CARGO_BIN_EXE_sshpod"));
+    let canonical = fs::canonicalize(&supplied)?;
+    let snippet = String::from_utf8(snippet.stdout)?;
+    assert!(snippet.starts_with("Host demo.remote.sshpod\n  ForwardAgent no\n  User developer\n"));
+    assert!(
+        [supplied, canonical].iter().any(|executable| {
+            let path = executable
+                .display()
+                .to_string()
+                .replace('%', "%%")
+                .replace('\'', "'\\''");
+            snippet.contains(&format!(
+                "  ProxyCommand '{path}' ssh-proxy demo --provider remote --port 2222\n"
+            ))
+        }),
+        "{snippet}"
     );
     let enabled = f
         .command("remote")
@@ -102,5 +115,46 @@ workspaces:
         Ok(text.lines().next().unwrap_or_default().to_owned())
     };
     assert_ne!(alias("a.b", "c")?, alias("a", "b.c")?);
+    Ok(())
+}
+
+#[test]
+fn checks_the_relay_for_an_ssh_banner_before_printing_the_entry() -> Result<()> {
+    let f = Fixture::new()?;
+    let ssh = f.0.join("ssh");
+    let fixture = fs::read_to_string(&ssh)?.replace(
+        "#!/bin/sh\n",
+        "#!/bin/sh\n[ \"$1\" = -o ] && [ \"$2\" = BatchMode=yes ] || exit 98\nwhile [ \"$1\" = -o ]; do shift 2; done\n",
+    );
+    script(&ssh, &fixture)?;
+    let probe = || {
+        f.command("remote")
+            .args([
+                "ssh-config",
+                "demo",
+                "--provider",
+                "remote",
+                "--port",
+                "2222",
+                "--check",
+            ])
+            .output()
+    };
+    script(&f.0.join("socat"), "#!/bin/sh\nprintf 'not-ssh\\n'\n")?;
+    let failed = probe()?;
+    assert!(!failed.status.success());
+    assert_eq!(failed.stdout, [] as [u8; 0]);
+    assert!(String::from_utf8(failed.stderr)?.contains("SSH identification line"));
+    script(
+        &f.0.join("socat"),
+        "#!/bin/sh\nprintf 'SSH-2.0-Fixture\\r\\n'\n",
+    )?;
+    let verified = probe()?;
+    ensure!(
+        verified.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    assert!(String::from_utf8(verified.stdout)?.contains("Host demo.remote.sshpod"));
     Ok(())
 }

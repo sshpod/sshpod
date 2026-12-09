@@ -2,11 +2,11 @@
 
 use super::{container_name, resolve_configured_target, source::checkout_path};
 use crate::{
-    config::{Config, Store, WorkspaceTarget},
+    config::{Config, Hook, Store, WorkspaceTarget},
     podman,
-    provider::{Executor, validate_name},
+    provider::{Executor, ProviderUnavailable, validate_name},
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum ObservedState {
@@ -39,6 +39,8 @@ pub(crate) struct Status {
     pub(crate) source: String,
     pub(crate) devcontainer: Option<String>,
     pub(crate) setup: SetupState,
+    pub(crate) pending_hook: Option<Hook>,
+    pub(crate) git_ref: Option<String>,
 }
 
 /// The next operation needed to finish workspace setup.
@@ -68,15 +70,20 @@ pub(crate) fn status(store: &Store, workspace: &str, provider: Option<&str>) -> 
     let target = resolve_configured_target(&config, workspace, provider)?;
     let executor = Executor::new(&target.provider_name, &target.provider);
     let container = container_name(workspace, &target.provider_name);
-    let current = podman::managed_container(&executor, &container, workspace)?;
-    let observed = observed_container(current.as_ref());
-    let state = current.map_or_else(|| "missing".to_owned(), |c| c.status);
-    let source = checkout_path(&executor, workspace, &target)?;
-    let setup = config
+    let binding = config
         .workspaces
         .get(workspace)
         .and_then(|w| w.targets.get(&target.provider_name))
-        .map_or(SetupState::Complete, SetupState::from_target);
+        .context("workspace target disappeared")?;
+    let (state, observed, source) = match live_status(&executor, workspace, &container, &target) {
+        Ok(status) => status,
+        Err(error) if error.is::<ProviderUnavailable>() => (
+            "unreachable".into(),
+            ObservedState::Unreachable,
+            target.source.clone(),
+        ),
+        Err(error) => return Err(error),
+    };
     Ok(Status {
         provider: target.provider_name,
         container,
@@ -84,8 +91,23 @@ pub(crate) fn status(store: &Store, workspace: &str, provider: Option<&str>) -> 
         observed,
         source,
         devcontainer: target.devcontainer,
-        setup,
+        setup: SetupState::from_target(binding),
+        pending_hook: binding.pending_hook,
+        git_ref: target.git_ref,
     })
+}
+
+fn live_status(
+    executor: &Executor,
+    workspace: &str,
+    name: &str,
+    target: &super::ResolvedTarget,
+) -> Result<(String, ObservedState, String)> {
+    let current = podman::managed_container(executor, name, workspace)?;
+    let observed = observed_container(current.as_ref());
+    let state = current.map_or_else(|| "missing".to_owned(), |c| c.status);
+    let source = checkout_path(executor, workspace, target)?;
+    Ok((state, observed, source))
 }
 
 pub(crate) fn list(store: &Store) -> Result<Vec<WorkspaceStatus>> {
@@ -116,7 +138,7 @@ fn observe_target(config: &Config, workspace: &str, provider_name: &str) -> Obse
     };
     let executor = Executor::new(provider_name, provider);
     if let Err(error) = podman::check_available(&executor) {
-        return if error.to_string().contains("unreachable") {
+        return if error.is::<ProviderUnavailable>() {
             ObservedState::Unreachable
         } else {
             ObservedState::Error
@@ -128,7 +150,7 @@ fn observe_target(config: &Config, workspace: &str, provider_name: &str) -> Obse
         workspace,
     ) {
         Ok(container) => observed_container(container.as_ref()),
-        Err(error) if error.to_string().contains("unreachable") => ObservedState::Unreachable,
+        Err(error) if error.is::<ProviderUnavailable>() => ObservedState::Unreachable,
         Err(_) => ObservedState::Error,
     }
 }

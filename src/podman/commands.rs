@@ -41,12 +41,8 @@ fn availability_output(executor: &Executor, output: &CommandOutput) -> Result<St
         }
         return Ok(version.to_owned());
     }
-    if matches!(executor.provider(), Provider::Ssh { .. }) && output.status.code() == Some(255) {
-        bail!(
-            "provider {:?} is unreachable: {}",
-            executor.provider_name(),
-            diagnostic(output)
-        );
+    if let Some(error) = executor.disconnected(output) {
+        return Err(error.into());
     }
     if matches!(executor.provider(), Provider::Ssh { .. })
         && (output.status.code() == Some(127)
@@ -255,12 +251,8 @@ pub(super) fn command_failure<T>(
     operation: &str,
     output: &CommandOutput,
 ) -> Result<T> {
-    if matches!(executor.provider(), Provider::Ssh { .. }) && output.status.code() == Some(255) {
-        bail!(
-            "provider {:?} is unreachable: {}",
-            executor.provider_name(),
-            diagnostic(output)
-        );
+    if let Some(error) = executor.disconnected(output) {
+        return Err(error.into());
     }
     if matches!(executor.provider(), Provider::Ssh { .. }) && output.status.code() == Some(127) {
         bail!(

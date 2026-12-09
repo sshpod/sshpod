@@ -26,6 +26,32 @@ fn supported_user_namespace(args: &[String]) -> bool {
 /// Container configuration must not silently discard behavior that the current
 /// Podman orchestration layer cannot honor yet.
 pub(super) fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Result<()> {
+    let unsupported = unsupported_settings(config, VariableState::Resolved);
+    ensure!(
+        unsupported.is_empty(),
+        "Dev Container configuration parsed successfully, but sshpod's container runtime does not support yet: {}",
+        unsupported.join(", ")
+    );
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum VariableState {
+    Static,
+    Resolved,
+}
+
+pub(super) fn run_args_need_provider(config: &NormalizedDevContainer) -> bool {
+    let [arg] = config.runtime.run_args.as_slice() else {
+        return false;
+    };
+    !matches!(config.source, ContainerSource::Compose(_)) && arg.contains("${")
+}
+
+pub(super) fn unsupported_settings(
+    config: &NormalizedDevContainer,
+    variables: VariableState,
+) -> Vec<&'static str> {
     let mut unsupported = Vec::new();
 
     let compose = matches!(config.source, ContainerSource::Compose(_));
@@ -36,12 +62,18 @@ pub(super) fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Resul
                 unsupported.push("unknown legacy build options");
             }
         }
-        ContainerSource::Compose(_) => {
+        ContainerSource::Compose(compose_config) => {
+            if compose_config.files.len() != 1 {
+                unsupported.push("dockerComposeFile (only one file is supported)");
+            }
             if !config.features.declarations.is_empty() {
                 unsupported.push("features with Compose");
             }
-            if config.workspace.mount.is_some() || !config.workspace.mounts.is_empty() {
-                unsupported.push("Dev Container mounts with Compose (use Compose volumes)");
+            if config.workspace.mount.is_some() {
+                unsupported.push("workspaceMount (use Compose volumes)");
+            }
+            if !config.workspace.mounts.is_empty() {
+                unsupported.push("mounts (use Compose volumes)");
             }
             if config.runtime.override_command == Some(true) {
                 unsupported.push("overrideCommand=true with Compose");
@@ -50,8 +82,10 @@ pub(super) fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Resul
         ContainerSource::Unspecified => unsupported.push("an image or Dockerfile source"),
     }
 
-    if !supported_user_namespace(&config.runtime.run_args)
-        || (compose && !config.runtime.run_args.is_empty())
+    let defer_run_args = variables == VariableState::Static && run_args_need_provider(config);
+    if !defer_run_args
+        && (!supported_user_namespace(&config.runtime.run_args)
+            || (compose && !config.runtime.run_args.is_empty()))
     {
         unsupported.push("runArgs");
     }
@@ -93,12 +127,7 @@ pub(super) fn ensure_runtime_supported(config: &NormalizedDevContainer) -> Resul
         unsupported.push("userEnvProbe");
     }
 
-    ensure!(
-        unsupported.is_empty(),
-        "Dev Container configuration parsed successfully, but sshpod's container runtime does not support yet: {}",
-        unsupported.join(", ")
-    );
-    Ok(())
+    unsupported
 }
 
 #[cfg(test)]

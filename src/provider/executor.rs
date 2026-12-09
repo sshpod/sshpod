@@ -28,10 +28,29 @@ pub(crate) struct CommandOutput {
     pub(crate) stderr: String,
 }
 
+#[derive(Debug)]
+pub(crate) struct ProviderUnavailable {
+    provider: String,
+    detail: String,
+}
+
+impl fmt::Display for ProviderUnavailable {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            out,
+            "provider {:?} is unreachable: {}",
+            self.provider, self.detail
+        )
+    }
+}
+
+impl std::error::Error for ProviderUnavailable {}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Executor {
     name: String,
     provider: Provider,
+    noninteractive: bool,
 }
 
 impl Executor {
@@ -43,7 +62,28 @@ impl Executor {
         Self {
             name: name.to_owned(),
             provider: provider.clone(),
+            noninteractive: false,
         }
+    }
+
+    pub(crate) fn disconnected(&self, output: &CommandOutput) -> Option<ProviderUnavailable> {
+        (matches!(self.provider, Provider::Ssh { .. }) && output.status.code() == Some(255)).then(
+            || ProviderUnavailable {
+                provider: self.name.clone(),
+                detail: diagnostic(output).to_owned(),
+            },
+        )
+    }
+
+    pub(crate) fn noninteractive(mut self) -> Self {
+        self.noninteractive = true;
+        self
+    }
+
+    pub(crate) fn probe_command(&self, program: &str, args: &[String]) -> Command {
+        let mut command = self.command(None, program, args);
+        command.stderr(Stdio::null());
+        command
     }
 
     pub(crate) fn provider_name(&self) -> &str {
@@ -84,7 +124,27 @@ impl Executor {
                 if let Some(directory) = directory {
                     remote = format!("cd {} && {remote}", shell_quote(directory));
                 }
-                let mut args = ssh_args.clone();
+                let mut args = Vec::new();
+                if self.noninteractive {
+                    args.extend(
+                        [
+                            "-o",
+                            "BatchMode=yes",
+                            "-o",
+                            "ConnectTimeout=5",
+                            "-o",
+                            "StrictHostKeyChecking=yes",
+                            "-o",
+                            "UpdateHostKeys=no",
+                            "-o",
+                            "PermitLocalCommand=no",
+                            "-o",
+                            "ClearAllForwardings=yes",
+                        ]
+                        .map(str::to_owned),
+                    );
+                }
+                args.extend(ssh_args.iter().cloned());
                 args.extend([
                     if tty { "-t" } else { "-T" }.to_owned(),
                     "--".to_owned(),
@@ -303,12 +363,8 @@ impl Executor {
     ) -> Result<String> {
         let output = self.run_status_in(directory, program, args)?;
         if !output.status.success() {
-            if matches!(self.provider, Provider::Ssh { .. }) && output.status.code() == Some(255) {
-                bail!(
-                    "provider {:?} is unreachable: {}",
-                    self.name,
-                    diagnostic(&output)
-                );
+            if let Some(error) = self.disconnected(&output) {
+                return Err(error.into());
             }
             bail!(
                 "{program} failed on provider {:?} ({}): {}",

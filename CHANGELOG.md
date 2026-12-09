@@ -6,6 +6,9 @@ may be combined or rewritten as the prototype evolves.
 
 ## Unreleased
 
+- Check registered provider readiness and local Dev Container compatibility before workspace startup.
+- Show pending hooks and Git refs in workspace status even when an SSH host is unreachable.
+- Generate absolute OpenSSH proxy paths and optionally verify the workspace SSH relay.
 - Recover Compose stacks without the checkout, preserve named volumes on
   replacement, and detect drift in the resolved Compose model.
 - Preserve legacy workspace bindings while storing Git ref, dotfiles, and

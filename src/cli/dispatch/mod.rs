@@ -17,6 +17,9 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
     match matches.subcommand() {
         Some(("list", args)) if json(args) => Ok(Action::Json(Inspection::Workspaces)),
         None | Some(("list", _)) => Ok(Action::List),
+        Some(("check", args)) => Ok(Action::Check {
+            config: args.get_one::<String>("config").cloned(),
+        }),
         Some(("up", arguments)) => workspace_action(arguments, true),
         Some(("down", arguments)) => workspace_action(arguments, false),
         Some(("delete", args)) => Ok(Action::Delete {
@@ -56,11 +59,13 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             port: *args.get_one::<u16>("port").context("missing SSH port")?,
             user: args.get_one::<String>("user").cloned(),
             forward_agent: args.get_flag("forward-agent"),
+            check: args.get_flag("check"),
         }),
         Some(("ssh-proxy", args)) => Ok(Action::SshProxy {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
             port: *args.get_one::<u16>("port").context("missing SSH port")?,
+            check: args.get_flag("check"),
         }),
         Some(("customizations", args)) => Ok(Action::Customizations {
             workspace: required_string(args, "workspace")?,
@@ -74,8 +79,14 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             close_wait: args.get_one::<u8>("close-wait").copied(),
         }),
         Some(("provider", arguments)) => provider_action(arguments),
-        Some(("doctor", args)) if json(args) => Ok(Action::Json(Inspection::Doctor)),
-        Some(("doctor", _)) => Ok(Action::Doctor),
+        Some(("doctor", args)) => Ok(match args.get_one::<String>("provider") {
+            Some(provider) => Action::ProviderDoctor {
+                provider: provider.clone(),
+                json: json(args),
+            },
+            None if json(args) => Action::Json(Inspection::Doctor),
+            None => Action::Doctor,
+        }),
         Some((name, _)) => bail!("unsupported command: {name}"),
     }
 }

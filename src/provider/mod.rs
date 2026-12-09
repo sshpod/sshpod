@@ -1,13 +1,14 @@
 mod diagnostics;
 mod executor;
 mod git_url;
+pub(crate) mod probe;
 
 use std::{borrow::Cow, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-pub(crate) use executor::{CommandOutput, Executor};
+pub(crate) use executor::{CommandOutput, Executor, ProviderUnavailable};
 pub(crate) use git_url::{git_repository_path, is_git_source, validate_network_git_source};
 
 /// A concrete place where sshpod invokes Podman.

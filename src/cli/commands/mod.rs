@@ -26,6 +26,7 @@ pub fn new() -> Command {
         .long_about("Start and stop development containers from a project's devcontainer.json using local Podman or Podman on an existing SSH host.")
         .color(ColorChoice::Auto)
         .styles(styles())
+        .subcommand(Command::new("check").about("Check Dev Container settings without starting a workspace").arg(config_path()))
         .subcommand(Command::new("list").about("List configured workspaces and their status").arg(output_format()))
         .subcommand(workspace_command("up", "Create or start a workspace", true)
             .arg(Arg::new("repo").long("repo").value_name("URL")
@@ -41,10 +42,11 @@ pub fn new() -> Command {
             .arg(Arg::new("command").last(true).required(true).num_args(1..).value_name("COMMAND")))
         .subcommand(workspace_command("ssh-config", "Print an OpenSSH entry for an SSH server inside the workspace", false)
             .arg(ssh_port())
+            .arg(Arg::new("check").long("check").action(ArgAction::SetTrue).help("Verify the workspace SSH relay before printing the entry"))
             .arg(Arg::new("forward-agent").long("forward-agent").action(ArgAction::SetTrue).help("Allow the workspace SSH session to use the client agent"))
             .arg(Arg::new("user").long("user").value_name("USER").help("OpenSSH login user inside the workspace")))
         .subcommand(workspace_command("ssh-proxy", "Relay an OpenSSH connection to the workspace", false)
-            .hide(true).arg(ssh_port()))
+            .hide(true).arg(ssh_port()).arg(Arg::new("check").long("check").action(ArgAction::SetTrue)))
         .subcommand(session_environment(workspace_command("ssh", "Open a shell in a running workspace", false)))
         .subcommand(workspace_command("status", "Inspect a workspace target", false).arg(output_format()))
         .subcommand(workspace_command("delete", "Remove the workspace container and target binding; keep the checkout and volumes", false))
@@ -58,8 +60,8 @@ pub fn new() -> Command {
         .subcommand(workspace_command("rebuild", "Replace a managed container with one built from its selected configuration", false))
         .subcommand(provider_command())
         .subcommand(Command::new("doctor").about(
-            "Check that the local Podman CLI can run and report its version",
-        ).arg(output_format()))
+            "Check local Podman or a configured provider",
+        ).arg(output_format()).arg(provider_name()))
 }
 
 fn session_environment(command: Command) -> Command {
@@ -110,22 +112,26 @@ fn workspace_command(name: &'static str, about: &'static str, accepts_config: bo
     let command = Command::new(name)
         .about(about)
         .arg(workspace.required(true))
-        .arg(
-            Arg::new("provider")
-                .long("provider")
-                .value_name("NAME")
-                .help("Provider target to use"),
-        );
+        .arg(provider_name());
     if accepts_config {
-        command.arg(
-            Arg::new("config")
-                .long("config")
-                .value_name("PATH")
-                .help("Select a discovered devcontainer.json by workspace-relative path"),
-        )
+        command.arg(config_path())
     } else {
         command
     }
+}
+
+fn provider_name() -> Arg {
+    Arg::new("provider")
+        .long("provider")
+        .value_name("NAME")
+        .help("Provider target to use")
+}
+
+fn config_path() -> Arg {
+    Arg::new("config")
+        .long("config")
+        .value_name("PATH")
+        .help("Select a discovered devcontainer.json by workspace-relative path")
 }
 
 fn provider_command() -> Command {

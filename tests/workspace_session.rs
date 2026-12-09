@@ -1,3 +1,6 @@
+#[path = "workspace_session/preflight.rs"]
+mod preflight;
+
 #[path = "workspace_session/compose.rs"]
 mod compose;
 
