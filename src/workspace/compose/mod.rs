@@ -2,8 +2,6 @@
 
 mod plan;
 
-use std::path::Path;
-
 use anyhow::{Context, Result, ensure};
 
 use crate::{
@@ -79,7 +77,8 @@ pub(super) fn start(
     target.compose = Some(state.clone());
     checkpoint.save(next)?;
 
-    start_services(executor, &state, &plan.services, &plan.override_file)?;
+    executor.progress(format_args!("Starting the Compose services"));
+    runtime_project(&state).start(executor, &plan.services, &plan.override_file)?;
     let current = podman::managed_container(executor, &name, workspace)?
         .context("Compose did not create the selected workspace service")?;
     verify_project(Some(&current), &state)?;
@@ -109,72 +108,25 @@ pub(super) fn start(
     })
 }
 
-fn start_services(
-    executor: &Executor,
-    state: &ComposeState,
-    services: &[String],
-    override_file: &[u8],
-) -> Result<()> {
-    let mut args = compose_args(state);
-    args.extend([
-        "--file".into(),
-        "-".into(),
-        "up".into(),
-        "--detach".into(),
-        "--no-recreate".into(),
-    ]);
-    if !services.is_empty() {
-        args.push("--".into());
-        args.extend(services.iter().cloned());
-    }
-    executor.progress(format_args!("Starting the Compose services"));
-    executor
-        .run_logged_with_input(
-            directory(state)?,
-            &executor.provider().podman(),
-            &args,
-            override_file,
-        )
-        .context(
-            "start Compose services with a podman compose backend that supports stdin overrides",
-        )
-}
-
-pub(super) fn stop(executor: &Executor, workspace: &str, state: &ComposeState) -> Result<bool> {
-    update_project(executor, workspace, state, "stop", &[])?;
-    // Other services may have been running even when the selected one was stopped.
-    Ok(false)
+pub(super) fn stop(executor: &Executor, workspace: &str, state: &ComposeState) -> Result<()> {
+    verify_target(executor, workspace, state)?;
+    executor.progress(format_args!("Stopping the Compose services"));
+    runtime_project(state).stop(executor)
 }
 
 pub(super) fn delete(executor: &Executor, workspace: &str, state: &ComposeState) -> Result<()> {
-    update_project(executor, workspace, state, "down", &["--remove-orphans"])
+    verify_target(executor, workspace, state)?;
+    executor.progress(format_args!("Removing the Compose services"));
+    runtime_project(state).remove(executor)
 }
 
-fn update_project(
-    executor: &Executor,
-    workspace: &str,
-    state: &ComposeState,
-    operation: &str,
-    options: &[&str],
-) -> Result<()> {
+fn verify_target(executor: &Executor, workspace: &str, state: &ComposeState) -> Result<()> {
     let current = podman::managed_container(
         executor,
         &container_name(workspace, executor.provider_name()),
         workspace,
     )?;
-    verify_project(current.as_ref(), state)?;
-    let mut args = compose_args(state);
-    // Explicitly started profiled services must also stop with the workspace.
-    args.extend(["--profile".into(), "*".into(), operation.into()]);
-    args.extend(options.iter().map(|option| (*option).to_owned()));
-    executor.progress(format_args!(
-        "Running Compose {operation} for the workspace services"
-    ));
-    executor.run_logged(
-        Some(directory(state)?),
-        &executor.provider().podman(),
-        &args,
-    )
+    verify_project(current.as_ref(), state)
 }
 
 fn verify_project(current: Option<&podman::ManagedContainer>, state: &ComposeState) -> Result<()> {
@@ -187,19 +139,9 @@ fn verify_project(current: Option<&podman::ManagedContainer>, state: &ComposeSta
     Ok(())
 }
 
-fn compose_args(state: &ComposeState) -> Vec<String> {
-    vec![
-        "compose".into(),
-        "--project-name".into(),
-        state.project.clone(),
-        "--file".into(),
-        state.file.clone(),
-    ]
-}
-
-fn directory(state: &ComposeState) -> Result<&str> {
-    Path::new(&state.file)
-        .parent()
-        .and_then(Path::to_str)
-        .context("Compose file has no parent directory")
+fn runtime_project(state: &ComposeState) -> podman::ComposeProject<'_> {
+    podman::ComposeProject {
+        name: &state.project,
+        file: &state.file,
+    }
 }

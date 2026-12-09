@@ -149,7 +149,9 @@ pub(crate) fn down(
     let container = container_name(workspace_name, &target.provider_name);
     let already_stopped =
         if let Some(state) = compose_state(&config, workspace_name, &target.provider_name) {
-            compose::stop(&executor, workspace_name, state)?
+            compose::stop(&executor, workspace_name, state)?;
+            // Companion services may have been running while the primary was stopped.
+            false
         } else {
             stop_container(&executor, workspace_name, &container)?
         };

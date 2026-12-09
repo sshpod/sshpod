@@ -153,3 +153,33 @@ fn rejects_foreign_or_changed_stack_and_invalid_service_selection() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn resumes_a_failed_creation_hook_in_the_existing_compose_service() -> Result<()> {
+    let f = fixture()?;
+    let config = f.0.join("project/.devcontainer/devcontainer.json");
+    let setup = CONFIG
+        .replace(
+            "\"postCreateCommand\"",
+            "\"onCreateCommand\": \"echo on-create >> trace\", \"postCreateCommand\"",
+        )
+        .replace(
+            "echo create >> trace",
+            "test -f ready && echo create >> trace",
+        );
+    fs::write(&config, setup)?;
+    let failed = workspace_command(&f, "local", "up", &[])?;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("postCreateCommand failed"));
+    assert_eq!(
+        fs::read_to_string(f.0.join("project/trace"))?,
+        "on-create\n"
+    );
+    fs::write(f.0.join("project/ready"), "")?;
+    assert!(succeeded(workspace_command(&f, "local", "up", &[])?)?.contains("reused"));
+    assert_eq!(
+        fs::read_to_string(f.0.join("project/trace"))?,
+        "on-create\ncreate\nstart\n"
+    );
+    Ok(())
+}
