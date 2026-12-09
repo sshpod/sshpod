@@ -6,6 +6,7 @@ may be combined or rewritten as the prototype evolves.
 
 ## Unreleased
 
+- Add usage examples to top-level CLI help and clarify command arguments.
 - Preserve Compose volume identity through symlinked checkout paths.
 - Use portable subprocess diagnostics and test utilities on macOS.
 - Distinguish interrupted provider checks from unavailable Podman or Compose.

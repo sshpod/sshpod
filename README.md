@@ -146,6 +146,36 @@ push changes from the workspace. SSH options, identities,
 proxy jumps, and hostnames remain in `~/.ssh/config`; sshpod invokes the system
 `ssh` command and does not implement or duplicate SSH configuration.
 
+## Check, diagnose, and troubleshoot
+
+Use these read-only commands to check a host and checkout before the first
+start or inspect a failed provisioning attempt.
+
+```sh
+sshpod doctor --provider sandbox            # Podman, SSH authentication, Git and checkout tools
+sshpod check --provider sandbox             # Dev Container compatibility plus provider readiness
+sshpod status myproject --provider sandbox  # state, checkout, Git ref and pending setup
+sshpod logs myproject --provider sandbox    # timeline of the latest up or rebuild
+```
+
+For more detail during a startup attempt, run `up` with debug logging. This
+can build and start the workspace.
+
+```sh
+SSHPOD_LOG_LEVEL=debug sshpod up myproject --provider sandbox
+```
+
+| Symptom | What to do |
+| --- | --- |
+| A lifecycle hook or dotfiles installer failed | Fix the cause, then run `up` again (or `ssh --start`) to resume at the pending step. |
+| `up` reports changed creation settings | Restore the previous settings or apply the changes with `rebuild` for a standalone container. For Compose, follow the [replacement workflow](docs/compose.md). |
+| A rebuild was interrupted | Run the same `rebuild` command again to restore the original container or finish the replacement. |
+| The SSH host is unreachable | Run `doctor --provider <name>`. `status` and `logs` still show the saved details offline. |
+| A project uses unsupported settings | Run `check` to see which settings fail static compatibility checks before starting. |
+
+See [provider readiness](docs/preflight.md), [provisioning logs](docs/workspace-logs.md),
+and [lifecycle progress](docs/progress.md) for details.
+
 ## Reach a service inside a workspace
 
 Start the service inside the container, then run this on the client in a second
@@ -261,6 +291,14 @@ Use `sshpod ssh demo --provider vm --start` to start an already
 configured target and finish pending setup before attaching. A running target
 with completed setup opens without rerunning startup hooks.
 
+Both commands accept one-time [session environment overrides](docs/session-environment.md)
+with `--env NAME=VALUE`, `--env NAME` (inherit a client variable), or
+`--env-file PATH`. For an OpenSSH client or an editor with Remote SSH support,
+run an SSH server in the container and print a host entry with
+`sshpod ssh-config demo --provider vm --check`; see
+[OpenSSH and editor access](docs/openssh.md) and
+[agent forwarding](docs/agent-forwarding.md).
+
 `status` shows the provider, container, Podman state, checkout path, saved
 configuration and any incomplete setup. `down` stops the same container ID;
 the writable layer, source and volumes survive the next start. Repeated
@@ -288,35 +326,43 @@ the declared host access, and its lifecycle commands run inside the container.
 
 ## Providers and configuration
 
-The command surface is intentionally small:
+Run `sshpod <command> --help` for command options. Running `sshpod` without
+arguments lists workspaces in text format.
 
 ```text
-sshpod [list]
+# Workspaces
+sshpod
+sshpod list [--output text|json]
 sshpod up <workspace> [--provider <name>] [--config <path>] [--repo <url>] [--ref <ref>]
 sshpod up <git-url> [--provider <name>] [--config <path>] [--name <workspace>] [--ref <ref>]
 sshpod down <workspace> [--provider <name>]
 sshpod rebuild <workspace> [--provider <name>]
 sshpod delete <workspace> [--provider <name>]
-sshpod status <workspace> [--provider <name>]
-sshpod forward <workspace> [--provider <name>] [--close-wait <seconds>] [[LOCAL:]REMOTE]
-sshpod exec <workspace> [--provider <name>] -- <command> [args...]
-sshpod ssh <workspace> [--provider <name>] [--start]
-sshpod ssh-config <workspace> [--provider <name>] [--port <port>] [--user <user>] [--check] [--forward-agent]
+sshpod status <workspace> [--provider <name>] [--output text|json]
 sshpod logs <workspace> [--provider <name>]
-sshpod provider list
+
+# Sessions
+sshpod ssh <workspace> [--provider <name>] [--start] [--env <NAME[=VALUE]>]... [--env-file <path>]...
+sshpod exec <workspace> [--provider <name>] [--env <NAME[=VALUE]>]... [--env-file <path>]... -- <command> [args...]
+sshpod forward <workspace> [--provider <name>] [--close-wait <seconds>] [[LOCAL:]REMOTE]
+sshpod ssh-config <workspace> [--provider <name>] [--port <port>] [--user <user>] [--check] [--forward-agent]
+sshpod customizations <workspace> [--provider <name>] [--tool <name>]
+
+# Providers and diagnostics
+sshpod provider list [--output text|json]
 sshpod provider add <name> --type local [--podman <command>]
 sshpod provider add <name> --type ssh --host <ssh-config-host> [--podman <command>] [--ssh-arg <arg>]...
 sshpod provider delete <name>
-sshpod customizations <workspace> [--provider <name>] [--tool <tool-name>]
 sshpod doctor [--provider <name>] [--output text|json]
-sshpod check [--config <path>] [--provider <name>]
+sshpod check [--provider <name>] [--config <path>]
 ```
 
 Configuration is YAML at `$XDG_CONFIG_HOME/sshpod/config.yaml`. If
 `XDG_CONFIG_HOME` is unset, empty, or relative, sshpod falls back to
 `$HOME/.config/sshpod/config.yaml`. Reading configuration does not create either
 the file or its directory; commands that write configuration create the directory
-when needed.
+when needed. Use `--output json` with `list`, `status`, `provider list`, and
+`doctor` for [scripts](docs/json-output.md).
 
 ```yaml
 ---
@@ -352,6 +398,18 @@ Only `local` and `ssh` provider types are supported. `podman` defaults to
 `podman`, and `sshArgs` defaults to an empty list, so neither needs to be written
 in a minimal provider. SSH `host` values are passed to the system OpenSSH client,
 which means aliases from `~/.ssh/config` can be used directly.
+
+To install personal dotfiles in new workspace targets, add this optional
+top-level block to your configuration. Replace the example URL with a repository
+you trust and set `script` to the installer path within that repository.
+See the [dotfiles guide](docs/dotfiles.md) for prerequisites and existing
+workspaces.
+
+```yaml
+dotfiles:
+  repository: https://github.com/example/dotfiles.git
+  script: install.sh
+```
 
 An explicit `--provider` selects the target. Otherwise sshpod uses
 `defaultProvider` when it is among the eligible providers. A sole candidate

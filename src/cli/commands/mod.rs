@@ -24,6 +24,7 @@ pub fn new() -> Command {
         .author(env!("CARGO_PKG_AUTHORS"))
         .about(env!("CARGO_PKG_DESCRIPTION"))
         .long_about("Start and stop development containers from a project's devcontainer.json using local Podman or Podman on an existing SSH host.")
+        .after_help("Examples:\n  sshpod provider add local --type local\n  sshpod up myproject --provider local\n  sshpod ssh myproject --provider local\n  sshpod up git@github.com:org/repo.git --provider vm\n\nRun 'sshpod <COMMAND> --help' for command details. Documentation: https://www.sshpod.com")
         .color(ColorChoice::Auto)
         .styles(styles())
         .subcommand(Command::new("check").about("Check Dev Container settings without starting a workspace").arg(config_path()).arg(provider_name()))
@@ -39,7 +40,8 @@ pub fn new() -> Command {
             false,
         ))
         .subcommand(session_environment(workspace_command("exec", "Run a command in a running workspace", false))
-            .arg(Arg::new("command").last(true).required(true).num_args(1..).value_name("COMMAND")))
+            .arg(Arg::new("command").last(true).required(true).num_args(1..).value_name("COMMAND")
+                .help("Command and arguments to run inside the workspace, after --")))
         .subcommand(workspace_command("ssh-config", "Print an OpenSSH entry for an SSH server inside the workspace", false)
             .arg(ssh_port())
             .arg(Arg::new("check").long("check").action(ArgAction::SetTrue).help("Verify the workspace SSH relay before printing the entry"))
@@ -53,7 +55,8 @@ pub fn new() -> Command {
         .subcommand(workspace_command("status", "Inspect a workspace target", false).arg(output_format()))
         .subcommand(workspace_command("delete", "Remove the workspace container and target binding; keep the checkout and volumes", false))
         .subcommand(workspace_command("customizations", "Print project tool customizations as JSON", false)
-            .arg(Arg::new("tool").long("tool").value_name("NAME")))
+            .arg(Arg::new("tool").long("tool").value_name("NAME")
+                .help("Print only one tool namespace, such as vscode")))
         .subcommand(workspace_command("forward", "Forward configured container TCP ports on local loopback until interrupted", false)
             .arg(Arg::new("close-wait").long("close-wait").value_name("SECONDS")
                 .value_parser(clap::value_parser!(u8).range(1..=30))
@@ -149,13 +152,19 @@ fn provider_command() -> Command {
         .subcommand(
             Command::new("add")
                 .about("Add a local or SSH provider")
-                .arg(Arg::new("name").value_name("NAME").required(true))
+                .arg(
+                    Arg::new("name")
+                        .value_name("NAME")
+                        .required(true)
+                        .help("Name used with --provider"),
+                )
                 .arg(
                     Arg::new("type")
                         .long("type")
                         .value_name("local|ssh")
                         .value_parser(["local", "ssh"])
-                        .required(true),
+                        .required(true)
+                        .help("Run Podman on this machine (local) or on an OpenSSH host (ssh)"),
                 )
                 .arg(
                     Arg::new("host")
@@ -181,7 +190,12 @@ fn provider_command() -> Command {
         .subcommand(
             Command::new("delete")
                 .about("Delete a provider and its workspace target bindings")
-                .arg(Arg::new("name").value_name("NAME").required(true)),
+                .arg(
+                    Arg::new("name")
+                        .value_name("NAME")
+                        .required(true)
+                        .help("Provider to delete; its containers and checkouts are kept"),
+                ),
         )
 }
 
