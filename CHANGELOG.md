@@ -4,6 +4,11 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
+## Unreleased
+
+- Expose sshpod workspace identity in new containers on local and SSH providers.
+- Label workspace progress with color-coded levels and ISO 8601 timestamps.
+
 ## [0.3.0] - 2026-12-08
 
 - Show UTC start and finish times, elapsed time, and live setup output for workspace operations.

@@ -10,6 +10,18 @@ pub(crate) struct Variables<'a> {
 }
 
 impl Variables<'_> {
+    /// Return the stable ID of this provider, workspace, and checkout.
+    pub(crate) fn devcontainer_id(&self) -> Result<String> {
+        use std::fmt::Write;
+
+        let bytes = serde_json::to_vec(&(self.provider, self.workspace, self.source))?;
+        let mut id = String::with_capacity(64);
+        for byte in Sha256::digest(bytes) {
+            write!(&mut id, "{byte:02x}")?;
+        }
+        Ok(id)
+    }
+
     pub(crate) fn substitute(
         &self,
         value: &str,
@@ -82,15 +94,7 @@ impl Variables<'_> {
                     .unwrap_or(self.workspace)
                     .to_owned()
             }
-            "devcontainerId" => {
-                let bytes = serde_json::to_vec(&(self.provider, self.workspace, self.source))?;
-                let mut id = String::with_capacity(64);
-                for byte in Sha256::digest(bytes) {
-                    use std::fmt::Write;
-                    write!(&mut id, "{byte:02x}")?;
-                }
-                id
-            }
+            "devcontainerId" => self.devcontainer_id()?,
             _ => {
                 let (scope, args) = expr.split_once(':').unwrap_or((expr, ""));
                 if !matches!(scope, "localEnv" | "env" | "containerEnv") {

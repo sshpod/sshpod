@@ -4,7 +4,7 @@ use std::io::{self, Write};
 
 use anyhow::Result;
 
-use crate::{config::Store, workspace};
+use crate::{config::Store, progress, workspace};
 
 /// Delete a configured workspace target.
 ///
@@ -12,7 +12,7 @@ use crate::{config::Store, workspace};
 ///
 /// Returns an error if the target cannot be inspected, removed, or forgotten.
 pub fn execute(name: &str, provider: Option<&str>) -> Result<()> {
-    let selected = super::progress::timed("Deleting", name, || {
+    let selected = progress::timed("Deleting", name, || {
         workspace::delete(&Store::discover()?, name, provider)
     })?;
     writeln!(

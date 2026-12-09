@@ -1,12 +1,14 @@
 use std::{
     fmt,
-    io::{self, Write},
+    io::Write,
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, ExitStatus, Stdio},
 };
 
 use anyhow::{Context, Result, bail};
+
+use crate::progress::{self, Level};
 
 use super::{
     Provider,
@@ -34,6 +36,10 @@ pub(crate) struct Executor {
 
 impl Executor {
     pub(crate) fn new(name: &str, provider: &Provider) -> Self {
+        progress::emit(
+            Level::Debug,
+            format_args!("[{name}] Using {} provider", provider.kind()),
+        );
         Self {
             name: name.to_owned(),
             provider: provider.clone(),
@@ -49,8 +55,11 @@ impl Executor {
     }
 
     pub(crate) fn progress(&self, message: fmt::Arguments<'_>) {
-        // Diagnostics should not change the outcome if stderr is closed.
-        let _ = writeln!(io::stderr().lock(), "  [{}] {message}", self.name);
+        progress::emit(Level::Info, format_args!("[{}] {message}", self.name));
+    }
+
+    pub(crate) fn completed(&self, message: fmt::Arguments<'_>) {
+        progress::emit(Level::Done, format_args!("[{}] {message}", self.name));
     }
 
     #[cfg(test)]

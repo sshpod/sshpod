@@ -97,6 +97,7 @@ fi
     fn command(&self, target: &str) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_sshpod"));
         c.env("HOME", &self.0)
+            .env_remove("SSHPOD_LOG_LEVEL")
             .env("XDG_CONFIG_HOME", &self.0)
             .env("PATH", format!("{}:/usr/bin:/bin", self.0.display()))
             .env("CID", ID)
@@ -430,6 +431,85 @@ fn rejects_ssh_arguments_that_replace_the_destination() -> Result<()> {
 }
 
 #[test]
+fn sets_workspace_identity_in_the_container_on_both_providers() -> Result<()> {
+    let mut uids = Vec::new();
+    for provider in ["local", "remote"] {
+        let f = Fixture::new()?;
+        script(
+            &f.0.join("custom podman"),
+            include_str!("fixtures/podman-lifecycle.sh"),
+        )?;
+        fs::write(
+            f.0.join("project/.devcontainer.json"),
+            br#"{"image":"alpine","containerEnv":{"SSHPOD":"false","WORK_ID":"${devcontainerId}"}}"#,
+        )?;
+        let result = f
+            .command(provider)
+            .args(["up", "demo", "--provider", provider])
+            .output()?;
+        ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let arguments = fs::read_to_string(f.0.join("create-args"))?;
+        let value = |name: &str| -> Result<&str> {
+            let mut entries =
+                arguments
+                    .lines()
+                    .zip(arguments.lines().skip(1))
+                    .filter_map(|(flag, arg)| {
+                        let (key, value) = arg.split_once('=')?;
+                        (flag == "--env" && key == name).then_some(value)
+                    });
+            let value = entries
+                .next()
+                .with_context(|| format!("missing {name} for {provider}"))?;
+            assert_eq!(entries.next(), None, "duplicate {name} for {provider}");
+            Ok(value)
+        };
+        assert_eq!(value("SSHPOD")?, "true");
+        assert_eq!(value("SSHPOD_WORKSPACE_ID")?, "demo");
+        assert_eq!(value("REMOTE_CONTAINERS")?, "true");
+        let uid = value("SSHPOD_WORKSPACE_UID")?;
+        assert_eq!(uid, value("WORK_ID")?);
+        assert_eq!(uid.len(), 64);
+        uids.push(uid.to_owned());
+    }
+    assert!(matches!(uids.as_slice(), [local, remote] if local != remote));
+    Ok(())
+}
+
+#[test]
+fn filters_progress_labels_without_hiding_the_failure() -> Result<()> {
+    let f = Fixture::new()?;
+    for (threshold, debug, info) in [
+        ("debug", true, true),
+        ("info", false, true),
+        ("warn", false, false),
+    ] {
+        let output = f
+            .command("local")
+            .env("STATE", "missing")
+            .env("SSHPOD_LOG_LEVEL", threshold)
+            .args(["down", "demo", "--provider", "local"])
+            .output()?;
+        assert!(!output.status.success());
+        assert_eq!(output.stdout.as_slice(), &[] as &[u8]);
+        let stderr = String::from_utf8(output.stderr)?;
+        assert_eq!(
+            stderr.contains(" debug [local] Using local provider"),
+            debug
+        );
+        assert_eq!(stderr.contains(" info Stopping workspace"), info);
+        assert!(stderr.contains(" error Failed stopping workspace"));
+        assert!(stderr.contains("has no container"));
+        assert!(!stderr.contains('\x1b'));
+    }
+    Ok(())
+}
+
+#[test]
 fn streams_provisioning_output_while_the_hook_is_running() -> Result<()> {
     let f = Fixture::new()?;
     script(
@@ -478,8 +558,10 @@ fn streams_provisioning_output_while_the_hook_is_running() -> Result<()> {
     );
     assert!(output.status.success(), "{progress}");
     assert!(progress.contains("initializeCommand"));
+    assert!(progress.contains(" done [local] Finished initializeCommand"));
     assert!(progress.contains("host-hook-output"));
     assert!(progress.contains("postCreateCommand"));
+    assert!(progress.contains(" done [local] Finished postCreateCommand"));
     assert!(progress.contains("hook-diagnostic"));
     for message in ["Starting workspace", "Finished starting workspace"] {
         let line = progress

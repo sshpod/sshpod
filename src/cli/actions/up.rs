@@ -8,7 +8,12 @@ use std::{
 use anstream::AutoStream;
 use anyhow::{Context, Result};
 
-use crate::{cli::commands::OPTION_STYLE, config::Store, workspace};
+use crate::{
+    cli::commands::OPTION_STYLE,
+    config::Store,
+    progress::{self, Level},
+    workspace,
+};
 
 /// Start a workspace on one provider.
 ///
@@ -21,7 +26,7 @@ pub fn execute(
     devcontainer: Option<&str>,
     repo: Option<&str>,
 ) -> Result<()> {
-    let result = super::progress::timed("Starting", workspace_name, || {
+    let result = progress::timed("Starting", workspace_name, || {
         let store = Store::discover()?;
         let current_directory =
             env::current_dir().context("failed to read the current directory")?;
@@ -54,18 +59,21 @@ fn write_attach_hint(out: &mut impl Write, workspace: &str, provider: &str) -> i
 }
 
 pub(super) fn report(result: &workspace::UpResult) -> Result<()> {
-    let mut stderr = io::stderr().lock();
     if result.legacy {
-        let _ = writeln!(
-            stderr,
-            "Legacy managed container has no creation fingerprint; compatibility could not be verified."
+        progress::emit(
+            Level::Warn,
+            format_args!(
+                "Legacy managed container has no creation fingerprint; compatibility could not be verified."
+            ),
         );
     }
     for diagnostic in &result.diagnostics {
-        let _ = writeln!(
-            stderr,
-            "{}[{}] {}: {}",
-            diagnostic.severity, diagnostic.code, diagnostic.path, diagnostic.message
+        progress::emit(
+            Level::Warn,
+            format_args!(
+                "[{}] {}: {}",
+                diagnostic.code, diagnostic.path, diagnostic.message
+            ),
         );
     }
     writeln!(

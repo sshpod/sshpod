@@ -61,11 +61,16 @@ When setup is incomplete, `status` shows the command for the selected
 provider. Use `up` to resume pending hooks and `rebuild` to recover an
 interrupted replacement. Interactive output highlights the setup row in yellow.
 
-`up`, `rebuild`, `down`, and `delete` show UTC start and finish times,
-elapsed time, and the current step on stderr. Setup streams Git clone and
-lifecycle hook output as it runs. `up` exits after setup completes and leaves
-the container running for a later `sshpod ssh`. It prints the workspace result
-on stdout and shows the command to open a shell in interactive terminals.
+`up`, `rebuild`, `down`, and `delete` report progress on stderr with ISO 8601
+UTC timestamps, elapsed time, and color-coded levels in terminals. Successful
+steps display `done` at notice severity. Set `SSHPOD_LOG_LEVEL` to `emerg`,
+`alert`, `crit`, `error`, `warn`, `notice`, `info` (default), or `debug` to
+set the verbosity. Redirected stderr and terminals with `NO_COLOR` display
+plain labels. Git, Podman, and lifecycle output streams as it runs.
+
+`up` exits after setup completes and leaves the container running for a later
+`sshpod ssh`. It prints the workspace result on stdout and shows the command
+to open a shell in interactive terminals.
 
 ### 3. Work inside the container
 
@@ -414,6 +419,12 @@ so the runtime planner can apply the specification's path semantics later.
   `remoteUser` apply to sessions and container hooks. Workspace path variables
   resolve on the selected provider, `${localEnv:NAME}` reads its environment,
   and `${containerEnv:NAME}` in `remoteEnv` reads the container configuration.
+- New containers on local and SSH providers get `SSHPOD=true`,
+  `SSHPOD_WORKSPACE_ID` (the workspace name), `SSHPOD_WORKSPACE_UID` (the same
+  stable value as `${devcontainerId}`), and `REMOTE_CONTAINERS=true`. These
+  values take precedence over matching `containerEnv` entries. Shell prompts
+  can check `SSHPOD` and display `SSHPOD_WORKSPACE_ID`. For an existing
+  container, run `sshpod rebuild` to add the variables to its environment.
 - `initializeCommand` runs on the provider on each `up`. Creation runs
   `onCreateCommand`, `updateContentCommand`, then `postCreateCommand`.
   `postStartCommand` runs after a start. A failing hook stops setup. Fix its

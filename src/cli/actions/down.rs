@@ -4,7 +4,7 @@ use std::io::{self, Write};
 
 use anyhow::{Context, Result};
 
-use crate::{config::Store, workspace};
+use crate::{config::Store, progress, workspace};
 
 /// Stop a workspace on one provider without deleting it.
 ///
@@ -12,7 +12,7 @@ use crate::{config::Store, workspace};
 ///
 /// Returns an error when configuration cannot be read or Podman cannot stop the container.
 pub fn execute(workspace_name: &str, provider: Option<&str>) -> Result<()> {
-    let result = super::progress::timed("Stopping", workspace_name, || {
+    let result = progress::timed("Stopping", workspace_name, || {
         workspace::down(&Store::discover()?, workspace_name, provider)
     })?;
     let state = if result.already_stopped {

@@ -28,6 +28,10 @@ pub(super) struct CreationPlan<'a> {
     features: Option<super::features::FeaturePlan<'a>>,
     pub(super) mounts: Vec<String>,
     pub(super) environment: BTreeMap<String, String>,
+    // Keep the fingerprint compatible with containers created before these
+    // workspace markers were added.
+    #[serde(skip)]
+    workspace_uid: String,
     pub(super) user: Option<&'a str>,
     pub(super) folder: String,
     // Keep the original boolean in v1 fingerprints for existing workspaces.
@@ -74,15 +78,13 @@ impl<'a> CreationPlan<'a> {
             &folder,
             workspace,
         )?;
-        let resolve = |value: &str| {
-            devcontainer::Variables {
-                source: &source,
-                folder: &folder,
-                workspace,
-                provider: executor.provider_name(),
-            }
-            .substitute(value, |key| executor.environment(key), None)
+        let vars = devcontainer::Variables {
+            source: &source,
+            folder: &folder,
+            workspace,
+            provider: executor.provider_name(),
         };
+        let resolve = |value: &str| vars.substitute(value, |key| executor.environment(key), None);
         let image = match &config.source {
             ContainerSource::Image(reference) => {
                 let image = resolve(reference)?;
@@ -141,6 +143,7 @@ impl<'a> CreationPlan<'a> {
             features: super::features::FeaturePlan::resolve(executor, project, resolve)?,
             mounts,
             environment,
+            workspace_uid: vars.devcontainer_id()?,
             user: config.environment.container_user.as_deref(),
             folder,
             keep_id: !config.runtime.run_args.is_empty(),
@@ -171,6 +174,13 @@ impl<'a> CreationPlan<'a> {
         fingerprint: &str,
         rebuild_token: Option<&str>,
     ) -> Result<String> {
+        let mut environment = self.environment.clone();
+        environment.extend([
+            ("SSHPOD".into(), "true".into()),
+            ("SSHPOD_WORKSPACE_ID".into(), workspace.into()),
+            ("SSHPOD_WORKSPACE_UID".into(), self.workspace_uid.clone()),
+            ("REMOTE_CONTAINERS".into(), "true".into()),
+        ]);
         podman::create(
             executor,
             &podman::ContainerSpec {
@@ -182,7 +192,7 @@ impl<'a> CreationPlan<'a> {
                 rebuild_token,
                 folder: &self.folder,
                 mounts: &self.mounts,
-                environment: &self.environment,
+                environment: &environment,
                 user: self.user,
                 user_namespace: self
                     .mapped_namespace

@@ -16,13 +16,16 @@ pub(crate) fn run_host(
     workspace_directory: &str,
     command: Option<&LifecycleCommand>,
 ) -> Result<()> {
-    if command.is_some() {
-        executor.progress(format_args!("Running initializeCommand on the provider"));
-    }
+    let Some(command) = command else {
+        return Ok(());
+    };
+    executor.progress(format_args!("Running initializeCommand on the provider"));
     run_stage(command, |program, args| {
         executor.run_logged(Some(workspace_directory), program, args)
     })
-    .context("initializeCommand failed")
+    .context("initializeCommand failed")?;
+    executor.completed(format_args!("Finished initializeCommand on the provider"));
+    Ok(())
 }
 
 pub(crate) fn run_container(
@@ -34,9 +37,10 @@ pub(crate) fn run_container(
     name: &str,
     command: Option<&LifecycleCommand>,
 ) -> Result<()> {
-    if command.is_some() {
-        executor.progress(format_args!("Running {name} in the container"));
-    }
+    let Some(command) = command else {
+        return Ok(());
+    };
+    executor.progress(format_args!("Running {name} in the container"));
     run_stage(command, |program, args| {
         podman::exec(
             executor,
@@ -48,7 +52,9 @@ pub(crate) fn run_container(
             args,
         )
     })
-    .with_context(|| format!("{name} failed"))
+    .with_context(|| format!("{name} failed"))?;
+    executor.completed(format_args!("Finished {name} in the container"));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -81,7 +87,7 @@ pub(crate) fn command_order(
 }
 
 fn run_stage(
-    stage: Option<&LifecycleCommand>,
+    stage: &LifecycleCommand,
     run: impl Fn(&str, &[String]) -> Result<()> + Sync,
 ) -> Result<()> {
     let run_shell = |s: &String| run("/bin/sh", &["-c".into(), s.clone()]);
@@ -92,10 +98,9 @@ fn run_stage(
         run(program, args)
     };
     match stage {
-        None => Ok(()),
-        Some(LifecycleCommand::Shell(s)) => run_shell(s),
-        Some(LifecycleCommand::Exec(argv)) => run_argv(argv),
-        Some(LifecycleCommand::Parallel(commands)) => {
+        LifecycleCommand::Shell(s) => run_shell(s),
+        LifecycleCommand::Exec(argv) => run_argv(argv),
+        LifecycleCommand::Parallel(commands) => {
             let mut pending = commands.iter().peekable();
             let mut errors = Vec::new();
             while pending.peek().is_some() {

@@ -204,7 +204,7 @@ fn builds_and_resumes_the_generated_rust_template() -> Result<()> {
     let stderr = String::from_utf8(start.stderr)?;
     ensure!(start.status.success(), "{stderr}");
     assert!(
-        stderr.contains("warning[image-metadata]") && stderr.contains("remoteUser"),
+        stderr.contains("warn [image-metadata]") && stderr.contains("remoteUser"),
         "{stderr}"
     );
     let id = p.container_id()?;

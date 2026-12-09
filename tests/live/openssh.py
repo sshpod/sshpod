@@ -157,7 +157,10 @@ ForceCommand {wrapper}
         config_path = repo / ".devcontainer.json"
         project_config = {"image": "docker.io/library/alpine:latest"}
     project_config.update({
-        "onCreateCommand": "cp gitconfig.fixture ~/.gitconfig",
+        "onCreateCommand": (
+            "cp gitconfig.fixture ~/.gitconfig && "
+            "printenv SSHPOD_WORKSPACE_ID > /tmp/sshpod-workspace-id"
+        ),
         "workspaceFolder": "/project",
         "remoteEnv": {"SIDE": "${localEnv:SSHPOD_FIXTURE_SIDE}"},
     })
@@ -192,6 +195,9 @@ ForceCommand {wrapper}
             assert b"State: running" in ok(binary, "status", workspace)
             assert ok(binary, "exec", workspace, "--", "pwd") == b"/project\n"
             assert ok(binary, "exec", workspace, "--", "printenv", "SIDE") == b"provider\n"
+            assert ok(binary, "exec", workspace, "--", "printenv", "SSHPOD") == b"true\n"
+            hook_workspace = ok(binary, "exec", workspace, "--", "cat", "/tmp/sshpod-workspace-id")
+            assert hook_workspace.decode().strip() == workspace
             if rust:
                 ok(binary, "exec", workspace, "--", "cargo", "build", "--offline")
                 assert ok(binary, "exec", workspace, "--", "cargo", "run", "--offline", "--quiet") == b"Hello from sshpod\n"

@@ -9,5 +9,6 @@ pub mod cli;
 mod config;
 pub mod devcontainer;
 pub mod podman;
+mod progress;
 mod provider;
 mod workspace;
