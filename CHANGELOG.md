@@ -5,6 +5,7 @@ compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
 ## Unreleased
+- Opt in to agent forwarding in generated OpenSSH entries.
 - Generate an OpenSSH host entry and relay to a workspace SSH server.
 - Run personal dotfiles installers as a resumable workspace setup step.
 

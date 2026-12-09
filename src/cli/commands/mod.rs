@@ -41,6 +41,7 @@ pub fn new() -> Command {
             .arg(Arg::new("command").last(true).required(true).num_args(1..).value_name("COMMAND")))
         .subcommand(workspace_command("ssh-config", "Print an OpenSSH entry for an SSH server inside the workspace", false)
             .arg(ssh_port())
+            .arg(Arg::new("forward-agent").long("forward-agent").action(ArgAction::SetTrue).help("Allow the workspace SSH session to use the client agent"))
             .arg(Arg::new("user").long("user").value_name("USER").help("OpenSSH login user inside the workspace")))
         .subcommand(workspace_command("ssh-proxy", "Relay an OpenSSH connection to the workspace", false)
             .hide(true).arg(ssh_port()))

@@ -53,6 +53,7 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             provider: args.get_one::<String>("provider").cloned(),
             port: *args.get_one::<u16>("port").context("missing SSH port")?,
             user: args.get_one::<String>("user").cloned(),
+            forward_agent: args.get_flag("forward-agent"),
         }),
         Some(("ssh-proxy", args)) => Ok(Action::SshProxy {
             workspace: required_string(args, "workspace")?,

@@ -29,6 +29,20 @@ pub fn execute(
     port: u16,
     user: Option<&str>,
 ) -> Result<()> {
+    execute_with_agent(workspace, provider, port, user, false)
+}
+
+/// Print a host entry with explicitly controlled SSH agent forwarding.
+/// # Errors
+///
+/// Returns an error if the target, options, or output cannot be resolved.
+pub fn execute_with_agent(
+    workspace: &str,
+    provider: Option<&str>,
+    port: u16,
+    user: Option<&str>,
+    forward_agent: bool,
+) -> Result<()> {
     ensure!(port != 0, "SSH server port must be between 1 and 65535");
     if let Some(user) = user {
         validate_name(user, "SSH user")?;
@@ -36,6 +50,11 @@ pub fn execute(
     let provider = workspace::connection_provider(&Store::discover()?, workspace, provider)?;
     let mut out = io::stdout().lock();
     writeln!(out, "Host {workspace}.{provider}.sshpod")?;
+    writeln!(
+        out,
+        "  ForwardAgent {}",
+        if forward_agent { "yes" } else { "no" }
+    )?;
     if let Some(user) = user {
         writeln!(out, "  User {user}")?;
     }

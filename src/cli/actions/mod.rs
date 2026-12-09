@@ -89,6 +89,8 @@ pub enum Action {
         port: u16,
         /// SSH login user in the container.
         user: Option<String>,
+        /// Opt in to forwarding the local OpenSSH agent to the session.
+        forward_agent: bool,
     },
     /// Relay OpenSSH protocol bytes to the container.
     SshProxy {

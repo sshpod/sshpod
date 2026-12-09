@@ -27,8 +27,20 @@ fn prints_a_host_entry_and_relays_only_to_container_loopback() -> Result<()> {
     );
     assert_eq!(
         String::from_utf8(snippet.stdout)?,
-        "Host demo.remote.sshpod\n  User developer\n  ProxyCommand sshpod ssh-proxy demo --provider remote --port 2222\n"
+        "Host demo.remote.sshpod\n  ForwardAgent no\n  User developer\n  ProxyCommand sshpod ssh-proxy demo --provider remote --port 2222\n"
     );
+    let enabled = f
+        .command("remote")
+        .args([
+            "ssh-config",
+            "demo",
+            "--provider",
+            "remote",
+            "--forward-agent",
+        ])
+        .output()?;
+    assert!(enabled.status.success());
+    assert!(String::from_utf8(enabled.stdout)?.contains("  ForwardAgent yes\n"));
     script(&f.0.join("socat"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n")?;
     let relay = f
         .command("remote")

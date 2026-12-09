@@ -46,11 +46,13 @@ fn main() -> Result<()> {
             provider,
             port,
             user,
-        } => cli::actions::ssh_config::execute(
+            forward_agent,
+        } => cli::actions::ssh_config::execute_with_agent(
             &workspace,
             provider.as_deref(),
             port,
             user.as_deref(),
+            forward_agent,
         ),
         cli::actions::Action::SshProxy {
             workspace,
