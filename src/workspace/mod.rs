@@ -240,6 +240,15 @@ fn preferred<'a>(config: &'a Config, candidates: &[String]) -> Option<&'a str> {
         .filter(|name| candidates.iter().any(|candidate| candidate == name))
 }
 
+pub(crate) fn connection_provider(
+    store: &Store,
+    workspace: &str,
+    provider: Option<&str>,
+) -> Result<String> {
+    validate_name(workspace, "workspace")?;
+    Ok(resolve_configured_target(&store.load()?, workspace, provider)?.provider_name)
+}
+
 fn resolve_configured_target(
     config: &Config,
     workspace_name: &str,

@@ -10,6 +10,7 @@ pub mod list;
 pub mod provider;
 pub mod rebuild;
 pub mod session;
+pub mod ssh_config;
 pub mod status;
 mod table;
 pub mod up;
@@ -77,6 +78,26 @@ pub enum Action {
         workspace: String,
         /// Explicit provider selection, when supplied.
         provider: Option<String>,
+    },
+    /// Generate an OpenSSH configuration entry.
+    SshConfig {
+        /// Logical workspace name.
+        workspace: String,
+        /// Optional provider target selection.
+        provider: Option<String>,
+        /// SSH daemon port in the container.
+        port: u16,
+        /// SSH login user in the container.
+        user: Option<String>,
+    },
+    /// Relay OpenSSH protocol bytes to the container.
+    SshProxy {
+        /// Logical workspace name.
+        workspace: String,
+        /// Optional provider target selection.
+        provider: Option<String>,
+        /// SSH daemon port in the container.
+        port: u16,
     },
     /// Print tool-specific settings from the selected project.
     Customizations {

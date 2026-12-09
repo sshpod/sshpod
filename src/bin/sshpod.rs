@@ -41,6 +41,22 @@ fn main() -> Result<()> {
             workspace,
             provider,
         } => cli::actions::session::shell(&workspace, provider.as_deref()),
+        cli::actions::Action::SshConfig {
+            workspace,
+            provider,
+            port,
+            user,
+        } => cli::actions::ssh_config::execute(
+            &workspace,
+            provider.as_deref(),
+            port,
+            user.as_deref(),
+        ),
+        cli::actions::Action::SshProxy {
+            workspace,
+            provider,
+            port,
+        } => cli::actions::ssh_config::proxy(&workspace, provider.as_deref(), port),
         cli::actions::Action::Status {
             workspace,
             provider,

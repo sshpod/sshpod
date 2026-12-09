@@ -5,6 +5,7 @@ compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
 ## Unreleased
+- Generate an OpenSSH host entry and relay to a workspace SSH server.
 - Run personal dotfiles installers as a resumable workspace setup step.
 
 - Accept positional Git URLs and select refs for new SSH checkouts.

@@ -539,6 +539,7 @@ workflows.
 - [JSON output](docs/json-output.md) for scripts and automation.
 - [Git URLs and refs](docs/git-ref.md) for SSH checkouts.
 - [Personal dotfiles](docs/dotfiles.md) for shell and editor setup.
+- [OpenSSH and editor access](docs/openssh.md) for a workspace SSH server.
 
 ## Development
 

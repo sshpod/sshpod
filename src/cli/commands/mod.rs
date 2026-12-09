@@ -39,6 +39,11 @@ pub fn new() -> Command {
         ))
         .subcommand(workspace_command("exec", "Run a command in a running workspace", false)
             .arg(Arg::new("command").last(true).required(true).num_args(1..).value_name("COMMAND")))
+        .subcommand(workspace_command("ssh-config", "Print an OpenSSH entry for an SSH server inside the workspace", false)
+            .arg(ssh_port())
+            .arg(Arg::new("user").long("user").value_name("USER").help("OpenSSH login user inside the workspace")))
+        .subcommand(workspace_command("ssh-proxy", "Relay an OpenSSH connection to the workspace", false)
+            .hide(true).arg(ssh_port()))
         .subcommand(workspace_command("ssh", "Open a shell in a running workspace", false))
         .subcommand(workspace_command("status", "Inspect a workspace target", false).arg(output_format()))
         .subcommand(workspace_command("delete", "Remove the workspace container and target binding; keep the checkout and volumes", false))
@@ -54,6 +59,15 @@ pub fn new() -> Command {
         .subcommand(Command::new("doctor").about(
             "Check that the local Podman CLI can run and report its version",
         ).arg(output_format()))
+}
+
+fn ssh_port() -> Arg {
+    Arg::new("port")
+        .long("port")
+        .value_name("PORT")
+        .value_parser(clap::value_parser!(u16).range(1..))
+        .default_value("22")
+        .help("SSH server port inside the container")
 }
 
 fn output_format() -> Arg {

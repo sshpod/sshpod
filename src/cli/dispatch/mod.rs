@@ -48,6 +48,17 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
         }),
+        Some(("ssh-config", args)) => Ok(Action::SshConfig {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            port: *args.get_one::<u16>("port").context("missing SSH port")?,
+            user: args.get_one::<String>("user").cloned(),
+        }),
+        Some(("ssh-proxy", args)) => Ok(Action::SshProxy {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            port: *args.get_one::<u16>("port").context("missing SSH port")?,
+        }),
         Some(("customizations", args)) => Ok(Action::Customizations {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),

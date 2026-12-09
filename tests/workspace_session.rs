@@ -1,3 +1,6 @@
+#[path = "workspace_session/ssh_config.rs"]
+mod ssh_config;
+
 #[path = "workspace_session/dotfiles.rs"]
 mod dotfiles;
 
