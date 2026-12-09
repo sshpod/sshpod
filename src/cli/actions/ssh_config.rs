@@ -49,7 +49,12 @@ pub fn execute_with_agent(
     }
     let provider = workspace::connection_provider(&Store::discover()?, workspace, provider)?;
     let mut out = io::stdout().lock();
-    writeln!(out, "Host {workspace}.{provider}.sshpod")?;
+    writeln!(
+        out,
+        "Host {}.{}.sshpod",
+        alias_component(workspace),
+        alias_component(&provider)
+    )?;
     writeln!(
         out,
         "  ForwardAgent {}",
@@ -63,6 +68,11 @@ pub fn execute_with_agent(
         "  ProxyCommand sshpod ssh-proxy {workspace} --provider {provider} --port {port}"
     )?;
     Ok(())
+}
+
+fn alias_component(name: &str) -> String {
+    // Escape the separator and the escape character to keep target names distinct.
+    name.replace('_', "_u").replace('.', "_d")
 }
 
 /// Relay standard input and output to the container's loopback SSH port.

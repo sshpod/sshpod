@@ -8,9 +8,12 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::provider::{Executor, Provider};
+use crate::provider::{
+    Executor, Provider, git_repository_path, is_git_source, validate_network_git_source,
+};
 
-use super::{ResolvedTarget, new_token, sanitize};
+use super::{ResolvedTarget, plan::hex_digest, sanitize};
+use sha2::{Digest, Sha256};
 
 /// Interpret the positional source without changing existing named targets.
 pub(crate) fn source_input(
@@ -27,10 +30,7 @@ pub(crate) fn source_input(
     let workspace = if let Some(name) = name {
         name.to_owned()
     } else {
-        let address = positional.split(['?', '#']).next().unwrap_or(&positional);
-        let (_, path) = address
-            .split_once(':')
-            .context("missing Git repository path")?;
+        let path = git_repository_path(&positional).context("missing Git repository path")?;
         let leaf = path
             .trim_end_matches('/')
             .rsplit('/')
@@ -44,18 +44,8 @@ pub(crate) fn source_input(
 pub(super) fn validate_git_ref(reference: &str) -> Result<()> {
     ensure!(
         !reference.is_empty()
-            && reference.len() <= 255
             && !reference.starts_with('-')
-            && !reference.contains("..")
-            && reference
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-/".contains(&byte))
-            && reference.split('/').all(|part| !part.is_empty()
-                && !part.starts_with('.')
-                && !part.ends_with('.')
-                && !Path::new(part)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("lock"))),
+            && !reference.chars().any(char::is_control),
         "invalid Git ref; use a branch, tag, or full commit ID"
     );
     Ok(())
@@ -92,30 +82,6 @@ pub(super) fn infer_source(provider: &Provider, current_directory: &Path) -> Res
             Ok(source)
         }
     }
-}
-
-pub(super) fn validate_network_git_source(source: &str) -> Result<()> {
-    let (scheme_or_host, path) = source.split_once(':').unwrap_or_default();
-    ensure!(
-        is_git_source(source)
-            && !source.starts_with('-')
-            && !scheme_or_host.eq_ignore_ascii_case("file")
-            && (!path.starts_with("//")
-                || matches!(scheme_or_host, "http" | "https" | "ssh" | "git"))
-            && !source.chars().any(char::is_control),
-        "SSH workspace bootstrap requires a network Git URL"
-    );
-    if let Some(authority) = source
-        .strip_prefix("https://")
-        .or_else(|| source.strip_prefix("http://"))
-        .and_then(|rest| rest.split(['/', '?', '#']).next())
-    {
-        ensure!(
-            !authority.contains('@'),
-            "use a Git credential helper on the provider or an SSH repository URL; HTTP Git URLs must omit user information"
-        );
-    }
-    Ok(())
 }
 
 /// Resolve the checkout from the SSH session's physical starting directory.
@@ -189,28 +155,18 @@ pub(super) fn prepare_source(
                         origin == target.source,
                         "existing remote checkout has a different Git origin; use a different workspace name"
                     );
-                    if let Some(reference) = &target.git_ref {
-                        check_checkout_ref(executor, &destination, reference)?;
-                    }
+                    check_checkout_ref(executor, &destination, target.git_ref.as_deref())?;
                 }
                 Some(1) => {
                     executor.progress(format_args!("Cloning the Git repository"));
                     executor.run("mkdir", &["-p".into(), "--".into(), parent.to_owned()])?;
-                    if let Some(reference) = target.git_ref.as_deref() {
-                        clone_at_ref(executor, &target.source, reference, parent, &destination)?;
-                    } else {
-                        executor.run_logged(
-                            None,
-                            "git",
-                            &[
-                                "clone".into(),
-                                "--progress".into(),
-                                "--".into(),
-                                target.source.clone(),
-                                destination.clone(),
-                            ],
-                        )?;
-                    }
+                    clone_checkout(
+                        executor,
+                        &target.source,
+                        target.git_ref.as_deref(),
+                        parent,
+                        &destination,
+                    )?;
                 }
                 _ => bail!(
                     "could not inspect the remote checkout on provider {:?} ({})",
@@ -230,7 +186,11 @@ pub(super) fn prepare_source(
     }
 }
 
-fn check_checkout_ref(executor: &Executor, destination: &str, reference: &str) -> Result<()> {
+fn check_checkout_ref(
+    executor: &Executor,
+    destination: &str,
+    reference: Option<&str>,
+) -> Result<()> {
     let configured = executor.run_status(
         "git",
         &[
@@ -242,95 +202,43 @@ fn check_checkout_ref(executor: &Executor, destination: &str, reference: &str) -
             "sshpod.ref".into(),
         ],
     )?;
+    let recorded = match configured.status.code() {
+        Some(0) => Some(configured.stdout.trim_end_matches('\n')),
+        Some(1) => None,
+        _ => bail!(
+            "could not read existing checkout's Git ref on provider {:?}",
+            executor.provider_name()
+        ),
+    };
     ensure!(
-        configured.status.success() && configured.stdout.trim() == reference,
-        "existing checkout was prepared for a different Git ref; use a new workspace name"
+        recorded == reference,
+        "existing checkout was prepared for a different Git ref; repeat the original --ref or use a new workspace name"
     );
     Ok(())
 }
 
-/// Check out an explicit ref before publishing the checkout at its final path.
-/// Failed clones and ref selection leave no checkout to be mistaken for success.
-fn clone_at_ref(
+fn clone_checkout(
     executor: &Executor,
     source: &str,
-    reference: &str,
+    reference: Option<&str>,
     parent: &str,
     destination: &str,
 ) -> Result<()> {
-    let staging = format!("{parent}/.sshpod-checkout-{}", new_token()?);
-    executor.run(
-        "mkdir",
-        &["-m".into(), "700".into(), "--".into(), staging.clone()],
-    )?;
-    let result = (|| -> Result<()> {
-        let commit = matches!(reference.len(), 40 | 64)
-            && reference.bytes().all(|byte| byte.is_ascii_hexdigit());
-        let mut args = vec!["clone".into(), "--progress".into()];
-        if commit {
-            args.push("--no-checkout".into());
-        } else {
-            args.push(format!("--branch={reference}"));
-        }
-        args.extend(["--".into(), source.into(), staging.clone()]);
-        executor.run_logged(None, "git", &args)?;
-        if commit {
-            executor.run_logged(
-                Some(&staging),
-                "git",
-                &["checkout".into(), "--detach".into(), reference.into()],
-            )?;
-        }
-        executor.run_in(
-            Some(&staging),
-            "git",
-            &[
-                "config".into(),
-                "--local".into(),
-                "sshpod.ref".into(),
-                reference.into(),
-            ],
-        )?;
-        executor.run(
-            "mv",
-            &[
-                "-T".into(),
-                "--no-clobber".into(),
-                "--".into(),
-                staging.clone(),
-                destination.into(),
-            ],
-        )?;
-        let remains = executor.run_status("test", &["-e".into(), staging.clone()])?;
-        ensure!(
-            remains.status.code() == Some(1),
-            "remote checkout destination became occupied; retry with a new workspace name"
-        );
-        Ok(())
-    })();
-    if let Err(error) = result {
-        if let Err(cleanup) = executor.run("rm", &["-r".into(), "--".into(), staging]) {
-            return Err(error.context(format!("failed to remove temporary checkout: {cleanup:#}")));
-        }
-        return Err(error);
-    }
-    Ok(())
+    let key = hex_digest("", &Sha256::digest(destination))?;
+    executor.run_logged(
+        Some(parent),
+        "/bin/sh",
+        &[
+            "-c".into(),
+            include_str!("source_clone.sh").into(),
+            "sshpod-clone".into(),
+            key,
+            source.into(),
+            destination.into(),
+            reference.unwrap_or_default().into(),
+        ],
+    )
 }
-
-fn is_git_source(source: &str) -> bool {
-    ["https://", "http://", "ssh://", "git://"]
-        .iter()
-        .any(|prefix| source.starts_with(prefix))
-        || source.split_once(':').is_some_and(|(host, path)| {
-            !path.is_empty()
-                && !path.starts_with(':')
-                && !host.is_empty()
-                && host
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'.' | b'_' | b'-'))
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::is_git_source;

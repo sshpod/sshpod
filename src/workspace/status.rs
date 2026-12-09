@@ -35,6 +35,7 @@ pub(crate) struct Status {
     pub(crate) provider: String,
     pub(crate) container: String,
     pub(crate) state: String,
+    pub(crate) observed: ObservedState,
     pub(crate) source: String,
     pub(crate) devcontainer: Option<String>,
     pub(crate) setup: SetupState,
@@ -67,8 +68,9 @@ pub(crate) fn status(store: &Store, workspace: &str, provider: Option<&str>) -> 
     let target = resolve_configured_target(&config, workspace, provider)?;
     let executor = Executor::new(&target.provider_name, &target.provider);
     let container = container_name(workspace, &target.provider_name);
-    let state = podman::managed_container(&executor, &container, workspace)?
-        .map_or_else(|| "missing".to_owned(), |c| c.status);
+    let current = podman::managed_container(&executor, &container, workspace)?;
+    let observed = observed_container(current.as_ref());
+    let state = current.map_or_else(|| "missing".to_owned(), |c| c.status);
     let source = checkout_path(&executor, workspace, &target)?;
     let setup = config
         .workspaces
@@ -79,6 +81,7 @@ pub(crate) fn status(store: &Store, workspace: &str, provider: Option<&str>) -> 
         provider: target.provider_name,
         container,
         state,
+        observed,
         source,
         devcontainer: target.devcontainer,
         setup,
@@ -124,10 +127,17 @@ fn observe_target(config: &Config, workspace: &str, provider_name: &str) -> Obse
         &container_name(workspace, provider_name),
         workspace,
     ) {
-        Ok(Some(container)) if container.status == "running" => ObservedState::Running,
-        Ok(Some(container)) if container.is_stopped() => ObservedState::Stopped,
-        Ok(None) => ObservedState::Missing,
+        Ok(container) => observed_container(container.as_ref()),
         Err(error) if error.to_string().contains("unreachable") => ObservedState::Unreachable,
-        Ok(Some(_)) | Err(_) => ObservedState::Error,
+        Err(_) => ObservedState::Error,
+    }
+}
+
+fn observed_container(container: Option<&podman::ManagedContainer>) -> ObservedState {
+    match container {
+        Some(container) if container.status == "running" => ObservedState::Running,
+        Some(container) if container.is_stopped() => ObservedState::Stopped,
+        Some(_) => ObservedState::Error,
+        None => ObservedState::Missing,
     }
 }

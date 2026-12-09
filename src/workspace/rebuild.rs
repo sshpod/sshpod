@@ -130,7 +130,10 @@ impl<'a> Replacement<'a> {
         podman::start(self.executor, &id)?;
         // Never advance the old container's hook checkpoint. An interrupted
         // candidate is discarded, including its partial writable layer.
-        let dotfiles = self.target()?.dotfiles.clone();
+        let dotfiles = self
+            .config
+            .target_dotfiles(self.workspace, self.executor.provider_name())
+            .cloned();
         startup::finish_hooks(
             self.executor,
             project,

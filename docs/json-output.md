@@ -16,6 +16,8 @@ sshpod doctor --output json | jq -r '.podman_version'
 - `status` returns `workspace`, `provider`, `container`, `state`, `source`,
   `devcontainer`, and `setup`. Setup is `complete`, `pending-hooks`, or
   `interrupted-rebuild`. The `devcontainer` path can be null.
+- Both workspace commands use `running`, `stopped`, `not-created`, or `error`
+  for state. `list` can also report `unreachable` for a provider.
 - `provider list` returns provider objects with `name`, `type`, `host`,
   `podman`, and `default`. Local providers have a null host.
 - `doctor` returns the local executable's `podman_version`.

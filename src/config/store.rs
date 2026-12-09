@@ -101,13 +101,14 @@ impl Config {
         // spellings such as `host: no` from being coerced to false and
         // rejected as a type error. The serializer quotes such values, so
         // files written by sshpod always round-trip.
-        let config = serde_saphyr::from_str_with_options::<Self>(
+        let mut config = serde_saphyr::from_str_with_options::<Self>(
             &contents,
             serde_saphyr::options! {
                 strict_booleans: true,
             },
         )
         .with_context(|| format!("failed to parse sshpod config {}", path.display()))?;
+        config.apply_target_options();
         config
             .validate()
             .with_context(|| format!("invalid sshpod config {}", path.display()))?;
@@ -133,7 +134,7 @@ impl Config {
         // The document-start marker is written manually, so suppress the
         // saphyr `%YAML 1.2` directive to keep on-disk shape stable.
         let body = serde_saphyr::to_string_with_options(
-            self,
+            &self.with_target_options(),
             serde_saphyr::ser_options! {
                 no_lang_directive: true,
             },

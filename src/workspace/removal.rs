@@ -18,6 +18,10 @@ pub(crate) fn delete(store: &Store, workspace: &str, provider: Option<&str>) -> 
     executor.progress(format_args!("Checking the workspace container"));
     if let Some(state) = super::compose_state(&config, workspace, &target.provider_name) {
         super::compose::delete(&executor, workspace, state)?;
+        let key = super::compose::project_key(workspace, &target.provider_name, &target.source)?;
+        config
+            .retained_compose_projects
+            .insert(key, state.project.clone());
     } else if let Some(container) = podman::managed_container(&executor, &name, workspace)? {
         executor.progress(format_args!("Removing the container"));
         podman::remove(&executor, &container.id)?;

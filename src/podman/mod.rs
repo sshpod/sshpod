@@ -4,7 +4,7 @@ mod build;
 mod commands;
 mod compose;
 pub(crate) use build::{build_image, build_options, validate_cache_sources};
-pub(crate) use compose::ComposeProject;
+pub(crate) use compose::{ComposeProject, project_containers, remove_project, stop_project};
 mod inspect;
 pub(crate) use commands::{remove, rename, session};
 pub(crate) use inspect::{ManagedContainer, environment, managed_container, staged_container};

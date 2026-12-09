@@ -18,7 +18,8 @@ Keep `sshpod` on the client's PATH. Then connect using the host entry:
 ssh demo.vm.sshpod
 ```
 
-Use the same host in your editor. OpenSSH performs authentication and host-key
+Use the alias exactly as printed in the `Host` line. Regenerate entries for
+targets with dots or underscores in their names. Use the same alias in your editor. OpenSSH performs authentication and host-key
 verification with your regular client settings. The container daemon stays
 responsible for those checks, and the project should retain its keys across a
 rebuild. This connection requires a running workspace.

@@ -84,7 +84,7 @@ fn status(name: &str, provider: Option<&str>) -> Result<Value> {
         "workspace": name,
         "provider": state.provider,
         "container": state.container,
-        "state": state.state,
+        "state": state_label(&state.observed),
         "source": display_source(&state.source),
         "devcontainer": state.devcontainer,
         "setup": setup,

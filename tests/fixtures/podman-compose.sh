@@ -9,6 +9,28 @@ case "$1 ${2-}" in
         printf '[{"Id":"%s","State":{"Status":"%s"},"Config":{"Labels":{"sshpod.managed":"true","sshpod.provider":"%s","sshpod.workspace":"demo","sshpod.fingerprint":"%s","sshpod.folder":"/works","com.docker.compose.project":"%s"}}}]' \
             "$CID" "$(cat "$HOME/compose-state")" "$TARGET" "$fingerprint" "$(cat "$HOME/compose-project")"
         ;;
+    'ps --all')
+        test "$*" = "ps --all --no-trunc --filter label=com.docker.compose.project=$(cat "$HOME/compose-project") --format {{.ID}}" ||
+            test "$*" = "ps --all --no-trunc --filter label=com.docker.compose.project=$(cat "$HOME/compose-project") --format {{.ID}} --filter status=running"
+        if test -f "$HOME/compose-state"; then
+            if [ "$*" = "${*%status=running}" ] || [ "$(cat "$HOME/compose-state")" = running ]; then
+                echo "$CID"
+            fi
+        fi
+        ;;
+    'stop --ignore')
+        test "$*" = "stop --ignore -- $CID"
+        echo exited > "$HOME/compose-state"
+        echo stop >> "$HOME/compose-events"
+        ;;
+    'rm --force')
+        test "$*" = "rm --force --ignore -- $CID"
+        rm "$HOME/compose-state"
+        echo down >> "$HOME/compose-events"
+        ;;
+    'network ls')
+        test "$*" = "network ls --filter label=com.docker.compose.project=$(cat "$HOME/compose-project") --format {{.Name}}"
+        ;;
     'compose --project-name')
         test "$#" -ge 6
         project="$3"
@@ -24,27 +46,20 @@ case "$1 ${2-}" in
                 fi
                 printf '%s' "$project" > "$HOME/compose-project"
                 cat > "$HOME/compose-override"
+                test "${COMPOSE_FAIL_START:-0}" = 0 || exit 97
                 echo running > "$HOME/compose-state"
+                printf '%s\n' "$*" >> "$HOME/compose-events"
                 ;;
             --profile)
-                test "$2" = '*'
-                shift 2
-                case "$1" in
-                    stop)
-                        test "$project" = "$(cat "$HOME/compose-project")"
-                        echo exited > "$HOME/compose-state"
-                        ;;
-                    down)
-                        test "$project" = "$(cat "$HOME/compose-project")"
-                        test "$*" = 'down --remove-orphans'
-                        rm -f "$HOME/compose-state" "$HOME/compose-project"
-                        ;;
-                    *) exit 96 ;;
-                esac
+                test "$*" = '--profile * config --format json'
+                if [ -f .env ]; then
+                    cat .env
+                else
+                    echo '{}'
+                fi
                 ;;
             *) exit 96 ;;
         esac
-        printf '%s\n' "$*" >> "$HOME/compose-events"
         ;;
     'exec '*)
         cd "$HOME/project"

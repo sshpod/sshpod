@@ -78,3 +78,28 @@ fn prints_structured_inspection_results_and_redacts_repository_credentials() -> 
     );
     Ok(())
 }
+
+#[test]
+fn list_and_status_use_the_same_state_names() -> Result<()> {
+    let f = Fixture::new()?;
+    for (runtime, expected) in [("missing", "not-created"), ("exited", "stopped")] {
+        let get = |args: &[&str]| -> Result<Value> {
+            let result = f
+                .command("local")
+                .env("STATE", runtime)
+                .args(args)
+                .args(["--output", "json"])
+                .output()?;
+            assert!(result.status.success());
+            Ok(serde_json::from_slice(&result.stdout)?)
+        };
+        let list = get(&["list"])?;
+        let status = get(&["status", "demo", "--provider", "local"])?;
+        assert_eq!(
+            list.pointer("/0/targets/0/state").and_then(Value::as_str),
+            Some(expected)
+        );
+        assert_eq!(status.get("state").and_then(Value::as_str), Some(expected));
+    }
+    Ok(())
+}

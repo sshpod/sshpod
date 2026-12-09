@@ -8,10 +8,11 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::provider::{Provider, validate_name};
+use super::extensions::TargetOptions;
+use crate::provider::{Provider, validate_name, validate_network_git_source};
 
 /// Persistent sshpod configuration and workspace state.
-#[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -22,6 +23,10 @@ pub(crate) struct Config {
     pub(crate) providers: BTreeMap<String, Provider>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) workspaces: BTreeMap<String, Workspace>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) target_options: TargetOptions,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) retained_compose_projects: BTreeMap<String, String>,
 }
 
 /// Personal setup explicitly configured by the operator.
@@ -38,6 +43,7 @@ impl Dotfiles {
     }
 
     fn validate(&self) -> Result<()> {
+        validate_network_git_source(&self.repository).context("invalid dotfiles repository")?;
         ensure!(
             !self.script().is_empty()
                 && Path::new(self.script())
@@ -50,7 +56,7 @@ impl Dotfiles {
 }
 
 /// One logical workspace with a target for each configured provider.
-#[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Workspace {
     #[serde(default)]
@@ -62,10 +68,12 @@ pub(crate) struct Workspace {
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkspaceTarget {
     pub(crate) source: String,
-    #[serde(default, rename = "gitRef", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "gitRef", skip_serializing)]
     pub(crate) git_ref: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub(crate) dotfiles: Option<Dotfiles>,
+    #[serde(default, skip_serializing, rename = "inheritDotfiles")]
+    pub(crate) inherit_dotfiles: bool,
     // Keep the 0.2.0 sync metadata on disk so an unfinished sync can still
     // be resumed using that release after other configuration writes.
     #[serde(default, rename = "syncFrom", skip_serializing_if = "Option::is_none")]
@@ -86,7 +94,7 @@ pub(crate) struct WorkspaceTarget {
     pub(crate) pending_hook: Option<Hook>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) rebuild: Option<RebuildJournal>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub(crate) compose: Option<ComposeState>,
 }
 
@@ -115,21 +123,28 @@ pub(crate) struct ComposeState {
 
 impl ComposeState {
     fn is_valid(&self) -> bool {
-        let token = self.project.strip_prefix("sshpod-");
-        let valid_hex = |value: &str, length| {
-            value.len() == length
-                && value
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        };
-        token.is_some_and(|value| valid_hex(value, 32))
+        Self::valid_project(&self.project)
             && self
                 .fingerprint
-                .strip_prefix("compose-v1:")
-                .is_some_and(|value| valid_hex(value, 64))
+                .split_once(':')
+                .is_some_and(|(version, value)| {
+                    matches!(version, "compose-v1" | "compose-v2") && valid_hex(value, 64)
+                })
             && Path::new(&self.file).is_absolute()
             && !self.file.chars().any(char::is_control)
     }
+
+    pub(crate) fn valid_project(name: &str) -> bool {
+        name.strip_prefix("sshpod-")
+            .is_some_and(|token| valid_hex(token, 32))
+    }
+}
+
+fn valid_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Persist before changing either container. Only the committed phase is
@@ -155,6 +170,14 @@ pub(crate) enum Hook {
 }
 
 impl Config {
+    pub(crate) fn target_dotfiles(&self, workspace: &str, provider: &str) -> Option<&Dotfiles> {
+        let target = self.workspaces.get(workspace)?.targets.get(provider)?;
+        target
+            .dotfiles
+            .as_ref()
+            .or(self.dotfiles.as_ref().filter(|_| target.inherit_dotfiles))
+    }
+
     pub(crate) fn provider(&self, name: &str) -> Option<&Provider> {
         self.providers.get(name)
     }
@@ -175,6 +198,12 @@ impl Config {
             provider.validate(name)?;
         }
         self.default_provider()?;
+        ensure!(
+            self.retained_compose_projects
+                .iter()
+                .all(|(key, name)| valid_hex(key, 64) && ComposeState::valid_project(name)),
+            "invalid retained Compose projects"
+        );
         if let Some(dotfiles) = &self.dotfiles {
             dotfiles.validate()?;
         }

@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     devcontainer::{ComposeConfig, Variables},
+    podman::ComposeProject,
     provider::{Executor, Provider},
 };
 
@@ -44,6 +45,7 @@ impl ComposePlan {
         project: &Project,
         workspace: &str,
         compose: &ComposeConfig,
+        namespace: &str,
     ) -> Result<Self> {
         let [relative] = compose.files.as_slice() else {
             anyhow::bail!("sshpod supports one dockerComposeFile per workspace");
@@ -52,6 +54,11 @@ impl ComposePlan {
         let file = compose_file(executor, &source, &project.config_directory(), relative)?;
         let contents = read_compose(executor, &file)?;
         let services = selected_services(&contents, compose)?;
+        let resolved = ComposeProject {
+            name: namespace,
+            file: &file,
+        }
+        .model_digest(executor)?;
         let folder = substituted_workspace_folder(executor, project.config(), &source, workspace)?;
         ensure!(
             Path::new(&folder).is_absolute() && !folder.chars().any(char::is_control),
@@ -61,6 +68,7 @@ impl ComposePlan {
         let lifecycle = &project.config().lifecycle;
         let input = serde_json::to_vec(&(
             &contents,
+            resolved,
             &compose.service,
             &service,
             &services,
@@ -70,7 +78,7 @@ impl ComposePlan {
                 &lifecycle.post_create,
             ],
         ))?;
-        let fingerprint = hex_digest("compose-v1:", &Sha256::digest(input))?;
+        let fingerprint = hex_digest("compose-v2:", &Sha256::digest(input))?;
         service
             .labels
             .insert("sshpod.fingerprint", fingerprint.clone());
@@ -248,7 +256,19 @@ fn selected_services(contents: &str, compose: &ComposeConfig) -> Result<Vec<Stri
         Ok(())
     };
     validate(&compose.service)?;
-    let Some(services) = &compose.run_services else {
+    let default_services;
+    let services = if let Some(services) = &compose.run_services {
+        services
+    } else if has_profiles(declared.get(&compose.service)) {
+        // An explicit service target enables its profile while still starting
+        // the services Compose would select by default.
+        default_services = declared
+            .iter()
+            .filter(|(_, service)| !has_profiles(Some(service)))
+            .map(|(name, _)| name.clone())
+            .collect();
+        &default_services
+    } else {
         return Ok(Vec::new());
     };
     let mut selected = Vec::with_capacity(services.len() + 1);
@@ -260,4 +280,11 @@ fn selected_services(contents: &str, compose: &ComposeConfig) -> Result<Vec<Stri
         }
     }
     Ok(selected)
+}
+
+fn has_profiles(service: Option<&Value>) -> bool {
+    service
+        .and_then(|value| value.get("profiles"))
+        .and_then(Value::as_array)
+        .is_some_and(|profiles| !profiles.is_empty())
 }

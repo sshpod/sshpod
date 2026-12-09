@@ -111,12 +111,22 @@ else
 fi
 "#,
         )?;
+        self.configure_linux_move()?;
+        // The fixture exercises one clone at a time on all client platforms.
+        script(
+            &self.0.join("flock"),
+            "#!/bin/sh\n[ \"$1\" = -n ] && [ \"$2\" = 9 ]\n",
+        )
+    }
+
+    fn configure_linux_move(&self) -> Result<()> {
         script(
             &self.0.join("mv"),
             r#"#!/bin/sh
-[ "$#" -eq 5 ] && [ "$1" = -T ] && [ "$2" = --no-clobber ] && [ "$3" = -- ] || exit 96
-[ ! -e "$5" ] && [ ! -L "$5" ] || exit 0
-exec /bin/mv "$4" "$5"
+if [ "$1" = -- ]; then exec /bin/mv "$2" "$3"; fi
+[ "$#" -eq 4 ] && [ "$1" = -nT ] && [ "$2" = -- ] || exit 96
+[ ! -e "$4" ] && [ ! -L "$4" ] || exit 0
+exec /bin/mv "$3" "$4"
 "#,
         )
     }

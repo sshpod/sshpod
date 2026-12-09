@@ -29,9 +29,7 @@ pub(crate) use removal::delete;
 use runtime::ensure_runtime_supported;
 pub(crate) use session::{enter, enter_with_environment};
 pub(crate) use source::source_input;
-use source::{
-    checkout_path, infer_source, prepare_source, validate_git_ref, validate_network_git_source,
-};
+use source::{checkout_path, infer_source, prepare_source, validate_git_ref};
 pub(crate) use status::{
     ObservedState, SetupState, Status, TargetStatus, WorkspaceStatus, list, status,
 };
@@ -50,7 +48,7 @@ use crate::{
     config::{Config, Store, WorkspaceTarget},
     devcontainer::{ContainerSource, Diagnostic},
     podman,
-    provider::{Executor, Provider, validate_name},
+    provider::{Executor, Provider, validate_name, validate_network_git_source},
 };
 
 #[derive(Debug)]
@@ -340,7 +338,7 @@ fn insert_target(
     source: &str,
     git_ref: Option<&str>,
 ) {
-    let dotfiles = config.dotfiles.clone();
+    let inherit_dotfiles = config.dotfiles.is_some();
     config
         .workspaces
         .entry(workspace.to_owned())
@@ -351,7 +349,8 @@ fn insert_target(
             WorkspaceTarget {
                 source: source.to_owned(),
                 git_ref: git_ref.map(str::to_owned),
-                dotfiles,
+                dotfiles: None,
+                inherit_dotfiles,
                 legacy_sync_from: None,
                 legacy_sync_pending: None,
                 devcontainer: None,

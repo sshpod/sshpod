@@ -9,6 +9,7 @@ use super::{Fixture, fixture_git, script};
 #[test]
 fn retries_personal_installer_without_repeating_creation_hooks() -> Result<()> {
     let f = Fixture::new()?;
+    f.configure_linux_move()?;
     script(
         &f.0.join("custom podman"),
         include_str!("../fixtures/podman-lifecycle.sh"),
@@ -33,6 +34,19 @@ fn retries_personal_installer_without_repeating_creation_hooks() -> Result<()> {
         f.0.join("project/.devcontainer.json"),
         br#"{"image":"alpine","postCreateCommand":"echo project >> trace","postStartCommand":"echo start >> trace"}"#,
     )?;
+    let incomplete = f.0.join(".local/share/sshpod/dotfiles");
+    fs::create_dir_all(&incomplete)?;
+    fixture_git(&incomplete, &["init", "-q"])?;
+    fixture_git(
+        &incomplete,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/personal.git",
+        ],
+    )?;
+    fs::write(incomplete.join("incomplete-marker"), "preserve")?;
     let up = || {
         f.command("local")
             .env("GIT_CONFIG_COUNT", "1")
@@ -47,7 +61,15 @@ fn retries_personal_installer_without_repeating_creation_hooks() -> Result<()> {
     let failed = up()?;
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("dotfiles installer failed"));
-    assert!(fs::read_to_string(&settings)?.contains("pendingHook: dotfiles"));
+    assert!(fs::read_to_string(&settings)?.contains("dotfilesPending: true"));
+    assert!(incomplete.join("bootstrap.sh").is_file());
+    let incomplete_backups =
+        fs::read_dir(incomplete.parent().unwrap_or(&f.0))?.collect::<std::io::Result<Vec<_>>>()?;
+    assert!(
+        incomplete_backups
+            .iter()
+            .any(|entry| entry.path().join("checkout/incomplete-marker").is_file())
+    );
     fs::write(f.0.join("ready"), "")?;
     for _ in 0..2 {
         let output = up()?;
@@ -62,5 +84,20 @@ fn retries_personal_installer_without_repeating_creation_hooks() -> Result<()> {
         "project\ndotfiles\ndotfiles\nstart\n"
     );
     assert!(!fs::read_to_string(&settings)?.contains("pendingHook"));
+    Ok(())
+}
+
+#[test]
+fn validates_the_dotfiles_url_before_running_workspace_hooks() -> Result<()> {
+    let f = Fixture::new()?;
+    let config = f.0.join("sshpod/config.yaml");
+    let original = fs::read_to_string(&config)?;
+    fs::write(
+        config,
+        format!("dotfiles:\n  repository: ./local-checkout\n{original}"),
+    )?;
+    let result = f.command("local").args(["provider", "list"]).output()?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("invalid dotfiles repository"));
     Ok(())
 }

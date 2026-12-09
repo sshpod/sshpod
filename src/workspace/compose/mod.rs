@@ -3,6 +3,7 @@
 mod plan;
 
 use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
 
 use crate::{
     config::{ComposeState, Config, Hook, Store},
@@ -34,32 +35,24 @@ pub(super) fn start(
         workspace,
         provider,
     };
+    let current = podman::managed_container(executor, &name, workspace)?;
+    let saved = checkpoint.target()?.compose.clone();
+    let namespace = project_namespace(&mut checkpoint, saved.as_ref(), current.as_ref())?;
     lifecycle::run_host(
         executor,
         &project.root(),
         config.lifecycle.initialize.as_ref(),
     )?;
-    let plan = ComposePlan::resolve(executor, project, workspace, compose)?;
-    let current = podman::managed_container(executor, &name, workspace)?;
+    let plan = ComposePlan::resolve(executor, project, workspace, compose, &namespace)?;
+    let state = validated_state(
+        executor,
+        workspace,
+        &plan,
+        namespace,
+        saved.as_ref(),
+        current.as_ref(),
+    )?;
     let target = checkpoint.target()?;
-    let state = if let Some(saved) = &target.compose {
-        ensure!(
-            saved.file == plan.file && saved.fingerprint == plan.fingerprint,
-            "Compose configuration drift for {name}; restore the creation settings or run sshpod delete {workspace} --provider {provider} before creating a replacement"
-        );
-        saved.clone()
-    } else {
-        ensure!(
-            current.is_none(),
-            "workspace already has a standalone container; delete it before switching to Compose"
-        );
-        ComposeState {
-            project: format!("sshpod-{}", new_token()?),
-            file: plan.file,
-            fingerprint: plan.fingerprint,
-        }
-    };
-    verify_project(current.as_ref(), &state)?;
     let (next, operation) = match current.as_ref() {
         None => (Some(Hook::OnCreate), "created and started"),
         Some(c) if c.is_stopped() => (target.pending_hook.or(Some(Hook::PostStart)), "started"),
@@ -72,10 +65,13 @@ pub(super) fn start(
             (target.pending_hook, "reused")
         }
     };
-    let dotfiles = target.dotfiles.clone();
     target.devcontainer = Some(project.config_path().to_owned());
     target.compose = Some(state.clone());
     checkpoint.save(next)?;
+    let dotfiles = checkpoint
+        .config
+        .target_dotfiles(workspace, provider)
+        .cloned();
 
     executor.progress(format_args!("Starting the Compose services"));
     runtime_project(&state).start(executor, &plan.services, &plan.override_file)?;
@@ -108,16 +104,71 @@ pub(super) fn start(
     })
 }
 
+fn project_namespace(
+    checkpoint: &mut Checkpoint<'_>,
+    saved: Option<&ComposeState>,
+    current: Option<&podman::ManagedContainer>,
+) -> Result<String> {
+    if let Some(saved) = saved {
+        verify_project(current, saved)?;
+        return Ok(saved.project.clone());
+    }
+    ensure!(
+        current.is_none(),
+        "workspace already has a standalone container; delete it before switching to Compose"
+    );
+    let key = project_key(
+        checkpoint.workspace,
+        checkpoint.provider,
+        &checkpoint.target()?.source,
+    )?;
+    match checkpoint.config.retained_compose_projects.get(&key) {
+        Some(project) => Ok(project.clone()),
+        None => Ok(format!("sshpod-{}", new_token()?)),
+    }
+}
+
+fn validated_state(
+    executor: &Executor,
+    workspace: &str,
+    plan: &ComposePlan,
+    namespace: String,
+    saved: Option<&ComposeState>,
+    current: Option<&podman::ManagedContainer>,
+) -> Result<ComposeState> {
+    if let Some(saved) = saved
+        && (saved.file != plan.file || saved.fingerprint != plan.fingerprint)
+    {
+        let has_resources = current.is_some()
+            || !podman::project_containers(executor, &namespace, false)?.is_empty();
+        ensure!(
+            !has_resources,
+            "Compose configuration drift for {workspace}; restore the creation settings or run sshpod delete {workspace} --provider {} before creating a replacement",
+            executor.provider_name()
+        );
+    }
+    Ok(ComposeState {
+        project: namespace,
+        file: plan.file.clone(),
+        fingerprint: plan.fingerprint.clone(),
+    })
+}
+
+pub(super) fn project_key(workspace: &str, provider: &str, source: &str) -> Result<String> {
+    let input = serde_json::to_vec(&(workspace, provider, source))?;
+    super::plan::hex_digest("", &Sha256::digest(input))
+}
+
 pub(super) fn stop(executor: &Executor, workspace: &str, state: &ComposeState) -> Result<()> {
     verify_target(executor, workspace, state)?;
     executor.progress(format_args!("Stopping the Compose services"));
-    runtime_project(state).stop(executor)
+    podman::stop_project(executor, &state.project)
 }
 
 pub(super) fn delete(executor: &Executor, workspace: &str, state: &ComposeState) -> Result<()> {
     verify_target(executor, workspace, state)?;
     executor.progress(format_args!("Removing the Compose services"));
-    runtime_project(state).remove(executor)
+    podman::remove_project(executor, &state.project)
 }
 
 fn verify_target(executor: &Executor, workspace: &str, state: &ComposeState) -> Result<()> {

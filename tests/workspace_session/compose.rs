@@ -34,6 +34,7 @@ fn fixture() -> Result<Fixture> {
 
 fn workspace_command(f: &Fixture, target: &str, command: &str, args: &[&str]) -> Result<Output> {
     Ok(f.command(target)
+        .current_dir(f.0.join("project"))
         .args([command, "demo", "--provider", target])
         .args(args)
         .output()?)
@@ -103,7 +104,7 @@ fn starts_stops_and_deletes_the_stack_on_both_providers() -> Result<()> {
         assert!(f.0.join("project/trace").exists());
         assert_eq!(
             fs::read_to_string(f.0.join("compose-events"))?,
-            "-- app db\n-- app db\nstop\n-- app db\ndown --remove-orphans\n"
+            "-- app db\n-- app db\nstop\n-- app db\ndown\n"
         );
     }
     Ok(())
@@ -180,6 +181,81 @@ fn resumes_a_failed_creation_hook_in_the_existing_compose_service() -> Result<()
     assert_eq!(
         fs::read_to_string(f.0.join("project/trace"))?,
         "on-create\ncreate\nstart\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn stack_cleanup_and_replacement_preserve_its_namespace_without_the_compose_file() -> Result<()> {
+    let f = fixture()?;
+    let path = f.0.join("project/compose.yaml");
+    succeeded(workspace_command(&f, "local", "up", &[])?)?;
+    let project = fs::read_to_string(f.0.join("compose-project"))?;
+    fs::remove_file(&path)?;
+    succeeded(workspace_command(&f, "local", "down", &[])?)?;
+    succeeded(workspace_command(&f, "local", "delete", &[])?)?;
+    fs::write(path, SERVICES)?;
+    succeeded(workspace_command(&f, "local", "up", &[])?)?;
+    assert_eq!(fs::read_to_string(f.0.join("compose-project"))?, project);
+    Ok(())
+}
+
+#[test]
+fn detects_resolved_environment_drift_before_reusing_the_stack() -> Result<()> {
+    let f = fixture()?;
+    let path = f.0.join("project/.env");
+    fs::write(&path, r#"{"MODE":"initial"}"#)?;
+    succeeded(workspace_command(&f, "local", "up", &[])?)?;
+    fs::write(&path, r#"{"MODE":"changed"}"#)?;
+    let drift = workspace_command(&f, "local", "up", &[])?;
+    assert!(!drift.status.success());
+    assert!(String::from_utf8_lossy(&drift.stderr).contains("Compose configuration drift"));
+    assert_eq!(
+        fs::read_to_string(f.0.join("compose-events"))?,
+        "-- app db\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn retries_changed_compose_configuration_if_no_service_was_created() -> Result<()> {
+    let f = fixture()?;
+    let failed = f
+        .command("local")
+        .current_dir(f.0.join("project"))
+        .env("COMPOSE_FAIL_START", "1")
+        .args(["up", "demo", "--provider", "local"])
+        .output()?;
+    assert!(!failed.status.success());
+    assert!(!f.0.join("compose-state").exists());
+    let project = fs::read_to_string(f.0.join("compose-project"))?;
+    fs::write(
+        f.0.join("project/compose.yaml"),
+        SERVICES.replace("alpine", "busybox"),
+    )?;
+    succeeded(workspace_command(&f, "local", "up", &[])?)?;
+    assert_eq!(fs::read_to_string(f.0.join("compose-project"))?, project);
+    Ok(())
+}
+
+#[test]
+fn selects_a_profiled_primary_with_the_default_services() -> Result<()> {
+    let f = fixture()?;
+    fs::write(
+        f.0.join("project/.devcontainer/devcontainer.json"),
+        CONFIG.replace(r#", "runServices": ["db"]"#, ""),
+    )?;
+    fs::write(
+        f.0.join("project/compose.yaml"),
+        SERVICES.replace(
+            "app: {image: alpine}",
+            "app: {image: alpine, profiles: [dev]}",
+        ),
+    )?;
+    succeeded(workspace_command(&f, "local", "up", &[])?)?;
+    assert_eq!(
+        fs::read_to_string(f.0.join("compose-events"))?,
+        "-- app db\n"
     );
     Ok(())
 }

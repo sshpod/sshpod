@@ -1,0 +1,99 @@
+//! Keep new target metadata outside the strict legacy workspace bindings.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use super::model::{ComposeState, Config, Dotfiles, Hook, WorkspaceTarget};
+
+pub(super) type TargetOptions = BTreeMap<String, BTreeMap<String, TargetExtension>>;
+
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct TargetExtension {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    git_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dotfiles: Option<Dotfiles>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    inherit_dotfiles: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    dotfiles_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    compose: Option<ComposeState>,
+}
+
+impl std::fmt::Debug for TargetExtension {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TargetExtension").finish_non_exhaustive()
+    }
+}
+
+impl Config {
+    pub(super) fn apply_target_options(&mut self) {
+        for (workspace, targets) in std::mem::take(&mut self.target_options) {
+            for (provider, options) in targets {
+                if let Some(target) = self
+                    .workspaces
+                    .get_mut(&workspace)
+                    .and_then(|w| w.targets.get_mut(&provider))
+                {
+                    options.apply(target);
+                }
+            }
+        }
+    }
+
+    pub(super) fn with_target_options(&self) -> Self {
+        let mut config = self.clone();
+        config.target_options = self
+            .workspaces
+            .iter()
+            .filter_map(|(workspace, binding)| {
+                let targets = binding
+                    .targets
+                    .iter()
+                    .filter_map(|(provider, target)| {
+                        let options = TargetExtension::from_target(target);
+                        (options != TargetExtension::default()).then(|| (provider.clone(), options))
+                    })
+                    .collect::<BTreeMap<_, _>>();
+                (!targets.is_empty()).then(|| (workspace.clone(), targets))
+            })
+            .collect();
+        for target in config
+            .workspaces
+            .values_mut()
+            .flat_map(|w| w.targets.values_mut())
+        {
+            if target.pending_hook == Some(Hook::Dotfiles) {
+                target.pending_hook = None;
+            }
+        }
+        config
+    }
+}
+
+impl TargetExtension {
+    fn from_target(target: &WorkspaceTarget) -> Self {
+        Self {
+            git_ref: target.git_ref.clone(),
+            dotfiles: target.dotfiles.clone(),
+            inherit_dotfiles: target.inherit_dotfiles,
+            dotfiles_pending: target.pending_hook == Some(Hook::Dotfiles),
+            compose: target.compose.clone(),
+        }
+    }
+
+    fn apply(self, target: &mut WorkspaceTarget) {
+        // Inline values were accepted by earlier development builds and can
+        // still be supplied as explicit overrides by an operator.
+        target.git_ref = target.git_ref.take().or(self.git_ref);
+        target.dotfiles = target.dotfiles.take().or(self.dotfiles);
+        target.inherit_dotfiles |= self.inherit_dotfiles;
+        if self.dotfiles_pending && target.pending_hook.is_none() {
+            target.pending_hook = Some(Hook::Dotfiles);
+        }
+        target.compose = target.compose.take().or(self.compose);
+    }
+}

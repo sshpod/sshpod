@@ -1,5 +1,7 @@
 //! Verify SSH host entries and the stdio transport through the CLI.
 
+use std::fs;
+
 use anyhow::{Result, ensure};
 
 use super::{Fixture, script};
@@ -69,5 +71,36 @@ fn prints_a_host_entry_and_relays_only_to_container_loopback() -> Result<()> {
             .status
             .success()
     );
+    Ok(())
+}
+
+#[test]
+fn dotted_target_names_get_distinct_ssh_aliases() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.0.join("sshpod/config.yaml"),
+        r"
+providers:
+  c: {type: ssh, host: first}
+  b.c: {type: ssh, host: second}
+workspaces:
+  a.b:
+    targets:
+      c: {source: /first}
+  a:
+    targets:
+      b.c: {source: /second}
+",
+    )?;
+    let alias = |workspace, provider| -> Result<String> {
+        let result = f
+            .command("remote")
+            .args(["ssh-config", workspace, "--provider", provider])
+            .output()?;
+        assert!(result.status.success());
+        let text = String::from_utf8(result.stdout)?;
+        Ok(text.lines().next().unwrap_or_default().to_owned())
+    };
+    assert_ne!(alias("a.b", "c")?, alias("a", "b.c")?);
     Ok(())
 }

@@ -6,6 +6,12 @@ may be combined or rewritten as the prototype evolves.
 
 ## Unreleased
 
+- Recover Compose stacks without the checkout, preserve named volumes on
+  replacement, and detect drift in the resolved Compose model.
+- Preserve legacy workspace bindings while storing Git ref, dotfiles, and
+  Compose metadata separately in the configuration.
+- Use consistent JSON workspace states and distinct OpenSSH aliases for
+  dotted workspace and provider names.
 - Start and manage single-file Compose workspaces on local and SSH providers.
 - Print workspace and provider inspection as JSON.
 - Set one-time environment overrides for shell and exec sessions.

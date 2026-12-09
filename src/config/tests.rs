@@ -280,3 +280,77 @@ fn store_loads_workspace_provider_associations() -> anyhow::Result<()> {
     fs::remove_dir_all(directory)?;
     Ok(())
 }
+
+#[test]
+fn keeps_extended_target_fields_out_of_legacy_bindings() -> anyhow::Result<()> {
+    #[derive(serde::Deserialize)]
+    struct LegacyConfig {
+        workspaces: std::collections::BTreeMap<String, LegacyWorkspace>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct LegacyWorkspace {
+        targets: std::collections::BTreeMap<String, LegacyTarget>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct LegacyTarget {
+        source: String,
+        sync_from: Option<String>,
+        sync_pending: Option<String>,
+    }
+
+    let content = r"
+dotfiles:
+  repository: https://example.invalid/files.git
+providers:
+  remote: {type: ssh, host: work}
+workspaces:
+  demo:
+    targets:
+      remote:
+        source: git@example.invalid:demo.git
+        gitRef: topic
+        pendingHook: dotfiles
+        inheritDotfiles: true
+  old:
+    targets:
+      remote:
+        source: /checkout
+        syncFrom: /local-checkout
+        syncPending: '0123456789abcdef0123456789abcdef'
+";
+    let mut config = serde_saphyr::from_str::<Config>(content)?;
+    config.apply_target_options();
+    config.validate()?;
+    let serialized = serde_saphyr::to_string(&config.with_target_options())?;
+
+    let legacy: LegacyConfig = serde_saphyr::from_str(&serialized)?;
+    let get = |name| {
+        legacy
+            .workspaces
+            .get(name)
+            .and_then(|workspace| workspace.targets.get("remote"))
+            .ok_or_else(|| anyhow::anyhow!("missing legacy target"))
+    };
+    assert_eq!(get("demo")?.source, "git@example.invalid:demo.git");
+    assert_eq!(get("old")?.sync_from.as_deref(), Some("/local-checkout"));
+    assert!(get("old")?.sync_pending.is_some());
+
+    let mut reloaded: Config = serde_saphyr::from_str(&serialized)?;
+    reloaded.apply_target_options();
+    assert_eq!(reloaded, config);
+    reloaded
+        .dotfiles
+        .as_mut()
+        .ok_or_else(|| anyhow::anyhow!("missing dotfiles"))?
+        .repository = "https://example.invalid/replacement.git".into();
+    assert_eq!(
+        reloaded
+            .target_dotfiles("demo", "remote")
+            .map(|dotfiles| dotfiles.repository.as_str()),
+        Some("https://example.invalid/replacement.git"),
+    );
+    Ok(())
+}

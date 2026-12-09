@@ -30,6 +30,17 @@ workspace checkpoints. `src/config/store.rs` resolves the XDG path and owns
 locking and atomic replacement. A lifecycle mutation holds the configuration
 lock from the initial read through its final checkpoint.
 
+New target metadata is written in `targetOptions` so older sshpod releases can
+read the original workspace bindings. An older release can discard sections it
+does not understand when it saves the file. Before using an older release to
+finish a legacy sync, back up the configuration. Preserve the newer sections
+from that backup when returning to the current release.
+
+Compose teardown discovers resources by the saved Compose project label. It can
+remove a partially created stack even if its source is unavailable. The config
+retains the project name after deletion so a matching workspace can reattach
+the named volumes.
+
 `src/workspace/startup.rs` records the next hook while bringing up a workspace.
 If a hook fails or its completion is interrupted, `up` resumes from the saved
 checkpoint. `src/workspace/rebuild.rs` journals replacements separately. Before

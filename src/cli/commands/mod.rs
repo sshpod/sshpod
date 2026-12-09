@@ -98,14 +98,18 @@ fn output_format() -> Arg {
 }
 
 fn workspace_command(name: &'static str, about: &'static str, accepts_config: bool) -> Command {
+    let workspace = if name == "up" {
+        Arg::new("workspace")
+            .value_name("WORKSPACE_OR_URL")
+            .help("Workspace name or a Git URL to clone on the SSH provider")
+    } else {
+        Arg::new("workspace")
+            .value_name("WORKSPACE")
+            .help("Logical workspace name")
+    };
     let command = Command::new(name)
         .about(about)
-        .arg(
-            Arg::new("workspace")
-                .value_name("WORKSPACE")
-                .help("Logical workspace name")
-                .required(true),
-        )
+        .arg(workspace.required(true))
         .arg(
             Arg::new("provider")
                 .long("provider")

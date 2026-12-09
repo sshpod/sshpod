@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 
 use super::{Fixture, fixture_git};
 
-const URL: &str = "https://example.invalid/demo.git";
+const URL: &str = "git@example.invalid:org/demo.git";
 
 fn git_fixture() -> Result<Fixture> {
     let f = Fixture::new()?;
@@ -49,7 +49,7 @@ fn git_fixture() -> Result<Fixture> {
     Ok(f)
 }
 
-fn up_at_ref(f: &Fixture, reference: &str, name: Option<&str>) -> Result<Output> {
+fn up_at_ref(f: &Fixture, reference: Option<&str>, name: Option<&str>) -> Result<Output> {
     let mut command = f.command("remote");
     command
         .env("GIT_CONFIG_COUNT", "1")
@@ -58,7 +58,10 @@ fn up_at_ref(f: &Fixture, reference: &str, name: Option<&str>) -> Result<Output>
             format!("url.{}.insteadOf", f.0.join("project").display()),
         )
         .env("GIT_CONFIG_VALUE_0", URL)
-        .args(["up", URL, "--provider", "remote", "--ref", reference]);
+        .args(["up", URL, "--provider", "remote"]);
+    if let Some(reference) = reference {
+        command.args(["--ref", reference]);
+    }
     if let Some(name) = name {
         command.args(["--name", name]);
     }
@@ -70,11 +73,11 @@ fn positional_git_url_selects_the_ref_before_reading_the_dev_container() -> Resu
     let f = git_fixture()?;
     let checkout = f.0.join(".local/share/sshpod/workspaces/demo-remote");
     for reference in ["../bad", "missing"] {
-        let result = up_at_ref(&f, reference, None)?;
+        let result = up_at_ref(&f, Some(reference), None)?;
         assert!(!result.status.success());
         assert!(!checkout.exists());
     }
-    let result = up_at_ref(&f, "topic", None)?;
+    let result = up_at_ref(&f, Some("topic"), None)?;
     ensure!(
         result.status.success(),
         "{}",
@@ -94,7 +97,7 @@ fn positional_git_url_selects_the_ref_before_reading_the_dev_container() -> Resu
         "{}",
         String::from_utf8_lossy(&retry.stderr)
     );
-    assert!(!up_at_ref(&f, "main", None)?.status.success());
+    assert!(!up_at_ref(&f, Some("main"), None)?.status.success());
     assert_eq!(
         fs::read_to_string(checkout.join("work-in-progress"))?,
         "keep"
@@ -114,7 +117,7 @@ fn checks_out_tags_and_commit_ids_with_a_workspace_name_override() -> Result<()>
             r#""sshpod.workspace":"review""#,
         );
         super::script(&mock, &fixture)?;
-        let result = up_at_ref(&f, reference, Some("review"))?;
+        let result = up_at_ref(&f, Some(reference), Some("review"))?;
         ensure!(
             result.status.success(),
             "{}",
@@ -128,5 +131,58 @@ fn checks_out_tags_and_commit_ids_with_a_workspace_name_override() -> Result<()>
                 .exists()
         );
     }
+    Ok(())
+}
+
+#[test]
+fn honors_git_branch_names_and_qualified_refs() -> Result<()> {
+    for reference in ["feature/café", "refs/heads/topic"] {
+        let f = git_fixture()?;
+        fixture_git(&f.0.join("project"), &["branch", "feature/café", "topic"])?;
+        let result = up_at_ref(&f, Some(reference), None)?;
+        ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let checkout = f.0.join(".local/share/sshpod/workspaces/demo-remote");
+        assert_eq!(
+            fixture_git(&checkout, &["branch", "--show-current"])?,
+            reference.trim_start_matches("refs/heads/")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn refuses_to_reuse_a_ref_checkout_without_the_original_ref() -> Result<()> {
+    let f = git_fixture()?;
+    assert!(!up_at_ref(&f, Some("main"), None)?.status.success());
+    let output = up_at_ref(&f, None, None)?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("repeat the original --ref"));
+    Ok(())
+}
+
+#[test]
+fn cleans_failed_or_abandoned_checkout_staging() -> Result<()> {
+    let f = git_fixture()?;
+    let path = f.0.join(".local/share/sshpod/workspaces");
+    let result = up_at_ref(&f, Some("0000000000000000000000000000000000000000"), None)?;
+    assert!(!result.status.success());
+    assert!(!path.join("demo-remote").exists());
+    let mut files = fs::read_dir(&path)?;
+    let lock = files
+        .next()
+        .transpose()?
+        .ok_or_else(|| anyhow::anyhow!("clone lock missing"))?
+        .file_name();
+    assert!(files.next().is_none());
+    let abandoned = path.join(lock).with_extension("stage.abandoned");
+    fs::create_dir(&abandoned)?;
+    super::script(&f.0.join("mv"), "#!/bin/sh\nexit 97\n")?;
+    assert!(!up_at_ref(&f, Some("topic"), None)?.status.success());
+    assert!(!abandoned.exists());
+    assert_eq!(fs::read_dir(path)?.count(), 1);
     Ok(())
 }

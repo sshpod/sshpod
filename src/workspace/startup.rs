@@ -86,7 +86,7 @@ pub(super) fn finish_hooks(
                 }),
             ),
             Hook::Dotfiles => {
-                personal = dotfiles.map(super::dotfiles::installer).transpose()?;
+                personal = dotfiles.map(super::dotfiles::installer);
                 (
                     "dotfiles installer",
                     personal.as_ref(),
@@ -177,7 +177,10 @@ pub(super) fn start_project(
         podman::start(executor, &created.id)?;
         (created, "created and started")
     };
-    let dotfiles = checkpoint.target()?.dotfiles.clone();
+    let dotfiles = checkpoint
+        .config
+        .target_dotfiles(workspace, provider)
+        .cloned();
     finish_hooks(
         executor,
         project,

@@ -1,5 +1,6 @@
 //! The on-disk provider configuration and workspace lifecycle state.
 
+mod extensions;
 mod model;
 mod store;
 
