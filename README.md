@@ -547,6 +547,8 @@ workflows.
 - [OpenSSH and editor access](docs/openssh.md) for a workspace SSH server.
 - [SSH agent forwarding](docs/agent-forwarding.md) for Git and signing in OpenSSH sessions.
 - [Session environment overrides](docs/session-environment.md) for local env files and per-command values.
+- [Workspace identity](docs/workspace-identity.md) for scripts running inside a workspace.
+- [Lifecycle progress](docs/progress.md) for timestamps, colors, and verbosity.
 
 ## Development
 
