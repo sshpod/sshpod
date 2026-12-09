@@ -6,6 +6,7 @@
   </picture>
 </p>
 
+[![Documentation](https://img.shields.io/badge/docs-www.sshpod.com-0B6FD1)](https://www.sshpod.com)
 [![CI](https://github.com/sshpod/sshpod/actions/workflows/ci.yml/badge.svg)](https://github.com/sshpod/sshpod/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/github/sshpod/sshpod/graph/badge.svg?token=29EBUDHTAW)](https://codecov.io/github/sshpod/sshpod)
 [![Crates.io](https://img.shields.io/crates/v/sshpod.svg)](https://crates.io/crates/sshpod)
@@ -18,6 +19,18 @@ workspaces running locally or on an existing Linux machine over SSH. It discover
 and interprets `devcontainer.json`, then creates and manages the corresponding
 Podman workspace. It is a small, focused alternative to DevPod for developers who
 only need these two execution targets.
+
+Full guides and CLI documentation are available at [www.sshpod.com](https://www.sshpod.com).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/architecture-light.svg">
+    <img alt="sshpod architecture: single Rust CLI orchestrating local rootless Podman or remote Linux hosts over system OpenSSH, with TCP port forwarding" src="docs/architecture-light.svg" width="760">
+  </picture>
+</p>
+
+[D2 source for the architecture diagram](docs/architecture.d2)
 
 The development branch supports persistent, interactive workspaces on a local
 or SSH provider. The commands below describe this checkout. Install from source

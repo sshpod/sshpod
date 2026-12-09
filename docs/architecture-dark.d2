@@ -1,0 +1,95 @@
+# Dark-mode palette override for architecture.d2
+# Render with:
+#   d2 --layout elk --pad 20 --elk-nodeNodeBetweenLayers 60 --elk-padding "[top=46,left=30,bottom=30,right=30]" --theme 200 docs/architecture-dark.d2 docs/architecture-dark.svg
+...@architecture.d2
+
+classes: {
+  group: {
+    style: {
+      fill: "#0F172A"
+      stroke: "#334155"
+      stroke-width: 2
+      font-color: "#F1F5F9"
+      border-radius: 14
+      bold: true
+      font-size: 18
+    }
+  }
+  group-accent: {
+    style: {
+      fill: "#111C30"
+      stroke: "#3B6496"
+      stroke-width: 2
+      font-color: "#F1F5F9"
+      border-radius: 14
+      bold: true
+      font-size: 18
+    }
+  }
+  cli: {
+    style: {
+      fill: "#0B6FD1"
+      stroke: "#6FB6FF"
+      stroke-width: 2
+      font-color: "#FFFFFF"
+      border-radius: 12
+      bold: true
+      font-size: 18
+    }
+  }
+  config: {
+    style: {
+      fill: "#1E293B"
+      stroke: "#475569"
+      stroke-width: 2
+      font-color: "#CBD5E1"
+      border-radius: 10
+      font-size: 15
+    }
+  }
+  runtime: {
+    style: {
+      fill: "#0F2B47"
+      stroke: "#6FB6FF"
+      stroke-width: 2
+      font-color: "#EDF4FF"
+      border-radius: 10
+      font-size: 16
+    }
+  }
+  container: {
+    style: {
+      fill: "#12352C"
+      stroke: "#4FB896"
+      stroke-width: 2
+      font-color: "#E6F7EF"
+      border-radius: 10
+      bold: true
+      font-size: 16
+    }
+  }
+  primary-edge: {
+    style: {
+      stroke: "#6FB6FF"
+      stroke-width: 2
+      font-color: "#CBD5E1"
+      font-size: 15
+    }
+  }
+  dashed-edge: {
+    style: {
+      stroke: "#4FB896"
+      stroke-width: 2
+      stroke-dash: 5
+      font-color: "#99F6E4"
+      font-size: 14
+    }
+  }
+  subtle-edge: {
+    style: {
+      stroke: "#64748B"
+      stroke-width: 2
+      stroke-dash: 4
+    }
+  }
+}

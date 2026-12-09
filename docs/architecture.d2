@@ -1,0 +1,175 @@
+# Render with:
+#   d2 --layout elk --pad 20 --elk-nodeNodeBetweenLayers 60 --elk-padding "[top=46,left=30,bottom=30,right=30]" docs/architecture.d2 docs/architecture-light.svg
+#   d2 --layout elk --pad 20 --elk-nodeNodeBetweenLayers 60 --elk-padding "[top=46,left=30,bottom=30,right=30]" --theme 200 docs/architecture-dark.d2 docs/architecture-dark.svg
+direction: right
+
+style: {
+  fill: transparent
+}
+
+classes: {
+  group: {
+    style: {
+      fill: "#F8FAFC"
+      stroke: "#CBD5E1"
+      stroke-width: 2
+      font-color: "#0F172A"
+      border-radius: 14
+      bold: true
+      font-size: 18
+    }
+  }
+  group-accent: {
+    style: {
+      fill: "#F4F8FF"
+      stroke: "#93C5FD"
+      stroke-width: 2
+      font-color: "#0F172A"
+      border-radius: 14
+      bold: true
+      font-size: 18
+    }
+  }
+  cli: {
+    style: {
+      fill: "#0B6FD1"
+      stroke: "#0A5AA8"
+      stroke-width: 2
+      font-color: "#FFFFFF"
+      border-radius: 12
+      bold: true
+      font-size: 18
+    }
+  }
+  config: {
+    style: {
+      fill: "#FFFFFF"
+      stroke: "#94A3B8"
+      stroke-width: 2
+      font-color: "#334155"
+      border-radius: 10
+      font-size: 15
+    }
+  }
+  runtime: {
+    style: {
+      fill: "#E4F0FD"
+      stroke: "#0B6FD1"
+      stroke-width: 2
+      font-color: "#162033"
+      border-radius: 10
+      font-size: 16
+    }
+  }
+  container: {
+    style: {
+      fill: "#E6F7EF"
+      stroke: "#10B981"
+      stroke-width: 2
+      font-color: "#064E3B"
+      border-radius: 10
+      bold: true
+      font-size: 16
+    }
+  }
+  primary-edge: {
+    style: {
+      stroke: "#0B6FD1"
+      stroke-width: 2
+      font-color: "#1E3A5F"
+      font-size: 15
+    }
+  }
+  dashed-edge: {
+    style: {
+      stroke: "#10B981"
+      stroke-width: 2
+      stroke-dash: 5
+      font-color: "#065F46"
+      font-size: 14
+    }
+  }
+  subtle-edge: {
+    style: {
+      stroke: "#94A3B8"
+      stroke-width: 2
+      stroke-dash: 4
+    }
+  }
+}
+
+client: "Your Machine" {
+  class: group-accent
+
+  cfg: "~/.config/sshpod/\nconfig.yaml" {
+    class: config
+  }
+  sshcfg: "~/.ssh/config\nKeys & ProxyJump" {
+    class: config
+  }
+  cli: "sshpod CLI\nSingle Rust binary" {
+    class: cli
+  }
+
+  cfg -> cli: {
+    class: subtle-edge
+    target-arrowhead.shape: none
+  }
+  sshcfg -> cli: {
+    class: subtle-edge
+    target-arrowhead.shape: none
+  }
+}
+
+targets: "" {
+  style: {
+    fill: transparent
+    stroke: transparent
+  }
+
+  local: "Local Provider  (--type local)" {
+    class: group
+
+    podman: "Rootless Podman\nLocal container runtime" {
+      class: runtime
+    }
+    workspace: "Workspace Container\nBind-mounted repo + volumes" {
+      class: container
+    }
+
+    podman -> workspace: {
+      class: primary-edge
+    }
+  }
+
+  remote: "SSH Provider  (--type ssh)" {
+    class: group
+
+    host: "Existing Linux Host\nGit clone + Rootless Podman" {
+      class: runtime
+    }
+    workspace: "Workspace Container\nRemote checkout + volumes" {
+      class: container
+    }
+
+    host -> workspace: {
+      class: primary-edge
+    }
+  }
+}
+
+client.cli -> targets.local.podman: "local exec" {
+  class: primary-edge
+}
+
+client.cli -> targets.remote.host: "System OpenSSH" {
+  class: primary-edge
+}
+
+client.cli -> targets.local.workspace: "sshpod forward\n127.0.0.1:L → R" {
+  class: dashed-edge
+}
+
+client.cli -> targets.remote.workspace: "sshpod forward\n127.0.0.1:L → R" {
+  class: dashed-edge
+}
