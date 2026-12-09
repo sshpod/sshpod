@@ -5,6 +5,7 @@ compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
 ## Unreleased
+- Run personal dotfiles installers as a resumable workspace setup step.
 
 - Accept positional Git URLs and select refs for new SSH checkouts.
 - Expose sshpod workspace identity in new containers on local and SSH providers.

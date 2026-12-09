@@ -1,3 +1,6 @@
+#[path = "workspace_session/dotfiles.rs"]
+mod dotfiles;
+
 #[path = "workspace_session/source.rs"]
 mod source;
 

@@ -16,10 +16,37 @@ use crate::provider::{Provider, validate_name};
 pub(crate) struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) default_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dotfiles: Option<Dotfiles>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) providers: BTreeMap<String, Provider>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) workspaces: BTreeMap<String, Workspace>,
+}
+
+/// Personal setup explicitly configured by the operator.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Dotfiles {
+    pub(crate) repository: String,
+    pub(crate) script: Option<String>,
+}
+
+impl Dotfiles {
+    pub(crate) fn script(&self) -> &str {
+        self.script.as_deref().unwrap_or("install.sh")
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.script().is_empty()
+                && Path::new(self.script())
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_))),
+            "dotfiles script must be a relative path within the dotfiles repository"
+        );
+        Ok(())
+    }
 }
 
 /// One logical workspace with a target for each configured provider.
@@ -37,6 +64,8 @@ pub(crate) struct WorkspaceTarget {
     pub(crate) source: String,
     #[serde(default, rename = "gitRef", skip_serializing_if = "Option::is_none")]
     pub(crate) git_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dotfiles: Option<Dotfiles>,
     // Keep the 0.2.0 sync metadata on disk so an unfinished sync can still
     // be resumed using that release after other configuration writes.
     #[serde(default, rename = "syncFrom", skip_serializing_if = "Option::is_none")]
@@ -91,6 +120,7 @@ pub(crate) enum Hook {
     OnCreate,
     UpdateContent,
     PostCreate,
+    Dotfiles,
     PostStart,
 }
 
@@ -115,6 +145,9 @@ impl Config {
             provider.validate(name)?;
         }
         self.default_provider()?;
+        if let Some(dotfiles) = &self.dotfiles {
+            dotfiles.validate()?;
+        }
         for (name, workspace) in &self.workspaces {
             validate_name(name, "workspace")?;
             ensure!(
@@ -130,6 +163,9 @@ impl Config {
                     !target.source.trim().is_empty(),
                     "workspace {name:?} has an empty source for provider {provider:?}"
                 );
+                if let Some(dotfiles) = &target.dotfiles {
+                    dotfiles.validate()?;
+                }
                 if let Some(token) = &target.legacy_sync_pending {
                     ensure!(
                         target

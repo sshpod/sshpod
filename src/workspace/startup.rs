@@ -4,7 +4,7 @@ use super::{
     Project, UpResult, container_name, lifecycle, plan::CreationPlan, resolved_remote_environment,
 };
 use crate::{
-    config::{Config, Hook, Store, WorkspaceTarget},
+    config::{Config, Dotfiles, Hook, Store, WorkspaceTarget},
     podman,
     provider::Executor,
 };
@@ -30,15 +30,28 @@ impl Checkpoint<'_> {
         self.store.save(self.config)
     }
 }
+/// Identity and personal setup for a container lifecycle run.
+#[derive(Clone, Copy)]
+pub(super) struct HookTarget<'a> {
+    pub(super) id: &'a str,
+    pub(super) workspace: &'a str,
+    pub(super) folder: &'a str,
+    pub(super) dotfiles: Option<&'a Dotfiles>,
+}
+
 pub(super) fn finish_hooks(
     executor: &Executor,
-    id: &str,
     project: &Project,
-    workspace: &str,
-    folder: &str,
+    target: HookTarget<'_>,
     mut next: Option<Hook>,
     mut save: impl FnMut(Option<Hook>) -> Result<()>,
 ) -> Result<()> {
+    let HookTarget {
+        id,
+        workspace,
+        folder,
+        dotfiles,
+    } = target;
     let config = project.config();
     let remote = resolved_remote_environment(
         executor,
@@ -51,6 +64,7 @@ pub(super) fn finish_hooks(
     // Record the next hook only after success. A killed hook may have partially
     // run, so retries have at-least-once semantics for that hook.
     while let Some(hook) = next {
+        let personal;
         let (stage, command, following) = match hook {
             Hook::OnCreate => (
                 "onCreateCommand",
@@ -65,8 +79,20 @@ pub(super) fn finish_hooks(
             Hook::PostCreate => (
                 "postCreateCommand",
                 config.lifecycle.post_create.as_ref(),
-                Some(Hook::PostStart),
+                Some(if dotfiles.is_some() {
+                    Hook::Dotfiles
+                } else {
+                    Hook::PostStart
+                }),
             ),
+            Hook::Dotfiles => {
+                personal = dotfiles.map(super::dotfiles::installer).transpose()?;
+                (
+                    "dotfiles installer",
+                    personal.as_ref(),
+                    Some(Hook::PostStart),
+                )
+            }
             Hook::PostStart => (
                 "postStartCommand",
                 config.lifecycle.post_start.as_ref(),
@@ -151,12 +177,16 @@ pub(super) fn start_project(
         podman::start(executor, &created.id)?;
         (created, "created and started")
     };
+    let dotfiles = checkpoint.target()?.dotfiles.clone();
     finish_hooks(
         executor,
-        &container.id,
         project,
-        workspace,
-        &plan.folder,
+        HookTarget {
+            id: &container.id,
+            workspace,
+            folder: &plan.folder,
+            dotfiles: dotfiles.as_ref(),
+        },
         next,
         |following| checkpoint.save(following),
     )?;

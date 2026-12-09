@@ -1,5 +1,6 @@
 //! Coordinate workspace operations across source, project, and runtime phases.
 
+mod dotfiles;
 mod environment;
 mod features;
 mod forward;
@@ -289,6 +290,7 @@ fn insert_target(
     source: &str,
     git_ref: Option<&str>,
 ) {
+    let dotfiles = config.dotfiles.clone();
     config
         .workspaces
         .entry(workspace.to_owned())
@@ -299,6 +301,7 @@ fn insert_target(
             WorkspaceTarget {
                 source: source.to_owned(),
                 git_ref: git_ref.map(str::to_owned),
+                dotfiles,
                 legacy_sync_from: None,
                 legacy_sync_pending: None,
                 devcontainer: None,
