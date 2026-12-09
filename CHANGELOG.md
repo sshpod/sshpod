@@ -4,7 +4,14 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
-## Unreleased
+## [0.3.0] - 2026-12-08
+
+### Breaking change
+
+- Remove `sshpod sync` while preserving existing 0.2.0 workspace bindings.
+  Complete interrupted syncs with 0.2.0 before starting or rebuilding those targets.
+
+### Other changes
 
 - Add usage examples to top-level CLI help and clarify command arguments.
 - Preserve Compose volume identity through symlinked checkout paths.
@@ -32,9 +39,6 @@ may be combined or rewritten as the prototype evolves.
 - Accept positional Git URLs and select refs for new SSH checkouts.
 - Expose sshpod workspace identity in new containers on local and SSH providers.
 - Label workspace progress with color-coded levels and ISO 8601 timestamps.
-
-## [0.3.0] - 2026-12-08
-
 - Show UTC start and finish times, elapsed time, and live setup output for workspace operations.
 - Use consistent interactive tables for workspace lists, workspace status, and provider lists.
 - Show the provider-specific command for resuming pending hooks or recovering
@@ -43,8 +47,6 @@ may be combined or rewritten as the prototype evolves.
 - Bootstrap SSH workspaces directly from a Git URL with `sshpod up --repo`.
 - Reuse SSH Git checkouts when the provider session starts through a symlinked
   home directory.
-- Remove `sshpod sync` while preserving existing 0.2.0 workspace bindings.
-  Complete interrupted syncs with 0.2.0 before starting or rebuilding those targets.
 
 ## [0.2.0] - 2026-12-07
 
