@@ -186,3 +186,77 @@ fn cleans_failed_or_abandoned_checkout_staging() -> Result<()> {
     assert_eq!(fs::read_dir(path)?.count(), 1);
     Ok(())
 }
+
+#[test]
+fn starts_the_same_workspace_on_local_and_ssh_providers() -> Result<()> {
+    let f = git_fixture()?;
+    let project = f.0.join("project");
+    fixture_git(&project, &["checkout", "-q", "topic"])?;
+    fixture_git(&project, &["remote", "add", "origin", URL])?;
+    let podman = include_str!("../fixtures/podman-lifecycle.sh").replace(
+        "cd \"$HOME\"",
+        "mkdir -p \"$HOME/$TARGET-runtime\"\ncd \"$HOME/$TARGET-runtime\"",
+    );
+    super::script(&f.0.join("custom podman"), &podman)?;
+    let run = |target, args: &[&str]| {
+        f.command(target)
+            .current_dir(&project)
+            .env("GIT_CONFIG_COUNT", "1")
+            .env(
+                "GIT_CONFIG_KEY_0",
+                format!("url.{}.insteadOf", project.display()),
+            )
+            .env("GIT_CONFIG_VALUE_0", URL)
+            .args(args)
+            .output()
+    };
+    let success = |output: Output| -> Result<String> {
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?)
+    };
+
+    assert!(
+        success(run("local", &["up", "demo", "--provider", "local"])?)?
+            .contains("created and started on provider \"local\"")
+    );
+    assert!(success(run("local", &["up", "demo"])?)?.contains("reused on provider \"local\""));
+
+    assert!(
+        success(run(
+            "remote",
+            &["up", "demo", "--provider", "remote", "--ref", "topic"]
+        )?)?
+        .contains("created and started on provider \"remote\"")
+    );
+    let checkout = f.0.join(".local/share/sshpod/workspaces/demo-remote");
+    assert_eq!(
+        fixture_git(&checkout, &["branch", "--show-current"])?,
+        "topic"
+    );
+    assert!(checkout.join(".devcontainer.json").is_file());
+
+    let ambiguous = run("local", &["up", "demo"])?;
+    assert!(!ambiguous.status.success());
+    assert!(String::from_utf8(ambiguous.stderr)?.contains("multiple providers; use --provider"));
+
+    let config = f.0.join("sshpod/config.yaml");
+    let contents = fs::read_to_string(&config)?;
+    fs::write(
+        &config,
+        contents.replacen("---\n", "---\ndefaultProvider: remote\n", 1),
+    )?;
+    assert!(success(run("remote", &["up", "demo"])?)?.contains("reused on provider \"remote\""));
+    assert!(
+        success(run("local", &["status", "demo", "--provider", "local"])?)?
+            .contains("State: running")
+    );
+    assert!(
+        success(run("remote", &["status", "demo", "--provider", "remote"])?)?
+            .contains("State: running")
+    );
+    Ok(())
+}

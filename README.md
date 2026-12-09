@@ -357,6 +357,19 @@ is selected automatically. Multiple remaining candidates prompt on a terminal
 or require `--provider` in scripts. For a new workspace all providers are
 eligible. For an existing workspace the candidates are its saved targets.
 
+The same workspace name can have a local target and one or more SSH targets.
+From a Git checkout, add an SSH target by naming its registered provider on
+the first `up`. sshpod uses the checkout's Git origin to clone on that host.
+
+```sh
+sshpod up myproject --provider local
+sshpod up myproject --provider sandbox
+sshpod ssh myproject --provider sandbox
+```
+
+The local target mounts the local checkout. The SSH target uses a separate
+checkout on its provider. Each target has its own container and setup state.
+
 `podman` selects the executable on the provider. Each `sshArgs` entry is one
 OpenSSH argument. Connection flags include `-i`, `-J`, `-F`, `-l`, `-p`
 and selected connection-related `-o` options. For example, use
