@@ -6,6 +6,10 @@ may be combined or rewritten as the prototype evolves.
 
 ## Unreleased
 
+- Start a configured workspace and resume pending hooks with `ssh --start`.
+- Read the latest client-side provisioning timeline with `logs`.
+- Combine Dev Container compatibility and provider readiness with `check --provider`.
+- Run the loopback OpenSSH integration workflow on native Linux Arm64 in CI.
 - Check registered provider readiness and local Dev Container compatibility before workspace startup.
 - Show pending hooks and Git refs in workspace status even when an SSH host is unreachable.
 - Generate absolute OpenSSH proxy paths and optionally verify the workspace SSH relay.

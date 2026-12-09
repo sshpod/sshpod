@@ -175,3 +175,88 @@ fn disconnected_status_keeps_the_saved_ref_and_pending_hook() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn combined_check_shows_compatibility_and_provider_results() -> Result<()> {
+    let f = Fixture::new()?;
+    let checkout = f.0.join("project");
+    let config = checkout.join(".devcontainer.json");
+    let podman = f.0.join("custom podman");
+    script(
+        &podman,
+        "#!/bin/sh\ncase \"$1\" in --version|info) exit 0 ;; esac\nexit 1\n",
+    )?;
+    let check = || {
+        f.command("local")
+            .current_dir(&checkout)
+            .args(["check", "--provider", "local"])
+            .output()
+    };
+    for (settings, compatible) in [
+        (r#"{"image":"alpine","waitFor":"postStartCommand"}"#, false),
+        (r#"{"image":"alpine"}"#, true),
+    ] {
+        fs::write(&config, settings)?;
+        let output = check()?;
+        assert_eq!(output.status.success(), compatible);
+        let report = String::from_utf8(output.stdout)?;
+        let static_result = if compatible {
+            "Static compatibility checks passed"
+        } else {
+            "Unsupported: waitFor"
+        };
+        assert!(report.contains(static_result));
+        assert!(report.contains("Provider: local"));
+        assert!(report.contains("pass  Podman runtime"));
+    }
+
+    script(&podman, "#!/bin/sh\n[ \"$1\" = --version ]\n")?;
+    let unavailable = check()?;
+    assert!(!unavailable.status.success());
+    let report = String::from_utf8(unavailable.stdout)?;
+    assert!(report.contains("Static compatibility checks passed"));
+    assert!(report.contains("fail  Podman runtime"));
+    Ok(())
+}
+
+#[test]
+fn combined_check_requires_tools_only_when_the_project_needs_them() -> Result<()> {
+    let f = Fixture::new()?;
+    let checkout = f.0.join("project");
+    let config = checkout.join(".devcontainer.json");
+    let podman = f.0.join("custom podman");
+    script(
+        &podman,
+        "#!/bin/sh\ncase \"$1\" in --version|info) exit 0 ;; esac\nexit 1\n",
+    )?;
+    let check = || {
+        f.command("local")
+            .current_dir(&checkout)
+            .env("PATH", &f.0)
+            .args(["check", "--provider", "local"])
+            .output()
+    };
+    fs::write(
+        &config,
+        r#"{"image":"alpine","features":{"ghcr.io/devcontainers/features/git:1":{}}}"#,
+    )?;
+    let output = check()?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8(output.stdout)?.contains("fail  Dev Container CLI"));
+    script(&f.0.join("devcontainer"), "#!/bin/sh\nexit 0\n")?;
+    assert!(check()?.status.success());
+
+    fs::write(
+        &config,
+        r#"{"dockerComposeFile":"compose.yaml","service":"app","workspaceFolder":"/work"}"#,
+    )?;
+    let output = check()?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8(output.stdout)?.contains("fail  Podman Compose"));
+    script(
+        &podman,
+        "#!/bin/sh\ncase \"$1\" in --version|info|compose) exit 0 ;; esac\nexit 1\n",
+    )?;
+    assert!(check()?.status.success());
+    Ok(())
+}

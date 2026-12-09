@@ -8,6 +8,7 @@ pub mod down;
 pub mod forward;
 pub mod json;
 pub mod list;
+pub mod logs;
 pub mod provider;
 pub mod provider_doctor;
 pub mod rebuild;
@@ -26,6 +27,8 @@ pub enum Action {
     Check {
         /// Explicit workspace-relative Dev Container configuration path.
         config: Option<String>,
+        /// Configured provider to check for readiness as well.
+        provider: Option<String>,
     },
     /// Write structured JSON for an inspection command.
     Json(json::Inspection),
@@ -89,6 +92,8 @@ pub enum Action {
         provider: Option<String>,
         /// Environment overrides for this session.
         environment: session::Environment,
+        /// Start or resume the configured target before attaching.
+        start: bool,
     },
     /// Generate an OpenSSH configuration entry.
     SshConfig {
@@ -135,6 +140,13 @@ pub enum Action {
         mapping: Option<String>,
         /// Seconds to wait for relay peers to close.
         close_wait: Option<u8>,
+    },
+    /// Read the latest local provisioning log for a target.
+    Logs {
+        /// Logical workspace name.
+        workspace: String,
+        /// Explicit provider selection, when supplied.
+        provider: Option<String>,
     },
     /// Show configured providers.
     ProviderList,

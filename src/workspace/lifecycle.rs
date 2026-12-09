@@ -23,6 +23,12 @@ pub(crate) fn run_host(
     run_stage(command, |program, args| {
         executor.run_logged(Some(workspace_directory), program, args)
     })
+    .inspect_err(|_| {
+        crate::progress::record_progress(
+            crate::progress::Level::Error,
+            format_args!("initializeCommand failed"),
+        );
+    })
     .context("initializeCommand failed")?;
     executor.completed(format_args!("Finished initializeCommand on the provider"));
     Ok(())
@@ -51,6 +57,12 @@ pub(crate) fn run_container(
             program,
             args,
         )
+    })
+    .inspect_err(|_| {
+        crate::progress::record_progress(
+            crate::progress::Level::Error,
+            format_args!("{name} failed"),
+        );
     })
     .with_context(|| format!("{name} failed"))?;
     executor.completed(format_args!("Finished {name} in the container"));

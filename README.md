@@ -256,7 +256,9 @@ inherits stdin, stdout and stderr and returns the command's exit status. Pipes
 carry binary data. When all three descriptors are terminals, sshpod requests a
 PTY and the terminal handles signals and combines terminal output.
 `sshpod ssh` tries the container's executable `$SHELL`, then Bash, then
-`/bin/sh`. Both commands require an existing, running, sshpod-managed target.
+`/bin/sh`. Use `sshpod ssh demo --provider vm --start` to start an already
+configured target and finish pending setup before attaching. A running target
+with completed setup opens without rerunning startup hooks.
 
 `status` shows the provider, container, Podman state, checkout path, saved
 configuration and any incomplete setup. `down` stops the same container ID;
@@ -297,14 +299,15 @@ sshpod delete <workspace> [--provider <name>]
 sshpod status <workspace> [--provider <name>]
 sshpod forward <workspace> [--provider <name>] [--close-wait <seconds>] [[LOCAL:]REMOTE]
 sshpod exec <workspace> [--provider <name>] -- <command> [args...]
-sshpod ssh <workspace> [--provider <name>]
+sshpod ssh <workspace> [--provider <name>] [--start]
+sshpod logs <workspace> [--provider <name>]
 sshpod provider list
 sshpod provider add <name> --type local [--podman <command>]
 sshpod provider add <name> --type ssh --host <ssh-config-host> [--podman <command>] [--ssh-arg <arg>]...
 sshpod provider delete <name>
 sshpod customizations <workspace> [--provider <name>] [--tool <tool-name>]
 sshpod doctor [--provider <name>] [--output text|json]
-sshpod check [--config <path>]
+sshpod check [--config <path>] [--provider <name>]
 ```
 
 Configuration is YAML at `$XDG_CONFIG_HOME/sshpod/config.yaml`. If
@@ -463,7 +466,9 @@ so the runtime planner can apply the specification's path semantics later.
 
 These runs used Linux amd64 and rootless Podman. The separate host ran Debian
 13 and Podman 5.4.2. A dash indicates that the scenario was not exercised on
-that target. Arm64 runtime behavior remains unverified.
+that target. A separate [Linux Arm64 CI job](.github/workflows/test.yml) runs
+the loopback OpenSSH workflow for workspace creation, lifecycle hooks, sessions,
+forwarding, and cleanup.
 
 For base images with preinstalled development tools, sshpod warns
 when a container carries a `devcontainer.metadata` image label. It does not merge
@@ -539,7 +544,6 @@ and session management.
 
 - Evaluate support for session defaults from image metadata, starting with
   `remoteUser`.
-- Verify workspace creation, lifecycle hooks, and SSH sessions on Linux Arm64.
 
 See [runtime support](#runtime-support) for current capabilities and the
 [runtime compatibility matrix](#runtime-compatibility-matrix) for tested
@@ -557,6 +561,7 @@ workflows.
 - [Session environment overrides](docs/session-environment.md) for local env files and per-command values.
 - [Workspace identity](docs/workspace-identity.md) for scripts running inside a workspace.
 - [Lifecycle progress](docs/progress.md) for timestamps, colors, and verbosity.
+- [Workspace provisioning logs](docs/workspace-logs.md) for the latest startup or rebuild attempt.
 
 ## Development
 
@@ -600,6 +605,10 @@ python3 -B tests/live/openssh.py target/debug/sshpod --forward
 python3 -B tests/live/openssh.py target/debug/sshpod --rust --forward
 SSHPOD_TEST_SIGNING=1 python3 tests/live/openssh.py target/debug/sshpod --rust
 ```
+
+On native Linux Arm64, add `--require-arm64` to the loopback OpenSSH test.
+It checks the runner and workspace architecture as well as the full session
+workflow.
 
 To exercise the combined Dockerfile, Feature and TCP workflow on a
 separate host that you authorize for testing, run the command below. The host

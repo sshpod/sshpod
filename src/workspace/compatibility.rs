@@ -12,6 +12,8 @@ pub(crate) struct Compatibility {
     pub(crate) unsupported: Vec<&'static str>,
     pub(crate) provider_checks: Vec<&'static str>,
     pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) needs_compose: bool,
+    pub(crate) needs_features: bool,
 }
 
 pub(crate) fn check_compatibility(root: &Path, selected: Option<&str>) -> Result<Compatibility> {
@@ -51,5 +53,7 @@ pub(crate) fn check_compatibility(root: &Path, selected: Option<&str>) -> Result
         unsupported,
         provider_checks,
         diagnostics: config.diagnostics.clone(),
+        needs_compose: matches!(config.source, ContainerSource::Compose(_)),
+        needs_features: !config.features.declarations.is_empty(),
     })
 }

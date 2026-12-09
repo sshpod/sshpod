@@ -1,0 +1,126 @@
+//! Verify startup and local provisioning logs through the CLI.
+
+use std::{fs, os::unix::fs::PermissionsExt, process::Output};
+
+use anyhow::{Result, ensure};
+
+use super::{Fixture, script};
+
+fn lifecycle_fixture(config: &str) -> Result<Fixture> {
+    let f = Fixture::new()?;
+    let podman = include_str!("../fixtures/podman-lifecycle.sh").replace(
+        "while [ \"$1\" != \"$CID\" ]; do shift; done",
+        r#"while [ "$1" != "$CID" ]; do
+            case "$1" in
+                --env) export "$2"; shift ;;
+            esac
+            shift
+        done"#,
+    );
+    script(&f.0.join("custom podman"), &podman)?;
+    fs::write(f.0.join("project/.devcontainer.json"), config)?;
+    Ok(f)
+}
+
+fn execute(f: &Fixture, provider: &str, command: &str, args: &[&str]) -> Result<Output> {
+    Ok(f.command(provider)
+        .env("SHELL", "/bin/sh")
+        .args([command, "demo", "--provider", provider])
+        .args(args)
+        .output()?)
+}
+
+fn stdout(output: Output) -> Result<String> {
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+#[test]
+fn starts_a_stopped_target_and_skips_startup_for_a_ready_target() -> Result<()> {
+    let f = lifecycle_fixture(
+        r#"{
+      "image": "alpine",
+      "initializeCommand": "echo initialize >> ../trace",
+      "postStartCommand": "echo start >> trace",
+      "postAttachCommand": "echo attach >> trace; test \"$MODE\" = session"
+    }"#,
+    )?;
+    stdout(execute(&f, "local", "up", &[])?)?;
+    stdout(execute(&f, "local", "down", &[])?)?;
+    assert!(!execute(&f, "local", "ssh", &[])?.status.success());
+    for _ in 0..2 {
+        stdout(execute(
+            &f,
+            "local",
+            "ssh",
+            &["--start", "--env", "MODE=session"],
+        )?)?;
+    }
+    assert_eq!(
+        fs::read_to_string(f.0.join("trace"))?,
+        "initialize\nstart\ninitialize\nstart\nattach\nattach\n"
+    );
+    let log = stdout(execute(&f, "local", "logs", &[])?)?;
+    assert!(log.contains("Finished postStartCommand"));
+    assert!(log.contains("Startup completed"));
+    Ok(())
+}
+
+#[test]
+fn resumes_failed_setup_and_keeps_secret_hook_output_out_of_offline_logs() -> Result<()> {
+    let f = lifecycle_fixture(
+        r#"{
+      "image": "alpine",
+      "postCreateCommand": "printf '%s\\n' transient-hook-output >&2; test -f ready",
+      "postAttachCommand": "touch attached"
+    }"#,
+    )?;
+    let failed = execute(&f, "remote", "up", &[])?;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8(failed.stderr)?.contains("transient-hook-output"));
+    let ssh = f.0.join("ssh");
+    let fixture_ssh = fs::read_to_string(&ssh)?;
+    script(&ssh, "#!/bin/sh\nexit 255\n")?;
+    let failed_log = stdout(execute(&f, "remote", "logs", &[])?)?;
+    assert!(failed_log.contains("Running postCreateCommand"));
+    assert!(failed_log.contains("postCreateCommand failed"));
+    assert!(failed_log.contains("Startup failed"));
+    assert!(!failed_log.contains("transient-hook-output"));
+    let path = f.0.join("sshpod/logs/demo/remote.log");
+    assert_eq!(fs::metadata(path)?.permissions().mode() & 0o777, 0o600);
+    script(&ssh, &fixture_ssh)?;
+    fs::write(f.0.join("ready"), "")?;
+    stdout(execute(&f, "remote", "ssh", &["--start"])?)?;
+    assert!(f.0.join("attached").is_file());
+    let resumed = stdout(execute(&f, "remote", "logs", &[])?)?;
+    assert!(resumed.contains("Finished postCreateCommand"));
+    assert!(!resumed.contains("Startup failed"));
+    assert!(!resumed.contains("transient-hook-output"));
+    Ok(())
+}
+
+#[test]
+fn finds_the_log_of_a_first_start_that_failed_before_saving_the_workspace() -> Result<()> {
+    let f = lifecycle_fixture("invalid devcontainer")?;
+    let config = f.0.join("sshpod/config.yaml");
+    let bindings = fs::read_to_string(&config)?;
+    let (providers, _) = bindings
+        .split_once("workspaces:")
+        .ok_or_else(|| anyhow::anyhow!("missing workspace fixture"))?;
+    fs::write(&config, providers)?;
+    let result = f
+        .command("local")
+        .current_dir(f.0.join("project"))
+        .args(["up", "demo", "--provider", "local"])
+        .output()?;
+    assert!(!result.status.success());
+    assert!(!fs::read_to_string(config)?.contains("workspaces:"));
+    let log = stdout(f.command("local").args(["logs", "demo"]).output()?)?;
+    assert!(log.contains("Loading the Dev Container configuration"));
+    assert!(log.contains("Startup failed"));
+    Ok(())
+}

@@ -7,6 +7,7 @@ mod environment;
 mod features;
 mod forward;
 mod lifecycle;
+mod logs;
 mod plan;
 mod project;
 mod rebuild;
@@ -19,12 +20,13 @@ mod startup;
 mod status;
 mod substitution;
 
-pub(crate) use compatibility::check_compatibility;
+pub(crate) use compatibility::{Compatibility, check_compatibility};
 use environment::{
     resolved_container_environment, resolved_mounts, resolved_remote_environment,
     substituted_workspace_folder,
 };
 pub(crate) use forward::forward;
+pub(crate) use logs::read_latest_log;
 use project::{Project, load_project};
 pub(crate) use rebuild::rebuild;
 pub(crate) use removal::delete;
@@ -101,10 +103,80 @@ pub(crate) fn up(
         current_directory,
     )?;
 
+    start_target(
+        store,
+        &mut config,
+        workspace_name,
+        &target,
+        requested_devcontainer,
+    )
+}
+
+pub(crate) fn resume_for_attach(
+    store: &Store,
+    workspace: &str,
+    provider: Option<&str>,
+) -> Result<(String, Option<UpResult>)> {
+    validate_name(workspace, "workspace")?;
+    let _lock = store.lock()?;
+    let mut config = store.load()?;
+    let target = resolve_configured_target(&config, workspace, provider)?;
+    let binding = config
+        .workspaces
+        .get(workspace)
+        .and_then(|entry| entry.targets.get(&target.provider_name))
+        .context("workspace target disappeared")?;
+    binding.require_completed_legacy_sync(workspace, &target.provider_name)?;
+    rebuild::require_idle(&config, workspace, &target.provider_name)?;
     let executor = Executor::new(&target.provider_name, &target.provider);
-    rebuild::require_idle(&config, workspace_name, &target.provider_name)?;
+    let name = container_name(workspace, &target.provider_name);
+    let running = podman::managed_container(&executor, &name, workspace)?
+        .is_some_and(|container| container.status == "running");
+    let startup = (!running || binding.pending_hook.is_some())
+        .then(|| {
+            crate::progress::timed("Starting", workspace, || {
+                start_target(store, &mut config, workspace, &target, None)
+            })
+        })
+        .transpose()?;
+    Ok((target.provider_name, startup))
+}
+
+fn start_target(
+    store: &Store,
+    config: &mut Config,
+    workspace_name: &str,
+    target: &ResolvedTarget,
+    requested_devcontainer: Option<&str>,
+) -> Result<UpResult> {
+    logs::record_attempt(
+        store,
+        workspace_name,
+        &target.provider_name,
+        "Startup",
+        || {
+            start_project(
+                store,
+                config,
+                workspace_name,
+                target,
+                requested_devcontainer,
+            )
+        },
+    )
+}
+
+fn start_project(
+    store: &Store,
+    config: &mut Config,
+    workspace_name: &str,
+    target: &ResolvedTarget,
+    requested_devcontainer: Option<&str>,
+) -> Result<UpResult> {
+    let executor = Executor::new(&target.provider_name, &target.provider);
+    rebuild::require_idle(config, workspace_name, &target.provider_name)?;
     executor.progress(format_args!("Preparing the workspace source"));
-    let source = prepare_source(&executor, workspace_name, &target)?;
+    let source = prepare_source(&executor, workspace_name, target)?;
     executor.progress(format_args!("Loading the Dev Container configuration"));
     let project = load_project(
         &executor,
@@ -117,20 +189,13 @@ pub(crate) fn up(
     executor.progress(format_args!("Checking Podman availability"));
     podman::check_available(&executor)?;
     if let ContainerSource::Compose(compose) = &project.config().source {
-        return compose::start(
-            store,
-            &mut config,
-            &executor,
-            workspace_name,
-            &project,
-            compose,
-        );
+        return compose::start(store, config, &executor, workspace_name, &project, compose);
     }
     ensure!(
-        compose_state(&config, workspace_name, &target.provider_name).is_none(),
+        compose_state(config, workspace_name, &target.provider_name).is_none(),
         "workspace is bound to a Compose project; restore its Compose configuration or delete the workspace before changing source type"
     );
-    startup::start_project(store, &mut config, &executor, workspace_name, &project)
+    startup::start_project(store, config, &executor, workspace_name, &project)
 }
 
 pub(crate) fn down(

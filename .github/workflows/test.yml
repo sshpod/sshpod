@@ -58,9 +58,17 @@ jobs:
           toolchain: ${{ steps.msrv.outputs.version }}
       - run: cargo test --locked --all-features
   live:
-    name: Podman and OpenSSH workflows
-    runs-on: ubuntu-latest
+    name: Podman and OpenSSH workflows (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            container_suite: true
+          - os: ubuntu-24.04-arm
+            container_suite: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,14 +81,22 @@ jobs:
           sudo install -d -m 0755 /run/sshd
           podman --remote=false info
       - name: Install the tested Dev Container CLI
+        if: matrix.container_suite
         run: |
           npm install --ignore-scripts --no-audit --no-fund --global --prefix "$RUNNER_TEMP/devcontainer-cli" @devcontainers/cli@0.92.0
           echo "$RUNNER_TEMP/devcontainer-cli/bin" >> "$GITHUB_PATH"
       - name: Test workspace builds, setup, and recovery
+        if: matrix.container_suite
         run: |
           command -v devcontainer
           bash tests/live/workflows.sh --require-podman
       - name: Test SSH sessions and local and remote forwarding
+        env:
+          REQUIRE_ARM64: ${{ matrix.os == 'ubuntu-24.04-arm' }}
         run: |
           cargo build --locked
-          python3 -B tests/live/openssh.py target/debug/sshpod --forward
+          args=(--forward)
+          if [[ "$REQUIRE_ARM64" == true ]]; then
+            args+=(--require-arm64)
+          fi
+          python3 -B tests/live/openssh.py target/debug/sshpod "${args[@]}"

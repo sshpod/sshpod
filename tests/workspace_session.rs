@@ -1,3 +1,6 @@
+#[path = "workspace_session/attach_start.rs"]
+mod attach_start;
+
 #[path = "workspace_session/preflight.rs"]
 mod preflight;
 

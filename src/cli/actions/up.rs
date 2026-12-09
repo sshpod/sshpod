@@ -74,6 +74,19 @@ fn write_attach_hint(out: &mut impl Write, workspace: &str, provider: &str) -> i
 }
 
 pub(super) fn report(result: &workspace::UpResult) -> Result<()> {
+    emit_diagnostics(result);
+    writeln!(
+        io::stdout().lock(),
+        "Workspace {:?} {} on provider {:?} ({})",
+        result.workspace,
+        result.operation,
+        result.provider,
+        result.container
+    )
+    .context("failed to write workspace result")
+}
+
+pub(super) fn emit_diagnostics(result: &workspace::UpResult) {
     if result.legacy {
         progress::emit(
             Level::Warn,
@@ -91,15 +104,6 @@ pub(super) fn report(result: &workspace::UpResult) -> Result<()> {
             ),
         );
     }
-    writeln!(
-        io::stdout().lock(),
-        "Workspace {:?} {} on provider {:?} ({})",
-        result.workspace,
-        result.operation,
-        result.provider,
-        result.container
-    )
-    .context("failed to write workspace result")
 }
 
 #[cfg(test)]

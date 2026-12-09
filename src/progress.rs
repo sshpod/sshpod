@@ -1,3 +1,6 @@
+mod journal;
+pub(crate) use journal::{MAX_BYTES, Timeline, capture_attempt, record_progress};
+
 use std::{
     env, fmt,
     io::{self, IsTerminal, Write},
@@ -56,6 +59,7 @@ static THRESHOLD: OnceLock<Level> = OnceLock::new();
 
 /// Report sshpod progress without making a closed stderr fail the operation.
 pub(crate) fn emit(level: Level, message: fmt::Arguments<'_>) {
+    journal::record_progress(level, message);
     let threshold = THRESHOLD
         .get_or_init(|| Level::from_setting(&env::var("SSHPOD_LOG_LEVEL").unwrap_or_default()));
     if level.severity() > threshold.severity() {

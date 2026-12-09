@@ -19,6 +19,7 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
         None | Some(("list", _)) => Ok(Action::List),
         Some(("check", args)) => Ok(Action::Check {
             config: args.get_one::<String>("config").cloned(),
+            provider: args.get_one::<String>("provider").cloned(),
         }),
         Some(("up", arguments)) => workspace_action(arguments, true),
         Some(("down", arguments)) => workspace_action(arguments, false),
@@ -50,6 +51,11 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
         }),
         Some(("ssh", args)) => Ok(Action::Shell {
             environment: Environment::from_matches(args),
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            start: args.get_flag("start"),
+        }),
+        Some(("logs", args)) => Ok(Action::Logs {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
         }),

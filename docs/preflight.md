@@ -7,6 +7,7 @@ checkout before starting a workspace.
 sshpod doctor --provider vm
 sshpod doctor --provider vm --output json
 sshpod check
+sshpod check --provider vm
 sshpod check --config .devcontainer/rust/devcontainer.json
 ```
 
@@ -21,9 +22,11 @@ local Podman version check.
 `check` discovers or selects a Dev Container in the current checkout. It
 uses the same static runtime checks as `up`, reports unsupported properties
 together, and lists checks that require the provider, such as image metadata,
-Compose service resolution, Feature installation, or variable substitution in runtime settings. It performs no clone,
-container build, or lifecycle hook. Use it from a local checkout of a project
-you plan to run on either provider.
+Compose service resolution, Feature installation, or variable substitution in
+runtime settings. With `--provider`, it also runs the provider readiness checks
+and exits unsuccessfully if either report identifies a blocker. It also checks
+for the Compose backend or Dev Container CLI when the project needs them. It performs no
+clone, container build, or lifecycle hook.
 
 Run `cargo test --locked --test workspace_session preflight::` to test both
 reports and offline workspace status.

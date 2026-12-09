@@ -282,8 +282,19 @@ pub(crate) fn rebuild(store: &Store, workspace: &str, provider: Option<&str>) ->
     let _lock = store.lock()?;
     let mut config = store.load()?;
     let target = resolve_configured_target(&config, workspace, provider)?;
+    super::logs::record_attempt(store, workspace, &target.provider_name, "Rebuild", || {
+        rebuild_target_runtime(store, &mut config, workspace, &target)
+    })
+}
+
+fn rebuild_target_runtime(
+    store: &Store,
+    config: &mut Config,
+    workspace: &str,
+    target: &super::ResolvedTarget,
+) -> Result<UpResult> {
     let executor = Executor::new(&target.provider_name, &target.provider);
-    let saved = rebuild_target(&config, workspace, &target.provider_name)?;
+    let saved = rebuild_target(config, workspace, &target.provider_name)?;
     let result = |operation, diagnostics| UpResult {
         workspace: workspace.to_owned(),
         provider: target.provider_name.clone(),
@@ -294,7 +305,7 @@ pub(crate) fn rebuild(store: &Store, workspace: &str, provider: Option<&str>) ->
     };
     if let Some(journal) = saved.rebuild.clone() {
         executor.progress(format_args!("Recovering the interrupted rebuild"));
-        let mut txn = Replacement::new(store, &mut config, &executor, workspace, journal);
+        let mut txn = Replacement::new(store, config, &executor, workspace, journal);
         return if txn.journal.committed {
             txn.retire_original()?;
             Ok(result(
@@ -325,7 +336,7 @@ pub(crate) fn rebuild(store: &Store, workspace: &str, provider: Option<&str>) ->
         "cannot rebuild container in state {}",
         old.status
     );
-    let source = checkout_path(&executor, workspace, &target)?;
+    let source = checkout_path(&executor, workspace, target)?;
     executor.progress(format_args!("Loading the Dev Container configuration"));
     let project = load_project(
         &executor,
@@ -357,7 +368,7 @@ pub(crate) fn rebuild(store: &Store, workspace: &str, provider: Option<&str>) ->
         replacement: None,
         committed: false,
     };
-    let mut txn = Replacement::new(store, &mut config, &executor, workspace, journal);
+    let mut txn = Replacement::new(store, config, &executor, workspace, journal);
     ensure!(
         txn.inspect(&txn.staging)?.is_none() && txn.inspect(&txn.backup)?.is_none(),
         "temporary rebuild name is occupied; existing containers preserved"

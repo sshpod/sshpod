@@ -47,12 +47,10 @@ fn main() -> Result<()> {
             workspace,
             provider,
             environment,
-        } => cli::actions::session::execute_with_environment(
-            &workspace,
-            provider.as_deref(),
-            None,
-            &environment,
-        ),
+            start,
+        } => {
+            cli::actions::session::open_shell(&workspace, provider.as_deref(), &environment, start)
+        }
         Action::SshConfig {
             workspace,
             provider,
@@ -121,7 +119,13 @@ fn provider_action(action: Action) -> Result<()> {
         Action::ProviderDoctor { provider, json } => {
             cli::actions::provider_doctor::execute(&provider, json)
         }
-        Action::Check { config } => cli::actions::check::execute(config.as_deref()),
+        Action::Check { config, provider } => {
+            cli::actions::check::execute_with_provider(config.as_deref(), provider.as_deref())
+        }
+        Action::Logs {
+            workspace,
+            provider,
+        } => cli::actions::logs::execute(&workspace, provider.as_deref()),
         _ => anyhow::bail!("expected a provider action"),
     }
 }

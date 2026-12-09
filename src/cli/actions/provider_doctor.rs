@@ -54,6 +54,12 @@ const SSH_TOOLS: [(&str, &str, &str); 5] = [
     ("mv", "mv -nT", "install mv with -n and -T support"),
 ];
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Requirements {
+    pub(super) compose: bool,
+    pub(super) features: bool,
+}
+
 /// Check a registered local or SSH provider and print every result.
 ///
 /// # Errors
@@ -61,12 +67,23 @@ const SSH_TOOLS: [(&str, &str, &str); 5] = [
 /// Returns an error if the provider is unknown, a required check fails,
 /// or output cannot be written.
 pub fn execute(name: &str, json: bool) -> Result<()> {
+    execute_for_requirements(name, json, Requirements::default())
+}
+
+pub(super) fn execute_for_requirements(
+    name: &str,
+    json: bool,
+    requirements: Requirements,
+) -> Result<()> {
     validate_name(name, "provider")?;
     let settings = Store::discover()?.load()?;
     let provider = settings
         .provider(name)
         .with_context(|| format!("provider {name:?} does not exist"))?;
-    let checks = inspect(&Executor::new(name, provider).noninteractive());
+    let checks = inspect(
+        &Executor::new(name, provider).noninteractive(),
+        requirements,
+    );
     let mut out = io::stdout().lock();
     if json {
         let report = serde_json::json!({ "provider": name, "checks": checks });
@@ -91,7 +108,7 @@ pub fn execute(name: &str, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn inspect(executor: &Executor) -> Vec<CheckResult> {
+fn inspect(executor: &Executor, requirements: Requirements) -> Vec<CheckResult> {
     let remote = matches!(executor.provider(), Provider::Ssh { .. });
     let command = executor.probe_command(
         "/bin/sh",
@@ -101,6 +118,7 @@ fn inspect(executor: &Executor) -> Vec<CheckResult> {
             "sshpod-doctor".into(),
             executor.provider().podman().into_owned(),
             if remote { "ssh" } else { "local" }.into(),
+            if requirements.compose { "compose" } else { "" }.into(),
         ],
     );
     let (output, trouble) = match probe::run(command, Duration::from_secs(10), |_| false) {
@@ -114,10 +132,15 @@ fn inspect(executor: &Executor) -> Vec<CheckResult> {
         }
         Err(_) => (String::new(), Some("provider probe could not run")),
     };
-    report(remote, &output, trouble)
+    report(remote, &output, trouble, requirements)
 }
 
-fn report(remote: bool, output: &str, trouble: Option<&'static str>) -> Vec<CheckResult> {
+fn report(
+    remote: bool,
+    output: &str,
+    trouble: Option<&'static str>,
+    requirements: Requirements,
+) -> Vec<CheckResult> {
     let has = |key: &str| output.lines().any(|line| line == key);
     let connected = has("connected");
     let mut checks = Vec::new();
@@ -170,11 +193,24 @@ fn report(remote: bool, output: &str, trouble: Option<&'static str>) -> Vec<Chec
     }
     checks.push(row(
         has("devcontainer"),
-        connected,
-        true,
+        connected && (trouble.is_none() || has("devcontainer-failed")),
+        !requirements.features,
         "Dev Container CLI",
-        "optional dependency for Feature builds",
+        if requirements.features {
+            "install the Dev Container CLI to build project Features"
+        } else {
+            "optional dependency for Feature builds"
+        },
     ));
+    if requirements.compose {
+        checks.push(row(
+            has("compose"),
+            connected && has("compose-started"),
+            false,
+            "Podman Compose",
+            "install a Podman Compose backend for this project",
+        ));
+    }
     checks
 }
 
@@ -203,7 +239,7 @@ fn row(
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, report};
+    use super::{Outcome, Requirements, report};
 
     #[test]
     fn keeps_ssh_and_tool_results_after_the_runtime_check_times_out() {
@@ -211,6 +247,7 @@ mod tests {
             true,
             "connected\ngit\nflock-failed\nmktemp\nrealpath\nmv\npodman\nruntime-started\n",
             Some("provider probe timed out"),
+            Requirements::default(),
         );
         for (check, outcome) in [
             ("SSH connection", Outcome::Pass),

@@ -16,9 +16,13 @@ if [ "$2" = ssh ]; then
         printf 'mv-failed\n'
     fi
 fi
-if available devcontainer; then printf 'devcontainer\n'; fi
+if available devcontainer; then printf 'devcontainer\n'; else printf 'devcontainer-failed\n'; fi
 if "$1" --version >/dev/null 2>&1; then
     printf 'podman\n'
     printf 'runtime-started\n'
     if "$1" info >/dev/null 2>&1; then printf 'runtime\n'; fi
+    if [ "${3-}" = compose ]; then
+        printf 'compose-started\n'
+        if "$1" compose version >/dev/null 2>&1; then printf 'compose\n'; fi
+    fi
 fi

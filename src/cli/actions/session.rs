@@ -157,3 +157,34 @@ pub fn execute_with_environment(
         environment.read()?,
     )
 }
+
+/// Open an interactive shell, optionally starting its already configured target first.
+///
+/// # Errors
+///
+/// Returns an error if the target cannot finish setup or the shell cannot start.
+pub fn open_shell(
+    name: &str,
+    provider: Option<&str>,
+    environment: &Environment,
+    start: bool,
+) -> Result<()> {
+    let store = Store::discover()?;
+    let overrides = environment.read()?;
+    let selected = if start {
+        let (selected, result) = workspace::resume_for_attach(&store, name, provider)?;
+        if let Some(result) = result.as_ref() {
+            super::up::emit_diagnostics(result);
+        }
+        Some(selected)
+    } else {
+        None
+    };
+    workspace::enter_with_environment(
+        &store,
+        name,
+        selected.as_deref().or(provider),
+        None,
+        overrides,
+    )
+}

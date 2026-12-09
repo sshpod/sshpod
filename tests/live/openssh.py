@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import platform
 import pty
 import select
 import shlex
@@ -80,7 +81,7 @@ def tty_shell(args, cwd, env):
         os.close(master)
 
 
-def test(binary, root, rust, forward):
+def test(binary, root, rust, forward, require_arm64):
     git_port, ssh_port = port(), port()
     while ssh_port == git_port:
         ssh_port = port()
@@ -202,6 +203,11 @@ ForceCommand {wrapper}
             assert all(row["status"] != "fail" for row in report["checks"]), report
             cid = sp.check_output(["podman", "container", "inspect", "--format", "{{.ID}}", container]).strip().decode()
             assert b"State: running" in ok(binary, "status", workspace)
+            if require_arm64:
+                assert ok(binary, "exec", workspace, "--", "uname", "-m").strip() in (b"aarch64", b"arm64")
+            report = ok(binary, "check", "--provider", "sandbox")
+            assert b"Static compatibility checks passed" in report and b"SSH connection" in report
+            assert b"Finished onCreateCommand" in ok(binary, "logs", workspace)
             assert ok(binary, "exec", workspace, "--", "pwd") == b"/project\n"
             assert ok(binary, "exec", workspace, "--", "printenv", "SIDE") == b"provider\n"
             assert ok(binary, "exec", workspace, "--", "printenv", "SSHPOD") == b"true\n"
@@ -222,7 +228,7 @@ ForceCommand {wrapper}
                'test -z "${SSH_AUTH_SOCK:-}" && echo persistent > /tmp/fixture-data')
             ok(binary, "down", workspace)
             assert b"State: exited" in ok(binary, "status", workspace)
-            ok(binary, "up", workspace)
+            tty_shell([binary, "ssh", workspace, "--start"], repo, env)
             assert ok(binary, "exec", workspace, "--", "cat", "/tmp/fixture-data") == b"persistent\n"
             assert ok(binary, "exec", workspace, "--", "sh", "-c", 'cat ~/.gitconfig') == gitconfig
             if rust:
@@ -240,6 +246,10 @@ ForceCommand {wrapper}
                 exercise_both(binary, workspace, cid, repo, env, service_port, rust)
             assert (home / ".gitconfig").read_bytes() == client_git
             assert (remote / ".gitconfig").read_bytes() == server_git
+            ok(binary, "delete", workspace, "--provider", "sandbox")
+            assert sp.run(["podman", "container", "exists", container]).returncode == 1
+            assert b"Startup completed" in ok(binary, "logs", workspace, "--provider", "sandbox")
+            cid = None
         finally:
             if not cid:
                 # Up can fail after creation. Only clean the labeled fixture ID.
@@ -259,9 +269,12 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--rust", action="store_true", help="build and test the pinned Rust example")
     parser.add_argument("--forward", action="store_true", help="also test TCP forwarding on local and SSH providers")
+    parser.add_argument("--require-arm64", action="store_true", help="require native Linux Arm64 in the host and workspace")
     args = parser.parse_args()
+    if args.require_arm64:
+        assert platform.system() == "Linux" and platform.machine() in ("aarch64", "arm64"), platform.uname()
     with tempfile.TemporaryDirectory() as temp:
-        test(str(args.binary.resolve()), Path(temp), args.rust, args.forward)
+        test(str(args.binary.resolve()), Path(temp), args.rust, args.forward, args.require_arm64)
     if args.forward:
         print("Passed local and OpenSSH TCP forwarding, port conflicts, binary streams and foreground cleanup")
     print("Passed loopback OpenSSH", "clone,", "terminal, streams, exit status, Git configuration and resume")
