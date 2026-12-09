@@ -1,13 +1,14 @@
 //! Verify how new SSH targets select and retain a Git ref.
 
-use std::fs;
+use std::{fs, process::Output};
 
 use anyhow::{Result, ensure};
 
 use super::{Fixture, fixture_git};
 
-#[test]
-fn positional_git_url_selects_the_ref_before_reading_the_dev_container() -> Result<()> {
+const URL: &str = "https://example.invalid/demo.git";
+
+fn git_fixture() -> Result<Fixture> {
     let f = Fixture::new()?;
     f.configure_linux_ssh()?;
     let project = f.0.join("project");
@@ -36,6 +37,7 @@ fn positional_git_url_selects_the_ref_before_reading_the_dev_container() -> Resu
     fs::write(&config, valid_config)?;
     fixture_git(&project, &["add", ".devcontainer.json"])?;
     commit("Add Dev Container on topic")?;
+    fixture_git(&project, &["tag", "v1.0.0"])?;
     fixture_git(&project, &["checkout", "-q", "main"])?;
 
     let settings = f.0.join("sshpod/config.yaml");
@@ -44,25 +46,35 @@ fn positional_git_url_selects_the_ref_before_reading_the_dev_container() -> Resu
         &settings,
         contents.split("workspaces:").next().unwrap_or_default(),
     )?;
-    let url = "https://example.invalid/demo.git";
-    let run = |reference| {
-        f.command("remote")
-            .env("GIT_CONFIG_COUNT", "1")
-            .env(
-                "GIT_CONFIG_KEY_0",
-                format!("url.{}.insteadOf", project.display()),
-            )
-            .env("GIT_CONFIG_VALUE_0", url)
-            .args(["up", url, "--provider", "remote", "--ref", reference])
-            .output()
-    };
+    Ok(f)
+}
+
+fn up_at_ref(f: &Fixture, reference: &str, name: Option<&str>) -> Result<Output> {
+    let mut command = f.command("remote");
+    command
+        .env("GIT_CONFIG_COUNT", "1")
+        .env(
+            "GIT_CONFIG_KEY_0",
+            format!("url.{}.insteadOf", f.0.join("project").display()),
+        )
+        .env("GIT_CONFIG_VALUE_0", URL)
+        .args(["up", URL, "--provider", "remote", "--ref", reference]);
+    if let Some(name) = name {
+        command.args(["--name", name]);
+    }
+    Ok(command.output()?)
+}
+
+#[test]
+fn positional_git_url_selects_the_ref_before_reading_the_dev_container() -> Result<()> {
+    let f = git_fixture()?;
     let checkout = f.0.join(".local/share/sshpod/workspaces/demo-remote");
     for reference in ["../bad", "missing"] {
-        let result = run(reference)?;
+        let result = up_at_ref(&f, reference, None)?;
         assert!(!result.status.success());
         assert!(!checkout.exists());
     }
-    let result = run("topic")?;
+    let result = up_at_ref(&f, "topic", None)?;
     ensure!(
         result.status.success(),
         "{}",
@@ -82,10 +94,39 @@ fn positional_git_url_selects_the_ref_before_reading_the_dev_container() -> Resu
         "{}",
         String::from_utf8_lossy(&retry.stderr)
     );
-    assert!(!run("main")?.status.success());
+    assert!(!up_at_ref(&f, "main", None)?.status.success());
     assert_eq!(
         fs::read_to_string(checkout.join("work-in-progress"))?,
         "keep"
     );
+    Ok(())
+}
+
+#[test]
+fn checks_out_tags_and_commit_ids_with_a_workspace_name_override() -> Result<()> {
+    for select_tag in [true, false] {
+        let f = git_fixture()?;
+        let commit = fixture_git(&f.0.join("project"), &["rev-parse", "topic"])?;
+        let reference = if select_tag { "v1.0.0" } else { &commit };
+        let mock = f.0.join("custom podman");
+        let fixture = fs::read_to_string(&mock)?.replace(
+            r#""sshpod.workspace":"demo""#,
+            r#""sshpod.workspace":"review""#,
+        );
+        super::script(&mock, &fixture)?;
+        let result = up_at_ref(&f, reference, Some("review"))?;
+        ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let checkout = f.0.join(".local/share/sshpod/workspaces/review-remote");
+        assert_eq!(fixture_git(&checkout, &["rev-parse", "HEAD"])?, commit);
+        assert_eq!(fixture_git(&checkout, &["branch", "--show-current"])?, "");
+        assert!(
+            !f.0.join(".local/share/sshpod/workspaces/demo-remote")
+                .exists()
+        );
+    }
     Ok(())
 }

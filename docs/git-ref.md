@@ -1,8 +1,9 @@
 # Git URLs and refs
 
-An SSH workspace can start from a Git URL. The repository basename supplies the
-workspace name. Use `--name` when the same repository needs multiple targets on
-one provider.
+Pass a Git URL directly to `sshpod up` to clone on the SSH provider. The
+repository basename supplies the workspace name. The older `up NAME --repo URL`
+form uses the same clone path. Use `--name` when the same repository needs
+multiple targets on one provider.
 
 ```sh
 sshpod up git@github.com:example/infra.git --provider vm
