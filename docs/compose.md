@@ -198,9 +198,10 @@ downloads, is limited to 900 seconds; a longer build fails. The provider input
 stays open during the build. Client EOF, the build deadline, or cancellation
 makes the owner send TERM to the builder, which runs in its own session with its
 children, wait up to five seconds, send KILL, and remove the directory. The
-provider therefore needs `setsid` and `mkfifo`, which sshpod checks for before it
-reads any Feature input. If the owner itself dies, a
-guardian in the builder's session kills that session. sshpod waits ten seconds
+provider therefore needs `mkfifo` and either `setsid` or Perl with `POSIX::setsid`
+(the macOS fallback). sshpod checks these before it hashes the Feature inputs.
+If the owner itself dies, a guardian in the builder's session kills that
+session. sshpod waits ten seconds
 for the owner before it signals a local owner's process group, which also
 removes any helper the owner left behind. Feature environment names must be POSIX names, cannot use
 builder-reserved names such as `_DEV_CONTAINERS_IMAGE_USER`, `_REMOTE_USER` or

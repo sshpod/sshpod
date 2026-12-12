@@ -95,7 +95,13 @@ cancel() {
 trap 'cancel 129' HUP
 trap 'cancel 130' INT
 trap 'cancel 143' TERM
-setsid sh -c '(trap "" HUP INT TERM; IFS= read -r _ || :; kill -s KILL 0) <&4 >/dev/null 2>&1 & exec 4<&-; exec "$@"' sh \
+# Both launchers exec in place so $! is the builder's process-group ID.
+if command -v setsid >/dev/null; then
+    set -- setsid
+else
+    set -- perl -MPOSIX -e 'my $sid = POSIX::setsid(); defined($sid) && $sid >= 0 or die "setsid: $!"; exec { $ARGV[0] } @ARGV or die "exec: $!"' --
+fi
+"$@" sh -c '(trap "" HUP INT TERM; IFS= read -r _ || :; kill -s KILL 0) <&4 >/dev/null 2>&1 & exec 4<&-; exec "$@"' sh \
     devcontainer build --docker-path "$podman" --workspace-folder "$dir/project" --image-name "$tag" --oci-auth-hardening --frozen-lockfile \
     3<&- 4<"$dir/owner" </dev/null >/dev/null 2>&1 &
 builder=$!
@@ -242,7 +248,6 @@ mod tests {
         fs::{Mode, OFlags},
         io::Errno,
     };
-    #[cfg(target_os = "linux")]
     use sha2::{Digest, Sha256};
     #[cfg(target_os = "linux")]
     use std::{os::unix::fs::PermissionsExt, path::Path, time::Instant};
@@ -254,7 +259,6 @@ mod tests {
         Ok(String::from_utf8(output.stdout)?.trim().to_owned())
     }
 
-    #[cfg(target_os = "linux")]
     fn sha256(bytes: &[u8]) -> Result<String> {
         crate::workspace::plan::hex_digest("", &Sha256::digest(bytes))
     }
@@ -266,13 +270,43 @@ mod tests {
         Ok(())
     }
 
+    /// Give the build owner exactly one session launcher on its PATH.
+    #[cfg(target_os = "linux")]
+    fn builder_bin(root: &str, launcher: &str) -> Result<String> {
+        let bin = join_path(root, "bin");
+        fs::create_dir(&bin)?;
+        let path = std::env::var_os("PATH").context("test PATH")?;
+        for name in [
+            launcher,
+            "sh",
+            "mktemp",
+            "mkdir",
+            "realpath",
+            "cp",
+            "sha256sum",
+            "tr",
+            "mkfifo",
+            "sleep",
+            "touch",
+            "rm",
+            "false",
+        ] {
+            let program = std::env::split_paths(&path)
+                .map(|dir| dir.join(name))
+                .find(|program| program.is_file())
+                .with_context(|| format!("test needs {name}"))?;
+            std::os::unix::fs::symlink(program, join_path(&bin, name))?;
+        }
+        Ok(bin)
+    }
+
     #[cfg(target_os = "linux")]
     /// The provider owner for `root`, with an empty lockfile and `features`
     /// given as reference, tree checksum and manifest checksum triples.
     fn owner(
         script: &str,
         root: &str,
-        bin: &str,
+        path: &str,
         features: &[String],
         group: ProcessGroup,
     ) -> Result<Conversation> {
@@ -292,7 +326,7 @@ mod tests {
                 super::super::HASH_TREE,
             ])
             .args(features)
-            .env("PATH", format!("{bin}:{}", std::env::var("PATH")?))
+            .env("PATH", path)
             .env("RECORD", join_path(root, "owner"));
         Conversation::start(command, group)
     }
@@ -341,6 +375,17 @@ mod tests {
     #[test]
     fn cancellation_during_an_active_build_stops_the_builder_tree_and_removes_private_state()
     -> Result<()> {
+        check_active_build_cancellation("setsid")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn perl_launcher_stops_the_builder_tree_and_removes_private_state() -> Result<()> {
+        check_active_build_cancellation("perl")
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_active_build_cancellation(launcher: &str) -> Result<()> {
         // The Inherited case shares the test's process group, as an SSH owner
         // shares no group with the client: only EOF reaches it.
         for (group, ignores_term) in [
@@ -349,8 +394,7 @@ mod tests {
             (ProcessGroup::Inherited, true),
         ] {
             let root = temporary_directory()?;
-            let bin = join_path(&root, "bin");
-            fs::create_dir(&bin)?;
+            let bin = builder_bin(&root, launcher)?;
             let (fifo, alive) = liveness(&root, "alive")?;
             let late = join_path(&root, "late-tag");
             let ignore = if ignores_term { "trap '' TERM\n" } else { "" };
@@ -380,6 +424,17 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn an_owner_killed_mid_build_leaves_no_running_builder() -> Result<()> {
+        check_killed_owner("setsid")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn perl_launcher_leaves_no_running_builder_when_owner_is_killed() -> Result<()> {
+        check_killed_owner("perl")
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_killed_owner(launcher: &str) -> Result<()> {
         // With `cancelling`, the owner dies after it has sent TERM to the
         // builder's group and while it waits to escalate.
         for (group, cancelling) in [
@@ -389,8 +444,7 @@ mod tests {
             (ProcessGroup::Inherited, true),
         ] {
             let root = temporary_directory()?;
-            let bin = join_path(&root, "bin");
-            fs::create_dir(&bin)?;
+            let bin = builder_bin(&root, launcher)?;
             let (fifo, alive) = liveness(&root, "alive")?;
             let (marker, cancelled) = liveness(&root, "cancelling")?;
             let late = join_path(&root, "late-tag");
@@ -462,11 +516,10 @@ mod tests {
             .context("tree checksum")?
             .to_owned();
         let features = ["./local".to_owned(), tree, sha256(manifest)?];
-        let bin = join_path(&base, "bin");
         let mut owner = owner(
             STAGE_AND_BUILD,
             &root,
-            &bin,
+            &std::env::var("PATH")?,
             &features,
             ProcessGroup::Isolated,
         )?;
@@ -481,9 +534,19 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_replacement_directory_after_owner_loss_is_never_used() -> Result<()> {
+        check_replacement_directory("setsid")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn perl_launcher_never_uses_a_replacement_directory_after_owner_loss() -> Result<()> {
+        check_replacement_directory("perl")
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_replacement_directory(launcher: &str) -> Result<()> {
         let root = temporary_directory()?;
-        let bin = join_path(&root, "bin");
-        fs::create_dir(&bin)?;
+        let bin = builder_bin(&root, launcher)?;
         let ran = join_path(&root, "builder-ran");
         executable(
             &join_path(&bin, "devcontainer"),
@@ -543,12 +606,11 @@ mod tests {
             .next()
             .context("tree checksum")?
             .to_owned();
-        let bin = join_path(&root, "bin");
         let features = ["./local".to_owned(), tree, sha256(manifest)?];
         let mut owner = owner(
             STAGE_AND_BUILD,
             &root,
-            &bin,
+            &std::env::var("PATH")?,
             &features,
             ProcessGroup::Isolated,
         )?;
@@ -573,7 +635,8 @@ mod tests {
         fs::create_dir(&feature)?;
         fs::write(join_path(&feature, "install.sh"), "exit 0\n")?;
         fs::write(join_path(&feature, "devcontainer-feature.json"), "{}")?;
-        for signal in ["HUP", "INT", "TERM"] {
+        let signals = [("HUP", 129), ("INT", 130), ("TERM", 143)];
+        for (signal, code) in signals {
             let script = STAGE_AND_BUILD
                 .replace(
                     "trap 'exit 143' TERM",
@@ -611,18 +674,20 @@ mod tests {
                 .context("test stdin")?
                 .write_all(b"{}\n")?;
             let status = child.wait()?;
-            assert!(!status.success());
+            assert_eq!(status.code(), Some(code), "{signal}");
             let dir = fs::read_to_string(&record)?;
             assert!(!std::path::Path::new(&dir).exists(), "{signal}: {dir}");
+            fs::remove_file(record)?;
         }
-        for signal in ["HUP", "INT", "TERM"] {
-            for checkpoint in ["IFS= read -r config", "setsid sh -c"] {
-                let script = STAGE_AND_BUILD
-                    .replace(
-                        "trap 'exit 143' TERM",
-                        "trap 'exit 143' TERM\nprintf '%s' \"$dir\" > \"$RECORD\"",
-                    )
-                    .replace(checkpoint, &format!("kill -{signal} $$\n{checkpoint}"));
+        let lock = join_path(&root, "devcontainer-lock.json");
+        fs::write(&lock, "{}")?;
+        let hash = sha256(b"{}")?;
+        for (signal, code) in signals {
+            for checkpoint in ["IFS= read -r config", r#""$@" sh -c"#] {
+                let script = STAGE_AND_BUILD.replace(
+                    checkpoint,
+                    &format!("printf '%s' \"$dir\" > \"$RECORD\"\nkill -{signal} $$\n{checkpoint}"),
+                );
                 let record = join_path(&root, "record");
                 let mut child = Command::new("sh")
                     .args([
@@ -632,8 +697,8 @@ mod tests {
                         "false",
                         &root,
                         &root,
-                        "",
-                        "",
+                        &lock,
+                        &hash,
                         super::super::HASH_TREE,
                     ])
                     .env("RECORD", &record)
@@ -643,17 +708,15 @@ mod tests {
                     .stderr(Stdio::null())
                     .spawn()?;
                 // A signal before reading may close the pipe before this write.
-                let sent = child
-                    .stdin
-                    .take()
-                    .context("test stdin")?
-                    .write_all(b"{}\nbuild\n");
+                let mut input = child.stdin.take().context("test stdin")?;
+                let sent = input.write_all(b"{}\nbuild\n");
                 let status = child.wait()?;
                 if checkpoint != "IFS= read -r config" {
                     sent?;
                 }
-                assert!(!status.success());
+                assert_eq!(status.code(), Some(code), "{signal} at {checkpoint}");
                 assert!(!std::path::Path::new(&fs::read_to_string(&record)?).exists());
+                fs::remove_file(record)?;
             }
         }
         fs::remove_dir_all(root)?;

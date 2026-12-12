@@ -90,8 +90,7 @@ export TMPDIR="$dir"
 "$@" </dev/null
 "#;
 
-/// The upstream builder, Podman's buildx alias, and the tools the build owner
-/// needs to contain its builder, checked before any input is fetched or staged.
+/// Check the upstream CLI and Podman's buildx alias only when building.
 pub(super) fn require_builder(executor: &Executor) -> Result<()> {
     let version = executor
         .run("devcontainer", &["--version".into()])
@@ -109,16 +108,24 @@ pub(super) fn require_builder(executor: &Executor) -> Result<()> {
             &["buildx".into(), "version".into()],
         )
         .context("Feature installation needs Podman's buildx alias on this provider")?;
+    Ok(())
+}
+
+/// Check the owner's prerequisites before even the planning read that hashes
+/// the lockfile. Build-time verification later reads it again by that digest.
+fn require_session_tools(executor: &Executor) -> Result<()> {
     let missing = executor.run(
         "sh",
         &[
             "-c".into(),
-            r#"for tool in setsid mkfifo; do command -v "$tool" >/dev/null || printf '%s ' "$tool"; done"#.into(),
+            "command -v mkfifo >/dev/null || printf 'mkfifo '
+command -v setsid >/dev/null || command -v perl >/dev/null || printf 'setsid and perl'"
+                .into(),
         ],
     )?;
     ensure!(
         missing.is_empty(),
-        "Feature installation needs setsid and mkfifo on provider {:?}, which lacks: {missing}; install util-linux and coreutils",
+        "Feature installation needs mkfifo and either setsid or perl on provider {:?}, which lacks: {missing}; provide mkfifo and a session launcher from util-linux or Perl with POSIX",
         executor.provider_name()
     );
     Ok(())
@@ -151,6 +158,7 @@ impl<'a> FeaturePlan<'a> {
         let workspace = project.root()?;
         let feature_root = join_path(workspace, ".devcontainer");
         let declarations = configured_declarations(config, &substitute)?;
+        require_session_tools(executor)?;
         let mut local_inputs = BTreeMap::new();
         for feature in &config.features.declarations {
             let reference = feature.reference.as_str();

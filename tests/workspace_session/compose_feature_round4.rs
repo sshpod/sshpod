@@ -144,21 +144,57 @@ fn builder_prerequisites_are_checked_before_any_manifest_fetch() -> Result<()> {
     )?;
     denied(&f, "buildx")?;
     assert!(!events(&f).contains("manifest"), "{}", events(&f));
-    let f = fixture()?;
-    let output = f
-        .command("local")
-        .current_dir(f.0.join("project"))
-        .args(["up", "demo", "--provider", "local"])
-        .env(
-            "PATH",
-            super::super::provider_fixture::path_without(&f, "setsid")?,
-        )
-        .output()?;
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{error}");
-    assert!(error.contains("which lacks: setsid"), "{error}");
-    assert!(!events(&f).contains("manifest"), "{}", events(&f));
-    assert!(!f.0.join("compose-up-args").exists());
+    Ok(())
+}
+
+#[test]
+fn builder_requires_a_fifo_and_either_session_launcher() -> Result<()> {
+    use super::super::provider_fixture;
+
+    for (hidden, hide_perl, missing) in [
+        ("setsid", true, Some("setsid and perl")),
+        ("mkfifo", false, Some("mkfifo")),
+        ("setsid", false, None),
+    ] {
+        let f = fixture()?;
+        if missing.is_some() {
+            // The first lockfile read hashes it for the workspace fingerprint.
+            script(
+                &f.0.join("sha256sum"),
+                "#!/bin/sh\ntouch \"$HOME/hashed\"\nexit 99\n",
+            )?;
+        }
+        let filtered = provider_fixture::path_without(&f, hidden)?;
+        if hide_perl {
+            fs::remove_file(f.0.join("without-setsid/perl"))?;
+        }
+        // Keep the simulated provider's GNU utilities on macOS.
+        let path = provider_fixture::path(&f).replace("/usr/bin:/bin", &filtered);
+        let output = f
+            .command("local")
+            .current_dir(f.0.join("project"))
+            .args(["up", "demo", "--provider", "local"])
+            .env("PATH", path)
+            .output()?;
+        if let Some(missing) = missing {
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{error}");
+            assert!(
+                error.contains("needs mkfifo and either setsid or perl"),
+                "{error}"
+            );
+            assert!(
+                error.contains(&format!("which lacks: {missing}")),
+                "{error}"
+            );
+            assert!(!events(&f).contains("manifest"), "{}", events(&f));
+            assert!(!f.0.join("hashed").exists());
+            assert!(!f.0.join("compose-up-args").exists());
+        } else {
+            succeeded(output)?;
+            assert!(events(&f).lines().any(|event| event == "build"));
+        }
+    }
     Ok(())
 }
 
