@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     devcontainer::{ComposeConfig, LifecycleConfig, Variables},
     podman::ComposeProject,
-    provider::Executor,
+    provider::{Executor, Provider},
 };
 
 use super::{
@@ -22,12 +22,16 @@ use super::{
     selection,
 };
 
-pub(super) struct ComposePlan {
+pub(super) struct ComposePlan<'a> {
+    pub(super) features: Option<super::super::features::FeaturePlan<'a>>,
     /// Canonical repository files in merge order.
     pub(super) files: Vec<String>,
     pub(super) folder: String,
     pub(super) fingerprint: String,
-    pub(super) override_file: Vec<u8>,
+    service: WorkspaceService,
+    service_name: String,
+    pub(super) model_digest: [u8; 32],
+    pub(super) feature_source: super::source::FeatureSource,
     pub(super) services: Vec<String>,
 }
 
@@ -50,10 +54,10 @@ struct Inputs<'a> {
     lifecycle: &'a LifecycleConfig,
 }
 
-impl ComposePlan {
+impl<'a> ComposePlan<'a> {
     pub(super) fn resolve(
         executor: &Executor,
-        project: &Project,
+        project: &'a Project,
         workspace: &str,
         compose: &ComposeConfig,
         namespace: &str,
@@ -88,6 +92,14 @@ impl ComposePlan {
             &folder,
             container_name,
         )?;
+        let feature_source = super::source::FeatureSource::from_model(
+            &model
+                .services
+                .get(&compose.service)
+                .ok_or(crate::podman::ComposeFeatureError::ImageReference)?
+                .definition,
+        );
+        let features = resolve_features(executor, project, workspace, &folder, &feature_source)?;
         let inputs = Inputs {
             resolved: model.digest,
             service_name: &compose.service,
@@ -104,19 +116,72 @@ impl ComposePlan {
             )?,
             None => fingerprint_v3(&files.fingerprint_entries()?, &services, &inputs)?,
         };
+        let fingerprint = if let Some(features) = &features {
+            features.fingerprint(&fingerprint)?
+        } else {
+            fingerprint
+        };
         service
             .labels
             .insert("sshpod.fingerprint", fingerprint.clone());
-        let override_file =
-            serde_json::to_vec(&json!({"services": {(&compose.service): service}}))?;
         Ok(Self {
             files: paths,
             folder,
             fingerprint,
-            override_file,
+            service,
+            service_name: compose.service.clone(),
+            features,
+            feature_source,
+            model_digest: model.digest,
             services,
         })
     }
+
+    /// Image selection happens after the fingerprint has been fixed.
+    pub(super) fn render(&self, image: Option<&str>) -> Result<Vec<u8>> {
+        render(&self.service_name, &self.service, image)
+    }
+}
+
+fn render(name: &str, service: &WorkspaceService, image: Option<&str>) -> Result<Vec<u8>> {
+    let mut value = serde_json::to_value(service)?;
+    if let Some(image) = image {
+        let object = value
+            .as_object_mut()
+            .ok_or(crate::podman::ComposeFeatureError::ImageReference)?;
+        object.insert("image".into(), json!(literal(image)));
+        object.insert("pull_policy".into(), json!("never"));
+    }
+    Ok(serde_json::to_vec(&json!({"services": {(name): value}}))?)
+}
+
+fn resolve_features<'a>(
+    executor: &Executor,
+    project: &'a Project,
+    workspace: &str,
+    folder: &str,
+    source: &super::source::FeatureSource,
+) -> Result<Option<super::super::features::FeaturePlan<'a>>> {
+    if project.config().features.declarations.is_empty() {
+        return Ok(None);
+    }
+    let user = source.user()?;
+    let vars = Variables {
+        source: project.root()?,
+        folder,
+        workspace,
+        provider: executor.provider_name(),
+    };
+    let mut features = super::super::features::FeaturePlan::resolve(executor, project, |text| {
+        match executor.provider() {
+            Provider::Local { .. } => vars.substitute(text, |key| executor.environment(key), None),
+            Provider::Ssh { .. } => Ok(text.to_owned()),
+        }
+    })?;
+    if let Some(features) = &mut features {
+        features.compose_user(user)?;
+    }
+    Ok(features)
 }
 
 /// The single-file Compose fingerprint. A legacy binding's service carries its
@@ -272,6 +337,45 @@ mod tests {
             fingerprint,
             "compose-v2:7d4572083d64de999ca983f9c8f90132dafe73973a677082c32acecdee2ba20e"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn feature_override_substitutes_only_the_workspace_image_after_planning() -> Result<()> {
+        let service = demo_service("workspace".into());
+        let lifecycle = LifecycleConfig::default();
+        let inputs = inputs([7; 32], &service, &lifecycle);
+        let before = fingerprint("compose contents", &[], &inputs)?;
+        let plan = ComposePlan {
+            features: None,
+            files: vec![],
+            folder: "/works".into(),
+            fingerprint: before.clone(),
+            service,
+            service_name: "app".into(),
+            model_digest: [7; 32],
+            feature_source: super::super::source::FeatureSource::from_model(&serde_json::Map::new()),
+            services: vec![],
+        };
+        let original: Value = serde_json::from_slice(&plan.render(None)?)?;
+        for tag in ["localhost/private:first", "localhost/private:second"] {
+            let mut rendered: Value = serde_json::from_slice(&plan.render(Some(tag))?)?;
+            assert_eq!(
+                rendered
+                    .get("services")
+                    .and_then(Value::as_object)
+                    .map(serde_json::Map::len),
+                Some(1)
+            );
+            let selected = rendered
+                .pointer_mut("/services/app")
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| anyhow::anyhow!("workspace missing"))?;
+            assert_eq!(selected.remove("image"), Some(json!(tag)));
+            assert_eq!(selected.remove("pull_policy"), Some(json!("never")));
+            assert_eq!(rendered, original);
+            assert_eq!(plan.fingerprint, before);
+        }
         Ok(())
     }
 

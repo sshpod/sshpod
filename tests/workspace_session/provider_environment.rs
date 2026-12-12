@@ -173,10 +173,11 @@ esac
     untag) rm feature-built ;;
     image)
         printf '%s %s\n' "$2" "${{5:-$3}}" >> image-operations
-        case "$2:$3:${{5:-}}" in
+        for reference do :; done
+        case "$2:$reference" in
             exists:localhost/sshpod-feature-*) test -f feature-built ;;
             exists:*) true ;;
-            inspect:*:localhost/sshpod-feature-*) printf '%s' '{inspection}' ;;
+            inspect:localhost/sshpod-feature-*) printf '%s' '{inspection}' ;;
             inspect:*) printf '["%s",null,""]' "$CID" ;;
             *) exit 96 ;;
         esac ;;

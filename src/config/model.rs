@@ -225,6 +225,9 @@ pub(crate) struct ComposeState {
     // namespace even after a symlink or its target has been removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) source_key: Option<String>,
+    /// The verified Feature image survives restarts without rebuilding or pulling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) feature_image: Option<String>,
 }
 
 impl ComposeState {
@@ -238,9 +241,17 @@ impl ComposeState {
                 .fingerprint
                 .split_once(':')
                 .is_some_and(|(version, value)| {
-                    matches!(version, "compose-v1" | "compose-v2" | "compose-v3")
-                        && valid_hex(value, 64)
+                    matches!(
+                        version,
+                        "compose-v1" | "compose-v2" | "compose-v3" | "compose-features-v1"
+                    ) && valid_hex(value, 64)
                 })
+            && self
+                .feature_image
+                .as_deref()
+                .is_none_or(|id| valid_hex(id, 64))
+            && (self.feature_image.is_some()
+                == self.fingerprint.starts_with("compose-features-v1:"))
             && Path::new(&self.file).is_absolute()
             && !self.file.chars().any(char::is_control)
     }
@@ -452,5 +463,32 @@ impl Config {
             .retain(|_, workspace| !workspace.targets.is_empty());
         self.providers.remove(name);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod compose_tests {
+    #[test]
+    fn compose_state_requires_an_image_exactly_for_feature_fingerprints() {
+        let mut state = super::ComposeState {
+            project: format!("sshpod-{}", "1".repeat(32)),
+            file: "/src/compose.yaml".into(),
+            fingerprint: format!("compose-features-v1:{}", "a".repeat(64)),
+            feature_image: None,
+            source_key: None,
+        };
+        for (fingerprint, image, valid) in [
+            ("compose-features-v1", None, false),
+            ("compose-features-v1", Some("a".repeat(64)), true),
+            ("compose-features-v1", Some("A".repeat(64)), false),
+            ("compose-features-v1", Some("short".into()), false),
+            ("compose-v2", None, true),
+            ("compose-v3", None, true),
+            ("compose-v3", Some("a".repeat(64)), false),
+        ] {
+            state.fingerprint = format!("{fingerprint}:{}", "a".repeat(64));
+            state.feature_image = image;
+            assert_eq!(state.is_valid(), valid);
+        }
     }
 }

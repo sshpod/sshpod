@@ -124,6 +124,36 @@ may be combined or rewritten as the prototype evolves.
   array spelling, and `PortNumber` preserves the literal and its integral flag
   in one parse; fractional numbers are rejected by validation.
 
+- Support Features on image-backed Compose workspace services. Validate the
+  merged service before image operations, honor base pull policies, reject
+  workspace builds and platforms, and leave companion services unchanged.
+  Build with the shared Feature path and use a private local tag with
+  `pull_policy: never`. Validate the built image's installed Feature metadata,
+  allow image-baked `containerEnv`, and reject runtime properties regardless of
+  approvals. Validate verified staged local manifests before building. Require
+  a frozen lockfile: every OCI Feature, direct or transitive, needs a
+  digest-pinned entry, or `up` fails before any pull, fetch, build, or Compose
+  start. Each locked OCI Feature must be published with the
+  `dev.containers.metadata` manifest annotation; a Feature without it fails
+  before any pull or build with an error naming it and suggesting an annotated
+  version or an image or Dockerfile configuration. Locked manifests are
+  fetched by digest only, the build runs with
+  `--frozen-lockfile`, and every installed Feature needs its own metadata
+  record. Tarball and shorthand Features, the legacy `buildArg` field,
+  builder-reserved `containerEnv` names, a changed image process user, and
+  bare hexadecimal image names of any length are rejected. The staging owner
+  keeps all private I/O, preserves hard links, bounds payload delivery by the
+  staging deadline, and terminates the builder's whole process group on
+  timeout or cancellation. Feature inputs and the lockfile digest extend the
+  fingerprint; no-Feature v2/v3 bytes remain unchanged.
+  Verify the container image before all container hooks, reuse it on restart,
+  restore missing tags, and clean tags on pre-start failures, replacement and
+  delete. Saved Feature bindings require a valid image ID even if a branch drops
+  Features. `initializeCommand` keeps its normal host-side position before
+  model resolution and building. Recheck the model digest
+  immediately before starting services; see the documented remaining Compose
+  reread window. Add isolated regression coverage and a gated OCI Feature test.
+
 - Support `overrideCommand: false` for image and Dockerfile workspaces on
   local and SSH providers. The container keeps the prepared image's
   ENTRYPOINT and CMD instead of sshpod's waiting shell. After each start,

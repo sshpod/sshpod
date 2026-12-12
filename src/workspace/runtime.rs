@@ -140,9 +140,6 @@ fn unsupported_settings(config: &NormalizedDevContainer) -> Vec<&'static str> {
             }
         }
         ContainerSource::Compose(_) => {
-            if !config.features.declarations.is_empty() {
-                unsupported.push("features with Compose");
-            }
             if config.workspace.mount.is_some() {
                 unsupported.push("workspaceMount (use Compose volumes)");
             }
@@ -246,6 +243,16 @@ mod tests {
         )?
         .validate()?;
         assert_eq!(unsupported_settings(&features), [] as [&str; 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_gate_accepts_compose_features_for_merged_model_validation() -> anyhow::Result<()> {
+        let config = parse_bytes(
+            ConfigOrigin::from_path(PathBuf::from("compose.json"), None),
+            br#"{"dockerComposeFile":"compose.yaml","service":"app","workspaceFolder":"/work","features":{"ghcr.io/example/tool:1":{}}}"#,
+        )?.validate()?;
+        assert_eq!(unsupported_settings(&config), [] as [&str; 0]);
         Ok(())
     }
 

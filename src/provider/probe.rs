@@ -83,7 +83,7 @@ pub(super) fn wait_ready(
 }
 /// The process group a probe's child runs in.
 #[derive(Clone, Copy)]
-pub(super) enum ProcessGroup {
+pub(crate) enum ProcessGroup {
     /// A new group, killed as a whole when the probe ends early, so a
     /// descendant that holds an output pipe open cannot outlive the probe.
     Isolated,
@@ -95,7 +95,7 @@ pub(super) enum ProcessGroup {
     Inherited,
 }
 
-/// What a probe does once stdout passes its limit.
+/// What a probe does once a counted output stream passes its limit.
 #[derive(Clone, Copy)]
 pub(super) enum Overflow {
     /// Kill the probe and return the retained prefix as [`ProbeOutput::Exceeded`].
@@ -112,13 +112,16 @@ pub(super) enum Stderr {
     Collect,
     /// Send it to `/dev/null`; nothing is read or kept.
     Discard,
+    /// Count bytes against this budget, independent of the stdout limit,
+    /// without retaining sensitive diagnostics.
+    Count(usize),
 }
 
 impl Stderr {
-    /// The reader to collect from, if any, and the child's stderr.
+    /// The reader to drain, if any, and the child's stderr.
     fn open(self) -> Result<(Option<io::PipeReader>, Stdio)> {
         Ok(match self {
-            Self::Collect => {
+            Self::Collect | Self::Count(_) => {
                 let (reader, writer) = io::pipe().context("open probe diagnostic pipe")?;
                 (Some(reader), Stdio::from(OwnedFd::from(writer)))
             }
@@ -149,11 +152,20 @@ impl Streams {
             ..self
         }
     }
+
+    /// For a command whose stderr may hold secrets and must not grow without
+    /// bound: stderr past `budget` bytes ends the probe.
+    pub(super) const fn counting_stderr(self, budget: usize) -> Self {
+        Self {
+            stderr: Stderr::Count(budget),
+            ..self
+        }
+    }
 }
 
 pub(crate) enum ProbeOutput<T = String> {
     Completed(ExitStatus, T, String),
-    /// Stdout passed the limit; the retained prefix is kept and the probe killed.
+    /// A counted stream passed the limit; stdout is kept and the probe killed.
     Exceeded(T),
     Matched,
     TimedOut(T, String),
@@ -182,6 +194,37 @@ impl fmt::Display for OutputLimitExceeded {
 }
 
 impl std::error::Error for OutputLimitExceeded {}
+
+pub(super) fn quiet_status(
+    mut command: Command,
+    group: ProcessGroup,
+    timeout: Duration,
+) -> Result<ExitStatus> {
+    if matches!(group, ProcessGroup::Isolated) {
+        command.process_group(0);
+    }
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("start image presence probe")?;
+    let mut child = Reap(Some(child), group);
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child
+            .0
+            .as_mut()
+            .context("image probe is missing")?
+            .try_wait()?
+        {
+            child.0 = None;
+            return Ok(status);
+        }
+        let remaining = time_left(deadline).context("image presence probe timed out")?;
+        thread::sleep(Duration::from_millis(10).min(remaining));
+    }
+}
 
 pub(crate) fn run(
     command: Command,
@@ -233,11 +276,12 @@ pub(super) fn run_binary(
         .spawn()
         .with_context(|| format!("start {operation}"))?;
     drop(command);
-    let mut child = Reap(Some(child), group);
+    let child = Reap(Some(child), group);
     let deadline = Instant::now() + timeout;
     let mut output = Vec::new();
     let mut diagnostics = Vec::new();
     let mut exceeded = false;
+    let mut discarded = 0_usize;
     let mut readers = [Some(stdout), stderr];
     let mut buffer = [0; 512];
     while readers.iter().any(Option::is_some) {
@@ -275,7 +319,10 @@ pub(super) fn run_binary(
                 Ok(0) => *reader = None,
                 Ok(count) => {
                     let chunk = buffer.get(..count).context("invalid probe output length")?;
-                    if truncate {
+                    if truncate && let Stderr::Count(budget) = streams.stderr {
+                        discarded = discarded.saturating_add(count);
+                        exceeded |= discarded > budget;
+                    } else if truncate {
                         // Drain stderr after its retained prefix fills so diagnostics
                         // cannot block an otherwise healthy probe.
                         bytes.extend(chunk.iter().take(OUTPUT_LIMIT - bytes.len()));
@@ -294,6 +341,17 @@ pub(super) fn run_binary(
             return Ok(ProbeOutput::Matched);
         }
     }
+    wait_for_completion(child, deadline, output, &diagnostics, exceeded, operation)
+}
+
+fn wait_for_completion(
+    mut child: Reap,
+    deadline: Instant,
+    output: Vec<u8>,
+    diagnostics: &[u8],
+    exceeded: bool,
+    operation: &str,
+) -> Result<ProbeOutput<Vec<u8>>> {
     loop {
         if let Some(status) = child
             .0
@@ -312,11 +370,11 @@ pub(super) fn run_binary(
             return Ok(ProbeOutput::Completed(
                 status,
                 output,
-                String::from_utf8_lossy(&diagnostics).into_owned(),
+                String::from_utf8_lossy(diagnostics).into_owned(),
             ));
         }
         let Some(remaining) = time_left(deadline) else {
-            return timed_out(output, &diagnostics, exceeded, operation);
+            return timed_out(output, diagnostics, exceeded, operation);
         };
         thread::sleep(Duration::from_millis(10).min(remaining));
     }
@@ -509,10 +567,11 @@ mod tests {
     }
 
     #[test]
-    fn a_discarding_probe_sends_stderr_to_dev_null_and_keeps_none() -> anyhow::Result<()> {
+    fn discarding_and_counting_probes_keep_no_stderr() -> anyhow::Result<()> {
         for (streams, target, kept) in [
             (Streams::new(Overflow::Stop), "pipe", "CANARY\n"),
             (Streams::new(Overflow::Stop).discarding_stderr(), "null", ""),
+            (Streams::new(Overflow::Stop).counting_stderr(64), "pipe", ""),
         ] {
             let mut command = Command::new("/bin/sh");
             command.args([
@@ -537,6 +596,44 @@ mod tests {
                 "{target}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn counted_stderr_overflow_terminates_without_retaining_secrets() -> anyhow::Result<()> {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "while :; do printf 'CANARY\\n' >&2; done"]);
+        let result = run_binary(
+            command,
+            ProcessGroup::Isolated,
+            Streams::new(Overflow::Stop).counting_stderr(64),
+            Duration::from_secs(5),
+            1024,
+            "private probe",
+            |_| false,
+        )?;
+        assert!(matches!(result, ProbeOutput::Exceeded(bytes) if bytes.is_empty()));
+        Ok(())
+    }
+
+    #[test]
+    fn status_only_probe_discards_streams_and_has_a_deadline() -> anyhow::Result<()> {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "test /dev/stdout -ef /dev/null && test /dev/stderr -ef /dev/null",
+        ]);
+        assert!(
+            super::quiet_status(command, ProcessGroup::Isolated, Duration::from_secs(5))?.success()
+        );
+        let mut stalled = Command::new("/bin/sh");
+        stalled.args(["-c", "exec sleep 30"]);
+        let start = std::time::Instant::now();
+        assert!(
+            super::quiet_status(stalled, ProcessGroup::Isolated, Duration::from_millis(50))
+                .is_err()
+        );
+        assert!(start.elapsed() < Duration::from_secs(5));
         Ok(())
     }
 

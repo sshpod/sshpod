@@ -31,6 +31,8 @@ pub(crate) struct ComposeModel {
 pub(crate) struct ModelService {
     pub(crate) profiles: Vec<String>,
     pub(crate) sets_container_name: bool,
+    /// The service as the backend resolved it, for the workspace layer to read.
+    pub(crate) definition: Map<String, Value>,
 }
 
 impl ComposeModel {
@@ -75,6 +77,7 @@ fn model_services(stdout: &[u8]) -> Option<BTreeMap<String, ModelService>> {
             let service = ModelService {
                 profiles,
                 sets_container_name: service.contains_key("container_name"),
+                definition: service,
             };
             Some((name, service))
         })
@@ -256,10 +259,12 @@ mod tests {
         let app = ModelService {
             profiles: vec!["dev".into()],
             sets_container_name: false,
+            definition: serde_json::from_str(r#"{"image":"a","profiles":["dev"]}"#)?,
         };
         let db = ModelService {
             profiles: Vec::new(),
             sets_container_name: true,
+            definition: serde_json::from_str(r#"{"container_name":null,"profiles":null}"#)?,
         };
         assert_eq!(
             services,

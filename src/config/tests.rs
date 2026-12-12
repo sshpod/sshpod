@@ -1,4 +1,4 @@
-use std::{ffi::OsStr, fs, path::PathBuf, process};
+use std::{ffi::OsStr, fmt::Write, fs, path::PathBuf, process};
 
 use anyhow::Context;
 
@@ -712,17 +712,29 @@ fn compose_state_accepts_known_fingerprint_versions_and_survives_a_save() -> any
             "1".repeat(32)
         )
     };
-    for version in ["compose-v1", "compose-v2", "compose-v3"] {
-        let config = parse(version, &state(&format!("{version}:{digest}")))?;
+    for version in [
+        "compose-v1",
+        "compose-v2",
+        "compose-v3",
+        "compose-features-v1",
+    ] {
+        let mut input = state(&format!("{version}:{digest}"));
+        if version == "compose-features-v1" {
+            writeln!(input, "        feature_image: {digest}")?;
+        }
+        let config = parse(version, &input)?;
         let directory = test_path(&format!("{version}-save"));
         let path = directory.join("config.yaml");
         Store::new(path.clone()).save(&config)?;
         let saved = fs::read_to_string(&path)?;
         let reloaded = Config::load_from(&path);
         fs::remove_dir_all(directory)?;
-        assert!(
-            saved.contains(&format!("fingerprint: {version}:{digest}")),
-            "{saved}"
+        let parsed: serde_json::Value = serde_saphyr::from_str(&saved)?;
+        assert_eq!(
+            parsed
+                .pointer("/targetOptions/a.b/remote/compose/fingerprint")
+                .and_then(serde_json::Value::as_str),
+            Some(format!("{version}:{digest}").as_str())
         );
         assert_eq!(reloaded?, config);
     }

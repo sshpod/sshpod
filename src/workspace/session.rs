@@ -229,6 +229,12 @@ fn open_session(
         Some(container) => container,
         None => running_container(&executor, workspace, &target)?,
     };
+    if let Some(state) = super::compose_state(&settings, workspace, &target.provider_name) {
+        super::compose::verify_project(Some(&container), state)?;
+        if let Some(expected) = state.feature_image.as_deref() {
+            super::compose::verify_image(&executor, &container, expected)?;
+        }
+    }
     if mode.relays() {
         podman::require_relay_network(&executor, &container)?;
     }
@@ -269,6 +275,7 @@ fn open_session(
             workspace,
         )?;
     }
+    verify_feature_plan(&executor, &settings, &target, workspace, &project)?;
     run_session(
         &executor,
         workspace,
@@ -520,6 +527,24 @@ fn recover(
         command.unwrap_or(&shell),
         podman::SessionIo::Terminal,
     )
+}
+
+fn verify_feature_plan(
+    executor: &Executor,
+    settings: &crate::config::Config,
+    target: &super::ResolvedTarget,
+    workspace: &str,
+    project: &super::Project,
+) -> Result<()> {
+    if let Some(state) = super::compose_state(settings, workspace, &target.provider_name)
+        .filter(|state| state.feature_image.is_some())
+    {
+        let name = target.container_name.clone().unwrap_or_else(|| {
+            crate::naming::legacy_container_name(workspace, &target.provider_name)
+        });
+        super::compose::verify_session_plan(executor, project, workspace, &name, state)?;
+    }
+    Ok(())
 }
 
 /// Run `postAttachCommand`, then return the interactive shell to start.

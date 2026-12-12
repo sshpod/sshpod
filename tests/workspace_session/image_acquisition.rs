@@ -108,6 +108,35 @@ fn classifies_failures_at_each_image_acquisition_step() -> Result<()> {
 }
 
 #[test]
+fn a_hung_image_exists_check_fails_within_its_deadline() -> Result<()> {
+    for provider in ["local", "remote"] {
+        let f = fixture(LIFECYCLE, &json!({"image":"base"}))?;
+        fs::write(f.0.join("image-missing"), "")?;
+        let start = std::time::Instant::now();
+        let output = command(&f, provider, "up")
+            .env("EXISTS_SLEEP", "30")
+            .env("SSHPOD_TEST_SHORT_PODMAN_TIMEOUT", "1")
+            .output()?;
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(15),
+            "{provider}"
+        );
+        let error = String::from_utf8(output.stderr)?;
+        assert!(
+            !output.status.success() && error.contains("podman image exists on provider"),
+            "{error}"
+        );
+        assert!(error.contains("did not finish within 2 seconds"), "{error}");
+        assert!(!f.0.join("create-args").exists());
+        assert_eq!(
+            fs::read_to_string(f.0.join("image-operations"))?,
+            "inspect base\n"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn inspects_and_creates_by_the_built_image_id() -> Result<()> {
     let f = fixture(LIFECYCLE, &json!({"build":{"dockerfile":"Dockerfile"}}))?;
     fs::write(f.0.join("project/Dockerfile"), "FROM base\n")?;

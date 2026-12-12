@@ -175,7 +175,8 @@ case "$1" in
                 test ! -f image-missing || exit 125
                 if test -f inspect-output; then cat inspect-output; exit; fi
                 printf '["%s",%s,"%s"]' "${IMAGE_ID:-$CID}" "${IMAGE_LABEL:-null}" "${PROCESS_USER:-}" ;;
-            exists) test -z "${EXISTS_EXIT:-}" || exit "$EXISTS_EXIT"
+            exists) test -z "${EXISTS_SLEEP:-}" || exec sleep "$EXISTS_SLEEP"
+                test -z "${EXISTS_EXIT:-}" || exit "$EXISTS_EXIT"
                 test ! -f image-missing ;;
             *) exit 96 ;;
         esac ;;

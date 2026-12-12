@@ -122,10 +122,161 @@ them again when it starts the services. A file changed in between is used as
 changed. Compose files are repository configuration that sshpod does not
 confine, as with a single file.
 
+## Features
+
+A Compose workspace can declare `features` when the selected service is backed
+by an image. sshpod looks up that service in the merged model of all ordered
+files. Any `build` on that service is rejected, even when another file also sets
+`image`. Companion services may build normally. A `platform` on the selected
+service is not supported with Features in this version.
+
+The base image must be a registry image reference, optionally tagged or pinned
+by a SHA-256 digest. Transport prefixes such as `oci:` or `docker-archive:`,
+option-like values, control characters, `sha256:` references, and bare
+hexadecimal names of any length are rejected, because Podman can resolve such a
+name as an image ID prefix; add a tag such as `:latest`. `docker:<tag>`, such
+as `docker:27-dind`, names the Docker Hub image `docker`. The selected service's
+`pull_policy` controls base acquisition: `never` inspects only and fails if the
+image is absent; `always` pulls; `missing` or omission inspects first and pulls
+only if absent. Absence is confirmed with `podman image exists`; any other
+inspection failure is reported as a failure and never triggers a pull. Other
+policies fail before any image operation. Companions keep their policies.
+
+Compose Feature builds require a frozen lockfile, and every locked OCI Feature
+must be published with the `dev.containers.metadata` manifest annotation.
+sshpod does not resolve the
+Feature dependency graph itself and never lets the build follow a mutable tag.
+Before any pull, manifest fetch, or build, it reads `devcontainer-lock.json`
+(`.devcontainer-lock.json` beside a `.devcontainer.json`) and requires an
+entry for every OCI Feature that will be installed, direct and transitive
+(`dependsOn`; `installsAfter` only orders). Each entry must be pinned by a
+SHA-256 digest: `resolved` names the Feature's repository with `@sha256:` and a
+matching `integrity`, and its `dependsOn` list must match the locked manifest.
+The repository is compared case-insensitively, because the CLI keys entries by
+the id as written but records the repository in lowercase; a different
+repository, a tag, or a short digest is rejected.
+A missing lockfile, a missing entry, or an entry without a valid digest stops
+`up` before Compose starts. Generate the lockfile with the Dev Container CLI
+(for example `devcontainer upgrade --workspace-folder .`, which writes it beside
+the configuration), review it, commit it, and retry. The Dev Container CLI
+version and Podman's buildx alias are checked first, before the lockfile is read
+or any manifest is fetched. sshpod then fetches each
+locked manifest by digest only, validates option defaults and supplied values,
+including dependency options, and builds with `--frozen-lockfile` from a staged
+copy of exactly that lockfile; a build that would update the lockfile fails,
+and the staged copy is verified again afterwards. Local `./` Features keep
+content hashing and need no entry. Tarball URLs and the deprecated GitHub
+shorthand are rejected. These rules apply only to Compose workspaces; image
+and Dockerfile Feature builds are unchanged. sshpod reads each locked Feature's
+options and `dependsOn` from that annotation before building. Some published
+Features, including older and example Features, carry no such annotation; a
+Compose workspace declaring one fails before any pull or build with an error
+naming the Feature. Pin a Feature version published with the annotation
+(`devcontainer features info manifest <reference> --output-format json` lists
+it under `manifest.annotations`), or use the Feature through an image or
+Dockerfile configuration, which does not need it.
+
+The shared Feature builder installs against the inspected base image ID. It
+requires the same provider prerequisites as image workspaces. The installation
+user is explicit `containerUser`, otherwise the resolved Compose `user` (a
+string or numeric UID), otherwise the image default. Compose users are literal
+data and are not expanded again. Both installation selectors are passed explicitly,
+so inherited image metadata cannot select an account. A `uid:gid` selector passes
+only its user part to the installer; the group remains a runtime setting.
+`remoteUser` remains an independent session selector, defaulting to the effective
+container user for installation. Users and Feature option values containing `$`,
+backticks, double quotes, backslashes, or control characters are rejected with
+a bounded, escaped field name: the builder cannot preserve them literally at its
+shell boundary. Option names that normalize to installer selectors are rejected, as is the
+legacy manifest `buildArg` field, which could assign an installer selector.
+Local Features are copied from a pinned working directory without following
+symlinks, hard links are preserved, and the staged copy is hashed. One provider
+process owns the private directory and is the only process that reads or writes
+it, from staging through build. Delivering the private configuration and
+staging share one deadline. The build itself, including base layers and Feature
+downloads, is limited to 900 seconds; a longer build fails. The provider input
+stays open during the build. Client EOF, the build deadline, or cancellation
+makes the owner send TERM to the builder, which runs in its own session with its
+children, wait up to five seconds, send KILL, and remove the directory. The
+provider therefore needs `setsid` and `mkfifo`, which sshpod checks for before it
+reads any Feature input. If the owner itself dies, a
+guardian in the builder's session kills that session. sshpod waits ten seconds
+for the owner before it signals a local owner's process group, which also
+removes any helper the owner left behind. Feature environment names must be POSIX names, cannot use
+builder-reserved names such as `_DEV_CONTAINERS_IMAGE_USER`, `_REMOTE_USER` or
+`_CONTAINER_USER`, and values cannot contain newline, carriage return, or NUL.
+The built image must keep the base image's process user.
+
+After the build, sshpod validates the built image's `devcontainer.metadata` label:
+every installed Feature, direct and transitive, needs a recognizable record;
+a missing, unrelated, repeated, or malformed record fails before startup.
+Declarations locked to the same resolved digest with equal options share one
+installation, which a record for any of them satisfies; a record for each of
+them is also accepted. Different inputs require separate records. Verified staged local manifests
+accept JSONC comments and trailing commas and are validated before building. Empty inherited records are normalized as in
+the builder, and inherited base metadata stays inert. Feature `containerEnv` is
+allowed because the builder bakes it into the workspace image as `ENV`; companions
+do not receive it. Runtime properties such as `init`, `capAdd`, `securityOpt`,
+mounts, lifecycle hooks, and entrypoints cause failure before services start, regardless of approvals. Unknown metadata
+property names are redacted. Image inspection is bounded to 256 KiB of output
+and one minute, and the container image check to 4 KiB; model capture retains
+its 16 MiB per stream and five-minute limits. The stderr of image inspection and
+container image checks is read and discarded against its own 1 MiB budget, so an
+SSH banner or backend warnings do not compete with the output limit; past that
+budget the process is terminated. Lockfile reads and manifest fetches send their
+stderr to `/dev/null`.
+The missing-image probe discards both streams and has a one-minute deadline.
+
+Only the workspace service override receives the built image and
+`pull_policy: never`. The image has a deterministic private local tag, applied
+before the builder's temporary tag is removed so the image is never left
+unnamed, which `delete` removes (an already absent tag is harmless). Pre-start failures after
+tagging remove the tag best effort and report cleanup failures. Replacing a saved
+Feature fingerprint removes its previous tag; failed cleanup retains state for a
+retry. The creation fingerprint covers ordered Feature declarations
+and options, explicit installation order, both user selectors, local Feature
+content hashes, and the lockfile digest. The built image ID and tag are
+excluded. Feature workspaces use `compose-features-v1`; workspaces without
+Features retain their exact `compose-v2` or `compose-v3` fingerprints. Older
+releases reject configuration files containing the new fingerprint or recorded
+Feature image; delete these workspaces before downgrading.
+
+On restart, sshpod verifies the existing container's image by its verified
+container ID and reuses that image without pulling the base or invoking the
+builder. A missing private tag is restored from the saved image ID; restoration
+failure stops startup. Every Compose start receives the image override, and the
+container's image is checked again afterward. A mismatch runs zero container
+hooks (`onCreateCommand`, `updateContentCommand`, `postCreateCommand`,
+`postStartCommand`, or `postAttachCommand`). `initializeCommand` remains host-side
+repository code and runs before model resolution and building, so it can generate
+Compose and build inputs. Attach verifies the recorded image and configuration
+drift before container hooks. A saved Feature binding remains authoritative even
+when the incoming branch no longer declares Features; inconsistent saved bindings
+without a valid image ID fail before probing or execution.
+
+Immediately before `up`, sshpod resolves the repository model again and rejects
+a changed digest. A later image or build change is caught by the container image
+check. Compose still rereads files between model resolution and startup; changes
+to users or mounts in that remaining window follow the existing Compose
+behavior. Keep repository configuration stable during startup.
+
+The gated live test uses the digest-pinned official `git` Feature (published
+with the metadata annotation) and its own CLI-generated lockfile, verifies
+`git` only in the workspace service, and checks image identity and tag
+restoration across restart. A local `alpine-bash` Feature installed first
+provides the bash that the `git` Feature's installer needs on the Alpine base.
+A local `check-git` Feature installed last
+confirms the OCI Feature is present at build time, receives an option, and
+bakes `FEATURE_BAKED_ENV`, which must be present only in the workspace service:
+
+```sh
+cargo test --locked --test live_podman compose_oci_feature_is_private_to_the_workspace_and_survives_restart -- --ignored
+```
+
 ## Limits
 
 Use Compose `volumes` for additional mounts. Custom `container_name`,
-`include`, `extends`, Dev Container Features, and `overrideCommand: true` are
+`include`, `extends`, and `overrideCommand: true` are
 outside this initial support. sshpod checks the resolved Compose model for drift, including values
 read from `.env` or service environment files. To apply changes, run `delete`
 followed by `up`. Use the same workspace name, provider, and source to retain
@@ -136,3 +287,7 @@ Run `cargo test --locked --test workspace_session compose` for the isolated
 local and SSH lifecycle tests. With rootless Podman and a Compose backend,
 `cargo test --locked --test live_podman compose -- --ignored` starts a base
 file and an override.
+
+Concurrent fallback builds can still share the upstream builder's fixed intermediate
+image name. This pre-existing image/Dockerfile Feature limitation is deferred;
+Compose does not introduce a separate solution in this change.

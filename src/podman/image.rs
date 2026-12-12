@@ -1,9 +1,9 @@
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 
 use super::commands::command_failure;
 use crate::{
     devcontainer::image_metadata::ImageMetadata,
-    provider::{CommandOutput, Executor},
+    provider::{Bounded, CommandOutput, Executor},
 };
 
 pub(crate) struct PreparedImage {
@@ -54,10 +54,21 @@ pub(crate) fn inspect_image_fields(
     };
     let (mut output, mut exceeded) = inspect()?;
     if registry && output.status.code() == Some(125) {
-        let exists = executor.run_status(
+        let timeout = super::time_limit(std::time::Duration::from_secs(60));
+        let exists = match executor.bounded_probe(
             &podman,
             &["image".into(), "exists".into(), reference.into()],
-        )?;
+            "podman image exists",
+            64 * 1024,
+            timeout,
+        )? {
+            Bounded::Completed(output) => output,
+            Bounded::TimedOut => bail!(
+                "podman image exists on provider {:?} did not finish within {} seconds; check the provider and retry",
+                executor.provider_name(),
+                timeout.as_secs()
+            ),
+        };
         match exists.status.code() {
             Some(0) => (),
             Some(1) => {
@@ -88,4 +99,53 @@ pub(crate) fn inspect_image_fields(
     );
     serde_json::from_slice(&output.stdout)
         .map_err(|_| anyhow::anyhow!("invalid devcontainer.metadata image inspection"))
+}
+
+/// Compose image references are validated by the planner and always follow `--`.
+/// Backend diagnostics can include resolved secrets and are never displayed.
+pub(crate) fn inspect_compose_image(
+    executor: &Executor,
+    reference: &str,
+) -> Result<(String, Option<String>, String)> {
+    try_compose_image(executor, reference)?
+        .ok_or_else(|| anyhow::anyhow!("image is absent from provider storage"))
+}
+
+pub(super) fn try_compose_image(
+    executor: &Executor,
+    reference: &str,
+) -> Result<Option<(String, Option<String>, String)>> {
+    use crate::provider::probe::ProbeOutput;
+    let output = executor.timed_private_capture(
+        &executor.provider().podman(),
+        &[
+            "image".into(),
+            "inspect".into(),
+            "--format".into(),
+            FORMAT.into(),
+            "--".into(),
+            reference.into(),
+        ],
+        256 * 1024,
+        super::time_limit(std::time::Duration::from_secs(60)),
+        "Compose image inspection",
+    )?;
+    if let ProbeOutput::Completed(status, ..) = &output
+        && let Some(error) = executor.connection_lost(*status, "Compose image inspection")
+    {
+        return Err(error.into());
+    }
+    match output {
+        ProbeOutput::Completed(status, _, _) if status.code() == Some(125) => Ok(None),
+        ProbeOutput::Completed(status, bytes, _) if status.success() => {
+            let (id, metadata, user): (String, Option<String>, String) =
+                serde_json::from_slice(&bytes)
+                    .map_err(|_| anyhow::anyhow!("invalid Compose image inspection JSON"))?;
+            let id = super::compose_features::image_id(&id)?.to_owned();
+            Ok(Some((id, metadata, user)))
+        }
+        _ => anyhow::bail!(
+            "Compose image inspection failed, exceeded 256 KiB, or timed out; backend output withheld"
+        ),
+    }
 }

@@ -847,23 +847,6 @@ fn refuses_provider_git_whose_protocol_restrictions_cannot_be_verified() -> Resu
     Ok(())
 }
 
-/// A `PATH` for the clone script without `timeout`: the fixture's shims, then
-/// links to every other program in `/usr/bin` and `/bin`.
-fn path_without_timeout(f: &Fixture) -> Result<String> {
-    let bin = f.0.join("bin");
-    fs::create_dir(&bin)?;
-    for directory in ["/usr/bin", "/bin"] {
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let link = bin.join(entry.file_name());
-            if entry.file_name() != "timeout" && fs::symlink_metadata(&link).is_err() {
-                std::os::unix::fs::symlink(entry.path(), link)?;
-            }
-        }
-    }
-    Ok(format!("{}:{}", f.0.display(), bin.display()))
-}
-
 #[test]
 fn bounds_the_submodule_stage_with_timeout_only_when_the_provider_has_it() -> Result<()> {
     let f = forge_fixture()?;
@@ -884,7 +867,10 @@ fn bounds_the_submodule_stage_with_timeout_only_when_the_provider_has_it() -> Re
     fs::remove_file(&calls)?;
     let config = write_provider_config(&f, "")?;
     let result = clone_script_command(&f, PARENT_URL, "", &config)?
-        .env("PATH", path_without_timeout(&f)?)
+        .env(
+            "PATH",
+            super::provider_fixture::path_without(&f, "timeout")?,
+        )
         .output()?;
     ensure!(result.status.success(), "{}", stderr(&result));
     assert_pinned(&checkout(&f), &pins)?;

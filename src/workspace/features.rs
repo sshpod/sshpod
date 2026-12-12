@@ -1,12 +1,18 @@
 //! Install Features at build time with the upstream resolver. sshpod owns the
 //! workspace lifecycle and passes the resolver a private build-only project.
 
+mod build;
+mod inputs;
+mod metadata;
+
+use metadata::MetadataPolicy;
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::{Project, join_path};
 use crate::{
@@ -28,6 +34,8 @@ pub(super) struct FeaturePlan<'a> {
 
     #[serde(skip)]
     directory: String,
+    #[serde(skip)]
+    feature_root: String,
     #[serde(skip)]
     lock_path: String,
 }
@@ -81,6 +89,40 @@ trap 'exit 143' TERM
 export TMPDIR="$dir"
 "$@" </dev/null
 "#;
+
+/// The upstream builder, Podman's buildx alias, and the tools the build owner
+/// needs to contain its builder, checked before any input is fetched or staged.
+pub(super) fn require_builder(executor: &Executor) -> Result<()> {
+    let version = executor
+        .run("devcontainer", &["--version".into()])
+        .context(
+            "Feature installation needs stable @devcontainers/cli 0.92.0 or later on this provider",
+        )?;
+    ensure!(
+        supported_cli(&version),
+        "Feature installation needs stable @devcontainers/cli 0.92.0 or later on provider {:?}",
+        executor.provider_name()
+    );
+    executor
+        .run(
+            &executor.provider().podman(),
+            &["buildx".into(), "version".into()],
+        )
+        .context("Feature installation needs Podman's buildx alias on this provider")?;
+    let missing = executor.run(
+        "sh",
+        &[
+            "-c".into(),
+            r#"for tool in setsid mkfifo; do command -v "$tool" >/dev/null || printf '%s ' "$tool"; done"#.into(),
+        ],
+    )?;
+    ensure!(
+        missing.is_empty(),
+        "Feature installation needs setsid and mkfifo on provider {:?}, which lacks: {missing}; install util-linux and coreutils",
+        executor.provider_name()
+    );
+    Ok(())
+}
 
 fn supported_cli(version: &str) -> bool {
     let mut parts = version.split('.');
@@ -147,17 +189,18 @@ impl<'a> FeaturePlan<'a> {
             .as_deref()
             .map(&substitute)
             .transpose()?;
-        for user in [container_user.as_deref(), remote_user.as_deref()]
-            .into_iter()
-            .flatten()
-        {
+        for (field, user) in [
+            ("containerUser", container_user.as_deref()),
+            ("remoteUser", remote_user.as_deref()),
+        ] {
+            let Some(user) = user else { continue };
             ensure!(
                 !user.is_empty()
                     && !user.starts_with('-')
                     && user.bytes().all(
                         |b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':')
                     ),
-                "invalid user for Feature installation"
+                "invalid user for Feature installation: {field}"
             );
         }
         Ok(Some(Self {
@@ -168,8 +211,65 @@ impl<'a> FeaturePlan<'a> {
             local_inputs,
             lock_digest,
             directory: directory.to_owned(),
+            feature_root,
             lock_path,
         }))
+    }
+
+    /// Compose's resolved user is data, not another variable expression.
+    pub(super) fn compose_user(&mut self, user: Option<&str>) -> Result<()> {
+        if self.container_user.is_none()
+            && let Some(user) = user
+        {
+            metadata::validate_user(user, "Compose user")?;
+            self.container_user = Some(user.to_owned());
+        }
+        Ok(())
+    }
+
+    /// The Compose fingerprint domain: the base fingerprint and every planned
+    /// input that changes what the build installs.
+    pub(super) fn fingerprint(&self, base: &str) -> Result<String> {
+        super::plan::hex_digest(
+            "compose-features-v1:",
+            &Sha256::digest(serde_json::to_vec(&(base, self))?),
+        )
+    }
+
+    /// Build after [`require_builder`] and [`FeaturePlan::verify_inputs`];
+    /// the result is named `private_tag` before the build tag is removed.
+    pub(super) fn build_compose(
+        &self,
+        executor: &Executor,
+        image: &str,
+        base: Option<&str>,
+        image_user: &str,
+        inputs: &inputs::Verified,
+        private_tag: &str,
+    ) -> Result<(String, String)> {
+        let container = self
+            .container_user
+            .as_deref()
+            .unwrap_or(if image_user.is_empty() {
+                "root"
+            } else {
+                image_user
+            });
+        metadata::validate_user(container, "containerUser")?;
+        let remote = self.remote_user.as_deref().unwrap_or(container);
+        metadata::validate_user(remote, "remoteUser")?;
+        self.build_with_policy(
+            executor,
+            image,
+            MetadataPolicy {
+                image_user,
+                inherited: base,
+                container_user: container,
+                remote_user: remote,
+            },
+            inputs,
+            private_tag,
+        )
     }
 
     pub(super) fn build(
@@ -178,19 +278,7 @@ impl<'a> FeaturePlan<'a> {
         image: &str,
         base: &ImageMetadata,
     ) -> Result<BuiltFeatures> {
-        let version = executor.run("devcontainer", &["--version".into()])
-            .context("Feature installation needs stable @devcontainers/cli 0.92.0 or later on this provider")?;
-        ensure!(
-            supported_cli(&version),
-            "Feature installation needs stable @devcontainers/cli 0.92.0 or later on provider {:?}",
-            executor.provider_name()
-        );
-        executor
-            .run(
-                &executor.provider().podman(),
-                &["buildx".into(), "version".into()],
-            )
-            .context("Feature installation needs Podman's buildx alias on this provider")?;
+        require_builder(executor)?;
         let dir = executor.run(
             "mktemp",
             &["-d".into(), "/tmp/sshpod-feature.XXXXXXXXXX".into()],
@@ -469,6 +557,10 @@ fn substitute_options(
     Ok(())
 }
 
+pub(super) fn installation_account(user: &str) -> &str {
+    user.split_once(':').map_or(user, |(account, _)| account)
+}
+
 pub(super) fn validate_reference(reference: &str) -> Result<()> {
     if let Some(path) = reference.strip_prefix("./") {
         ensure!(
@@ -527,7 +619,45 @@ fn digest(output: &str) -> Result<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BUILD_WITH_PRIVATE_CONFIG, supported_cli, validate_reference};
+    use super::{
+        BTreeMap, BUILD_WITH_PRIVATE_CONFIG, FeaturePlan, IndexMap, supported_cli,
+        validate_reference,
+    };
+
+    /// Changing what a planned Feature build serializes changes every saved
+    /// Compose Feature fingerprint, so such a change must be deliberate.
+    #[test]
+    fn the_compose_feature_fingerprint_domain_is_stable() -> anyhow::Result<()> {
+        let order = vec!["ghcr.io/example/tool:1".to_owned()];
+        let plan = FeaturePlan {
+            declarations: IndexMap::from([(
+                "ghcr.io/example/tool:1",
+                serde_json::json!({"choice":"x"}),
+            )]),
+            order: &order,
+            remote_user: Some("dev".into()),
+            container_user: None,
+            local_inputs: BTreeMap::from([("./local".into(), "a".repeat(64))]),
+            lock_digest: Some("b".repeat(64)),
+            directory: "/excluded/directory".into(),
+            feature_root: "/excluded/root".into(),
+            lock_path: "/excluded/lock".into(),
+        };
+        let golden = format!(
+            r#"["compose-v3:base",{{"declarations":{{"ghcr.io/example/tool:1":{{"choice":"x"}}}},"order":["ghcr.io/example/tool:1"],"remote_user":"dev","container_user":null,"local_inputs":{{"./local":"{}"}},"lock_digest":"{}"}}]"#,
+            "a".repeat(64),
+            "b".repeat(64)
+        );
+        assert_eq!(
+            String::from_utf8(serde_json::to_vec(&("compose-v3:base", &plan))?)?,
+            golden
+        );
+        assert_eq!(
+            plan.fingerprint("compose-v3:base")?,
+            "compose-features-v1:b1a2b1044dff092716a2ef04e0398e50ae7dcf71c94e1dd2868223f459e08be7"
+        );
+        Ok(())
+    }
 
     #[test]
     fn requires_a_stable_cli_with_oci_auth_hardening_and_frozen_lockfiles() {

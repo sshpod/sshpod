@@ -5,6 +5,12 @@ mod account_probe;
 mod build;
 mod commands;
 mod compose;
+mod compose_features;
+pub(crate) use compose_features::{
+    ComposeFeatureError, ImageReference, container_image, feature_image_tag,
+    image_exists as feature_image_exists, inspect_base_image, pull_base_image, remove_feature_tag,
+    tag_feature_image,
+};
 mod environment_file;
 mod image;
 mod liveness;
@@ -23,7 +29,7 @@ pub(crate) use compose::{
 pub(crate) use environment_file::{
     assigned as assigned_environment, fits_private_file, warn_exposed,
 };
-pub(crate) use image::{PreparedImage, inspect_image, inspect_image_fields};
+pub(crate) use image::{PreparedImage, inspect_compose_image, inspect_image, inspect_image_fields};
 pub(crate) use liveness::{Liveness, Logs, Outcome, Sample, StartupError, logs_hint};
 pub(crate) use mapping_info::mapping_facts;
 pub(crate) use ports::{
@@ -53,10 +59,11 @@ use std::{
     time::Duration,
 };
 
-/// The bound for a Podman call that may wait for an SSH prompt. The CLI
-/// integration fixture runs a separate process; its private switch selects a
-/// fixed shorter bound, and no environment value can extend or disable it.
-fn time_limit(normal: Duration) -> Duration {
+/// The bound for a provider call that may wait for an SSH prompt or a build.
+/// The CLI integration fixture runs a separate process; its private switch
+/// selects a fixed shorter bound, and no environment value can extend or
+/// disable it.
+pub(crate) fn time_limit(normal: Duration) -> Duration {
     if std::env::var_os("SSHPOD_TEST_SHORT_PODMAN_TIMEOUT").is_some_and(|value| value == "1") {
         Duration::from_secs(2)
     } else {

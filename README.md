@@ -1004,9 +1004,25 @@ that renders mounts must bind and honor that field.
   `overrideFeatureInstallOrder` follow the upstream resolver. The project's
   existing lockfile is enforced and kept byte-identical. Without a lockfile,
   use digest-pinned OCI references for repeatable builds.
+- Compose workspaces can apply Features to an image-backed workspace service.
+  The merged service must have no `build` or `platform`; companion services
+  retain their own settings. The workspace service uses a private local image
+  with `pull_policy: never`, and restart reuses its verified image without a
+  rebuild. Compose Feature builds require a committed, digest-pinned
+  `devcontainer-lock.json` that covers every OCI Feature, including
+  dependencies; generate it with the Dev Container CLI, for example
+  `devcontainer upgrade --workspace-folder .`, then commit it. The build runs
+  with `--frozen-lockfile` and fails rather than update it. Each locked OCI
+  Feature must be published with the `dev.containers.metadata` manifest
+  annotation; use one without it through an image or Dockerfile configuration
+  instead. See [Compose Features](docs/compose.md#features) for the lockfile rules, base
+  pull policies, user selection, metadata restrictions, and lifecycle ordering.
+  `initializeCommand` runs before model resolution and building; image verification
+  gates all container hooks. Feature `containerEnv` is baked into the workspace
+  image and does not affect companion services.
 - The Feature builder stages its configuration in a private directory on the
-  provider. It removes this directory on completion and traps HUP, INT and
-  TERM during the build. A disconnected build can finish on the provider.
+  provider. Its cleanup traps are installed before writing private configuration;
+  it removes this directory on completion and on HUP, INT and TERM during the build. A disconnected build can finish on the provider.
   After a hard kill or host crash, check for leftovers with
   `find /tmp -maxdepth 1 -type d -user "$(id -un)" -name 'sshpod-feature.??????????'`.
   Once your builds have stopped, set `dir` to the exact leftover directory,

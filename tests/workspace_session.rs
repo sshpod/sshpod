@@ -22,6 +22,9 @@ mod compose_files;
 #[path = "workspace_session/compose_backend.rs"]
 mod compose_backend;
 
+#[path = "workspace_session/compose_features.rs"]
+mod compose_features;
+
 #[path = "workspace_session/compose_inputs.rs"]
 mod compose_inputs;
 

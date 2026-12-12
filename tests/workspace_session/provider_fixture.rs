@@ -14,6 +14,23 @@ pub(super) fn path(f: &Fixture) -> String {
     }
 }
 
+/// A Linux provider `PATH` without `program`: the fixture's shims, then links
+/// to every other program in `/usr/bin` and `/bin`.
+pub(super) fn path_without(f: &Fixture, program: &str) -> Result<String> {
+    let bin = f.0.join(format!("without-{program}"));
+    fs::create_dir(&bin)?;
+    for directory in ["/usr/bin", "/bin"] {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let link = bin.join(entry.file_name());
+            if entry.file_name() != program && fs::symlink_metadata(&link).is_err() {
+                symlink(entry.path(), link)?;
+            }
+        }
+    }
+    Ok(format!("{}:{}", f.0.display(), bin.display()))
+}
+
 fn simulated_path(f: &Fixture) -> String {
     format!(
         "{}:{}:{}:/usr/bin:/bin",
