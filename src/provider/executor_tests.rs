@@ -128,15 +128,16 @@ fn concurrent_private_commands_never_inherit_each_others_file() -> anyhow::Resul
         &podman,
         r#"#!/bin/sh
 [ "$1" = --env-file ] || exit 1
-# Record every other open descriptor, then a NUL and this command's own
-# file, without stopping early: on failure the test prints the record.
-# Descriptors are found by opening /dev/fd/N, because listings and file-type
-# tests on /dev/fd do not reliably identify inherited files on macOS.
+# Record every other inherited regular file, then a NUL and this command's
+# own file, without stopping early: on failure the test prints the record.
+# Descriptors are probed by number because /dev/fd listings are not
+# portable, and only regular files are read: an inherited pipe, such as a
+# CI runner's, would block `cat` forever.
 exec > "$3" 2>&1
 fd=3
 while [ "$fd" -le 255 ]; do
     path=/dev/fd/$fd
-    if [ "$path" != "$2" ] && { true < "$path"; } 2>/dev/null; then
+    if [ "$path" != "$2" ] && [ -f "$path" ]; then
         printf 'open %s\n' "$path"
         cat < "$path" || printf 'unreadable %s\n' "$path"
     fi
