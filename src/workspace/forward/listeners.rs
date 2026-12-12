@@ -251,9 +251,16 @@ fn close_peers(peers: &mut Vec<Peer>) {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, io::Read, os::unix::fs::symlink, path::PathBuf, process::Command};
+    use std::{
+        fs,
+        io::{self, Read},
+        os::unix::fs::symlink,
+        path::PathBuf,
+        process::Command,
+        time::Instant,
+    };
 
-    use anyhow::ensure;
+    use anyhow::{Context, ensure};
 
     use super::{
         AtomicBool, Binding, Duration, Event, Executor, Ipv4Addr, Port, Result, Shutdown,
@@ -292,6 +299,34 @@ mod tests {
     impl Drop for TempDirectory {
         fn drop(&mut self) {
             let _removed = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Wait for bytes or EOF, retaining one deadline across partial reads.
+    fn read_until(
+        stream: &mut TcpStream,
+        bytes: &mut [u8],
+        deadline: Instant,
+    ) -> io::Result<usize> {
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "relay did not send bytes or EOF before the deadline",
+                ));
+            }
+            stream.set_read_timeout(Some(remaining.min(Duration::from_millis(250))))?;
+            match stream.read(bytes) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) => {}
+                result => return result,
+            }
         }
     }
 
@@ -335,19 +370,26 @@ mod tests {
             });
             let connect = || -> Result<TcpStream> {
                 let client = TcpStream::connect(address)?;
-                client.set_read_timeout(Some(Duration::from_secs(3)))?;
                 let (socket, _) = acceptor.accept()?;
                 send.send(Event::Connection(0, socket))?;
                 Ok(client)
             };
             let round_trip = (|| -> Result<_> {
-                assert_eq!(connect()?.read(&mut [0])?, 0);
+                let deadline = Instant::now() + Duration::from_secs(60);
+                assert_eq!(read_until(&mut connect()?, &mut [0], deadline)?, 0);
                 symlink("/bin/cat", program)?;
                 let mut client = connect()?;
                 client.write_all(&payload)?;
                 client.shutdown(Shutdown::Write)?;
                 let mut echoed = [0; 3];
-                client.read_exact(&mut echoed)?;
+                let mut pending = echoed.as_mut_slice();
+                while !pending.is_empty() {
+                    let count = read_until(&mut client, pending, deadline)?;
+                    ensure!(count != 0, "relay closed before echoing the full payload");
+                    pending = pending
+                        .get_mut(count..)
+                        .context("read exceeded the buffer")?;
+                }
                 Ok((client, echoed))
             })();
             let stopped = send.send(Event::Stop);
@@ -358,7 +400,14 @@ mod tests {
             let (mut client, echoed) = round_trip?;
             assert!(String::from_utf8(diagnostics)?.contains("could not start port relay"));
             assert_eq!(echoed, payload);
-            assert_eq!(client.read(&mut [0])?, 0);
+            assert_eq!(
+                read_until(
+                    &mut client,
+                    &mut [0],
+                    Instant::now() + Duration::from_secs(60)
+                )?,
+                0
+            );
             Ok(())
         })
     }

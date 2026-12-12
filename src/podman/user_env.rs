@@ -293,8 +293,11 @@ mod tests {
         os::unix::process::ExitStatusExt,
         path::{Path, PathBuf},
         process::{Command, ExitStatus, Stdio},
-        time::{Duration, Instant},
+        time::Duration,
     };
+
+    #[cfg(target_os = "linux")]
+    use std::time::Instant;
 
     use anyhow::{Context, Result, ensure};
 
@@ -519,6 +522,7 @@ mod tests {
     }
 
     /// The first program named `name` on the test's own `PATH`.
+    #[cfg(target_os = "linux")]
     fn host_tool(name: &str) -> Result<PathBuf> {
         std::env::var_os("PATH")
             .iter()
@@ -580,6 +584,7 @@ exec $DEADLINE "$@"
         }
 
         /// A real `timeout` with short limits, for the guarded command.
+        #[cfg(target_os = "linux")]
         fn short_deadline() -> Result<String> {
             Ok(format!("{} -k 1 1", host_tool("timeout")?.display()))
         }
@@ -670,6 +675,8 @@ exec $DEADLINE "$@"
         Ok(())
     }
 
+    // Executes the container deadline with Linux GNU timeout.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_stalled_uid_lookup_ends_at_the_in_container_deadline() -> Result<()> {
         let tools = Tools::new()?;
@@ -685,6 +692,8 @@ exec $DEADLINE "$@"
         Ok(())
     }
 
+    // Executes the container deadline with Linux GNU timeout.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_startup_file_that_ignores_term_is_killed() -> Result<()> {
         let tools = Tools::new()?;

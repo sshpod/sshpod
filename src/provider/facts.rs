@@ -214,6 +214,7 @@ pub(crate) fn split_version(stdout: &str) -> (String, HostFacts) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
     use std::{
         fs,
         os::unix::fs::{PermissionsExt, symlink},
@@ -221,23 +222,28 @@ mod tests {
         process::Command,
     };
 
+    #[cfg(target_os = "linux")]
     use anyhow::{Context, Result, ensure};
 
+    #[cfg(target_os = "linux")]
     use crate::podman::RuntimeInfo;
 
-    use super::{
-        HostFacts, READINESS_SCRIPT, RuntimeProbe, SelinuxMode, StorageTarget, split_version,
-        version_arguments,
-    };
+    use super::{HostFacts, RuntimeProbe, SelinuxMode, StorageTarget, split_version};
 
+    #[cfg(target_os = "linux")]
+    use super::{READINESS_SCRIPT, version_arguments};
+
+    #[cfg(target_os = "linux")]
     struct Scratch(PathBuf);
 
+    #[cfg(target_os = "linux")]
     impl Drop for Scratch {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
 
+    #[cfg(target_os = "linux")]
     impl Scratch {
         fn fake(&self, name: &str, body: &str) -> Result<()> {
             let path = self.0.join("bin").join(name);
@@ -322,6 +328,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn scratch() -> Result<Scratch> {
         let output = Command::new("mktemp").arg("-d").output()?;
         ensure!(output.status.success(), "mktemp failed");
@@ -329,7 +336,7 @@ mod tests {
         // Compare physical paths: the temporary directory may sit under a symlink.
         let scratch = Scratch(path.canonicalize()?);
         fs::create_dir(scratch.0.join("bin"))?;
-        // Facts are read only on Linux; model it so storage tests run anywhere.
+        // Keep the provider OS deterministic when testing storage facts.
         scratch.fake("uname", "echo Linux")?;
         Ok(scratch)
     }
@@ -427,6 +434,8 @@ mod tests {
         );
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn hostile_paths_are_positional_and_never_executed() -> Result<()> {
         let scratch = scratch()?;
@@ -449,6 +458,8 @@ mod tests {
         Ok(())
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn version_failure_keeps_its_status_without_facts() -> Result<()> {
         let scratch = scratch()?;
@@ -464,6 +475,8 @@ mod tests {
         Ok(())
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn storage_through_a_symlink_that_leaves_the_requested_path_is_unknown() -> Result<()> {
         let scratch = scratch()?;
@@ -476,6 +489,8 @@ mod tests {
         Ok(())
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn paths_with_spaces_and_newlines_are_measured_and_prefix_checked() -> Result<()> {
         let scratch = scratch()?;
@@ -490,6 +505,8 @@ mod tests {
         Ok(())
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn storage_is_the_field_before_the_capacity_field() -> Result<()> {
         let scratch = scratch()?;
@@ -530,6 +547,8 @@ mod tests {
         Ok(())
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn values_from_failed_commands_are_unknown() -> Result<()> {
         let scratch = scratch()?;
@@ -547,6 +566,8 @@ mod tests {
         Ok(())
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn oversized_values_are_unknown_before_they_leave_the_provider() -> Result<()> {
         let scratch = scratch()?;
@@ -560,6 +581,8 @@ mod tests {
         Ok(())
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn non_linux_providers_report_every_fact_unknown() -> Result<()> {
         let scratch = scratch()?;
@@ -575,7 +598,7 @@ mod tests {
         Ok(())
     }
 
-    // macOS ships no timeout(1); without it the script is unbounded by design.
+    // Executes Linux provider scripts with GNU utilities and procfs.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_hung_storage_lookup_is_unknown_within_the_bound() -> Result<()> {
@@ -598,7 +621,7 @@ mod tests {
         Ok(())
     }
 
-    // macOS ships no timeout(1); without it the script is unbounded by design.
+    // Executes Linux provider scripts with GNU utilities and procfs.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_hung_or_failed_uname_leaves_every_fact_unknown_within_the_bound() -> Result<()> {
@@ -624,6 +647,8 @@ mod tests {
         Ok(())
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn estimate_measures_under_the_physical_start_directory() -> Result<()> {
         let scratch = scratch()?;
@@ -638,6 +663,8 @@ mod tests {
         Ok(())
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn readiness_tail_preserves_the_readiness_status() -> Result<()> {
         let scratch = scratch()?;
@@ -674,9 +701,12 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     const FORMAT: &str = "[{{json .Host.Security.Rootless}}]";
+    #[cfg(target_os = "linux")]
     const PAYLOAD: &str = "[true,false,false,null,null]";
 
+    #[cfg(target_os = "linux")]
     fn tokens(stdout: &str) -> Result<&str> {
         Ok(stdout
             .split_once("sshpod-fact:begin\n")
@@ -684,6 +714,8 @@ mod tests {
             .0)
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn one_info_call_checks_readiness_and_frames_the_projection_last() -> Result<()> {
         let scratch = scratch()?;
@@ -703,6 +735,8 @@ mod tests {
         Ok(())
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_failed_projection_falls_back_to_a_bare_info_for_readiness() -> Result<()> {
         let scratch = scratch()?;
@@ -726,6 +760,8 @@ mod tests {
         Ok(())
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_engine_never_reaches_the_status_descriptor() -> Result<()> {
         let scratch = scratch()?;
@@ -742,6 +778,8 @@ mod tests {
         Ok(())
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn nul_bytes_count_towards_the_cut_and_never_decode() -> Result<()> {
         let scratch = scratch()?;
@@ -768,6 +806,8 @@ mod tests {
         Ok(())
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn oversized_or_multiline_projections_are_unknown_and_never_tokens() -> Result<()> {
         let scratch = scratch()?;
@@ -793,6 +833,8 @@ mod tests {
         Ok(())
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn engine_bytes_never_pose_as_the_projection_status() -> Result<()> {
         let scratch = scratch()?;
@@ -814,6 +856,8 @@ mod tests {
         Ok(())
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_capture_that_reaches_the_limit_is_unknown() -> Result<()> {
         let scratch = scratch()?;
@@ -840,6 +884,8 @@ mod tests {
         Ok(())
     }
 
+    // Executes Linux provider scripts with GNU utilities and procfs.
+    #[cfg(target_os = "linux")]
     #[test]
     fn reads_the_enforcement_file_only_after_a_projection() -> Result<()> {
         let scratch = scratch()?;

@@ -19,6 +19,8 @@ import termios
 import time
 import uuid
 
+from containers import workspace_containers
+
 
 def port():
     with socket.socket() as sock:
@@ -203,9 +205,7 @@ ForceCommand {wrapper}
     ok("git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
        "commit", "--no-gpg-sign", "-qm", "Create fixture")
     ok("git", "remote", "add", "origin", f"git://127.0.0.1:{git_port}/project")
-    container = f"sshpod-{workspace}-sandbox"
-    assert sp.run(["podman", "container", "exists", container]).returncode == 1
-    cid = None
+    assert not workspace_containers(workspace, "sandbox")
     with server(["git", "daemon", "--listen=127.0.0.1", f"--port={git_port}",
                  "--export-all", f"--base-path={root}", str(repo)], git_port), \
          server([shutil.which("sshd") or "/usr/sbin/sshd", "-D", "-e", "-f", config], ssh_port):
@@ -218,6 +218,8 @@ ForceCommand {wrapper}
             assert any(row["check"] == "SSH connection" and row["status"] == "fail" for row in checks), checks
             assert not (root / "known_hosts").exists()
             ok(binary, "up", workspace, "--provider", "sandbox", timeout=1200 if rust else 90)
+            entry, = workspace_containers(workspace, "sandbox")
+            container = entry["Name"]
             report = json.loads(ok(binary, "doctor", "--provider", "sandbox", "--output", "json"))
             assert any(row["check"] == "SSH connection" and row["status"] == "pass"
                        for row in report["checks"]), report
@@ -285,19 +287,10 @@ ForceCommand {wrapper}
             ok(binary, "delete", workspace, "--provider", "sandbox")
             assert sp.run(["podman", "container", "exists", container]).returncode == 1
             assert b"Startup completed" in ok(binary, "logs", workspace, "--provider", "sandbox")
-            cid = None
         finally:
-            if not cid:
-                # Up can fail after creation. Only clean the labeled fixture ID.
-                found = sp.run(["podman", "container", "inspect", container], capture_output=True)
-                if found.returncode == 0:
-                    entry, = json.loads(found.stdout)
-                    labels = entry["Config"]["Labels"]
-                    if (labels.get("sshpod.managed"), labels.get("sshpod.workspace"),
-                        labels.get("sshpod.provider")) == ("true", workspace, "sandbox"):
-                        cid = entry["Id"]
-            if cid:
-                sp.run(["podman", "rm", "-f", cid], check=True, stdout=sp.DEVNULL)
+            # Up can fail after creation. Only clean verified fixture IDs.
+            for entry in workspace_containers(workspace, "sandbox"):
+                sp.run(["podman", "rm", "-f", entry["Id"]], check=True, stdout=sp.DEVNULL)
             if sp.run(["podman", "volume", "exists", workspace]).returncode == 0:
                 sp.run(["podman", "volume", "rm", workspace], check=True, stdout=sp.DEVNULL)
 

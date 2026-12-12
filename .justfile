@@ -24,6 +24,7 @@ check:
 
 unit-test:
     cargo test --locked
+    python3 -B -m unittest discover -s tests/live -p test_containers.py
 
 clippy:
     cargo clippy --locked --all-targets --all-features

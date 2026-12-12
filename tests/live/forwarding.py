@@ -1,12 +1,13 @@
 """Live TCP forwarding checks for the disposable OpenSSH/Podman fixture."""
 
-import json
 import os
 import re
 import select
 import socket
 import subprocess as sp
 import time
+
+from containers import workspace_containers
 
 
 # The first byte selects a behavior, allowing the test to observe EOF in
@@ -124,20 +125,14 @@ def exercise_both(binary, workspace, ssh_cid, project, env, remote_port, socat):
     # Preserve Podman's normal rootless storage while isolating sshpod and Git.
     local_env = dict(env, XDG_DATA_HOME=os.environ.get("XDG_DATA_HOME",
                          os.path.expanduser("~/.local/share")))
-    name = f"sshpod-{workspace}-local"
-    assert sp.run(["podman", "container", "exists", name]).returncode == 1
+    assert not workspace_containers(workspace, "local")
     try:
         sp.run([binary, "provider", "add", "local", "--type", "local"], cwd=project,
                env=local_env, check=True, timeout=15)
         sp.run([binary, "up", workspace, "--provider", "local"], cwd=project,
                env=local_env, check=True, timeout=90)
-        info, = json.loads(sp.check_output(["podman", "inspect", name]))
+        info, = workspace_containers(workspace, "local")
         exercise(binary, workspace, "local", info["Id"], project, local_env, remote_port, socat)
     finally:
-        found = sp.run(["podman", "container", "inspect", name], capture_output=True)
-        if found.returncode == 0:
-            entry, = json.loads(found.stdout)
-            labels = entry["Config"]["Labels"]
-            if (labels.get("sshpod.managed"), labels.get("sshpod.workspace"),
-                labels.get("sshpod.provider")) == ("true", workspace, "local"):
-                sp.run(["podman", "rm", "-f", entry["Id"]], check=True, stdout=sp.DEVNULL)
+        for entry in workspace_containers(workspace, "local"):
+            sp.run(["podman", "rm", "-f", entry["Id"]], check=True, stdout=sp.DEVNULL)

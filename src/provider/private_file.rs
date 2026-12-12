@@ -7,7 +7,7 @@ use std::{
     io::{self, Write},
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd},
-        unix::fs::{DirBuilderExt, OpenOptionsExt},
+        unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     },
     path::PathBuf,
     sync::{Mutex, MutexGuard, PoisonError},
@@ -175,7 +175,7 @@ impl PrivateFile<'_> {
 }
 
 /// Write `contents` to a 0600 file created exclusively in a fresh 0700
-/// directory with a random name, reopen it read-only, then remove the
+/// directory with a random name, restrict it to 0400, reopen it read-only, then remove the
 /// directory at once, so nothing named exists while Podman runs and nothing
 /// is left if sshpod is killed. The returned descriptor reads from the start
 /// and still has close-on-exec set.
@@ -191,6 +191,11 @@ fn unlinked_file(contents: &[u8]) -> Result<File> {
     writer
         .write_all(contents)
         .context("cannot write the private environment file")?;
+    // Contents are complete; neither the backing inode nor the inherited
+    // descriptor needs write permission while the command reads it.
+    writer
+        .set_permissions(fs::Permissions::from_mode(0o400))
+        .context("cannot make the private environment file read-only")?;
     // The directory is private to this user, so the path cannot be replaced.
     let reader = File::open(&path).context("cannot reopen the private environment file")?;
     fs::remove_dir_all(&directory.0).context("cannot remove the private environment file")?;
@@ -281,7 +286,10 @@ mod tests {
         assert!(path.starts_with("/dev/fd/"));
         let metadata = fs::metadata(path)?;
         assert_eq!(metadata.nlink(), 0);
-        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o400);
+        // macOS /dev/fd metadata describes descriptor access, so also check
+        // the backing inode directly on every platform.
+        assert_eq!(file.file.metadata()?.permissions().mode() & 0o777, 0o400);
         assert!(rustix::io::fcntl_getfd(&file)?.is_empty());
         // The descriptor Podman inherits cannot modify the file.
         let mut copy = fs::File::from(file.as_fd().try_clone_to_owned()?);

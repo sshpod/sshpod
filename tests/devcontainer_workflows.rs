@@ -111,6 +111,17 @@ impl Project {
         Ok(ids.trim_end().to_owned())
     }
 
+    fn container_name(&self, provider: &str) -> Result<String> {
+        #[derive(serde::Deserialize)]
+        struct Status {
+            container: String,
+        }
+        let status: Status = serde_json::from_str(&checked(
+            &mut self.cli("status", &["--provider", provider, "--output", "json"]),
+        )?)?;
+        Ok(status.container)
+    }
+
     fn host_config_unchanged(&self) -> Result<()> {
         assert_eq!(
             fs::read(self.home.join(".gitconfig"))?,
@@ -762,7 +773,7 @@ if [ "$1" = "${INTERRUPT_AFTER:-}" ]; then kill -KILL "$PPID"; fi
             .arg(&wrapper),
     )?;
     checked(&mut p.cli("up", &["--provider", "fault"]))?;
-    let name = format!("sshpod-{}-fault", p.name);
+    let name = p.container_name("fault")?;
     let inspect = || {
         checked(Command::new(&podman).args(["container", "inspect", "--format", "{{.Id}}", &name]))
     };

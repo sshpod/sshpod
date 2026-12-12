@@ -429,6 +429,8 @@ fn public_candidate_loader_uses_the_same_bounded_regular_file_reader() -> Result
     Ok(())
 }
 
+// Executes the provider read script with Linux procfs and GNU timeout.
+#[cfg(target_os = "linux")]
 #[test]
 fn provider_deadline_terminates_a_fifo_reader_after_the_regular_file_check() -> Result<()> {
     let f = fixture(VALID.as_bytes())?;

@@ -3,6 +3,8 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
+// Executes the provider read script with Linux procfs and GNU timeout.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_fifo_replacing_the_configuration_at_open_is_bounded_and_releases_the_lock() -> Result<()> {
     let f = monorepo(&[], &[])?;
@@ -60,6 +62,8 @@ esac"#,
     Ok(())
 }
 
+// Executes the provider read script with Linux procfs and GNU timeout.
+#[cfg(target_os = "linux")]
 #[test]
 fn configuration_read_prerequisites_fail_closed_with_actionable_errors() -> Result<()> {
     for (replace, message) in [
