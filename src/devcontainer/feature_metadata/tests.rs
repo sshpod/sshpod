@@ -493,6 +493,10 @@ fn rejects_each_deferred_runtime_property_naming_the_feature() -> Result<()> {
     for (property, value) in [
         ("privileged", json!(true)),
         ("mounts", json!([])),
+        (
+            "mounts",
+            json!([{"type":"volume","target":"/var//run/./sshpod-agent"}]),
+        ),
         ("entrypoint", json!("/usr/local/share/init.sh")),
         ("entrypoint", json!(null)),
         ("entrypoint", json!("")),

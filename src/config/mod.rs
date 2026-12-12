@@ -12,7 +12,9 @@ mod subdir;
 pub(crate) use approval::{AllowList, AllowSetting, parse_allow};
 pub(crate) use commit::{ComposeRetention, TargetWrite};
 pub(crate) use lock::{LockError, LockGuard};
-pub(crate) use model::{ComposeState, Config, Dotfiles, Hook, RebuildJournal, WorkspaceTarget};
+pub(crate) use model::{
+    AgentGeneration, ComposeState, Config, Dotfiles, Hook, RebuildJournal, WorkspaceTarget,
+};
 pub(crate) use store::Store;
 pub(crate) use subdir::{InvalidSubdir, WorkspaceSubdir};
 

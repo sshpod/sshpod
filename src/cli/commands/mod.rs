@@ -27,6 +27,11 @@ pub fn new() -> Command {
         .after_help("Examples:\n  sshpod provider add local --type local\n  sshpod up myproject --provider local\n  sshpod ssh myproject --provider local\n  sshpod up git@github.com:org/repo.git --provider vm\n\nRun 'sshpod <COMMAND> --help' for command details. Documentation: https://www.sshpod.com")
         .color(ColorChoice::Auto)
         .styles(styles())
+        .subcommand(Command::new("agent-lifetime").hide(true)
+            .arg(Arg::new("parent").required(true).value_parser(clap::value_parser!(u32))))
+        .subcommand(Command::new("agent-relay").hide(true)
+            .arg(Arg::new("socket").required(true).value_parser(clap::value_parser!(std::path::PathBuf)))
+            .arg(Arg::new("private").long("private").action(ArgAction::SetTrue)))
         .subcommand(Command::new("check").about("Check Dev Container settings without starting a workspace").arg(config_path()).arg(provider_name()))
         .subcommand(Command::new("list").about("List configured workspaces and their status").arg(output_format()))
         .subcommand(workspace_command("up", "Create or start a workspace", true)
@@ -139,6 +144,24 @@ fn workspace_command(name: &'static str, about: &'static str, accepts_config: bo
         .about(about)
         .arg(workspace.required(true))
         .arg(provider_name());
+    let command = if matches!(name, "up" | "rebuild" | "ssh" | "exec") {
+        command
+            .arg(
+                Arg::new("forward-agent")
+                    .long("forward-agent")
+                    .action(ArgAction::SetTrue)
+                    .help("Allow this trusted workspace to use the client SSH agent"),
+            )
+            .arg(
+                Arg::new("no-forward-agent")
+                    .long("no-forward-agent")
+                    .action(ArgAction::SetTrue)
+                    .conflicts_with("forward-agent")
+                    .help("Disable agent forwarding for this invocation"),
+            )
+    } else {
+        command
+    };
     if accepts_config {
         command.arg(config_path())
     } else {
@@ -306,6 +329,47 @@ mod tests {
                 .context("only sessions accept --recover")?;
             assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn agent_flags_conflict_and_never_reach_commands_without_agent_sessions() -> anyhow::Result<()>
+    {
+        use clap::error::ErrorKind;
+        for command in ["up", "rebuild", "ssh", "exec"] {
+            let mut arguments = vec![
+                "sshpod",
+                command,
+                "demo",
+                "--forward-agent",
+                "--no-forward-agent",
+            ];
+            if command == "exec" {
+                arguments.extend(["--", "true"]);
+            }
+            let error = new()
+                .try_get_matches_from(arguments)
+                .err()
+                .context("accepted both agent flags")?;
+            assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{command}");
+        }
+        // ssh-config keeps its own --forward-agent for the generated entry.
+        for (command, flag) in [
+            ("ssh-proxy", "--forward-agent"),
+            ("ssh-proxy", "--no-forward-agent"),
+            ("ssh-config", "--no-forward-agent"),
+            ("forward", "--forward-agent"),
+            ("forward", "--no-forward-agent"),
+            ("down", "--forward-agent"),
+            ("delete", "--no-forward-agent"),
+        ] {
+            let error = new()
+                .try_get_matches_from(["sshpod", command, "demo", flag])
+                .err()
+                .context("accepted an agent flag")?;
+            assert_eq!(error.kind(), ErrorKind::UnknownArgument, "{command} {flag}");
+        }
+        new().try_get_matches_from(["sshpod", "ssh-config", "demo", "--forward-agent"])?;
         Ok(())
     }
 

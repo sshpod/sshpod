@@ -97,6 +97,19 @@ case "$1" in
                     exit 0 ;;
                 esac
                 test -z "${INSPECT_HANG:-}" || exec sleep 30
+                case "$4" in *AgentSources*)
+                    printf '{"AgentSources":['
+                    if [ -f "$container/source" ]; then printf '"%s",' "$(cat "$container/source")"; fi
+                    printf 'null]}'
+                    exit 0;;
+                esac
+                # Podman projects only the labels the requested template names.
+                generation_label=
+                case "$4" in *'"sshpod.agent-generation"'*)
+                    if [ -f "$container/generation" ]; then
+                        generation_label=$(printf ',"sshpod.agent-generation":"%s"' "$(cat "$container/generation")")
+                    fi ;;
+                esac
                 case "$5" in sshpod-previous-*) befall_all backup ;; esac
                 [ -z "$started" ] || started=$(printf ',"StartedAt":"%s"' "$started")
                 # Containers from before fingerprints carry no such label.
@@ -114,9 +127,9 @@ case "$1" in
                 [ ! -f "$container/workspace" ] || owner=$(cat "$container/workspace")
                 provider=$TARGET
                 [ ! -f "$container/provider" ] || provider=$(cat "$container/provider")
-                printf '[{"Id":"%s","State":{"Status":"%s"%s},"Config":{"Labels":{"sshpod.managed":"true","sshpod.provider":"%s","sshpod.workspace":"%s",%s"sshpod.image-metadata":"%s","sshpod.user-mapping":"%s","sshpod.rebuild":"%s"}}}]' \
+                printf '[{"Id":"%s","State":{"Status":"%s"%s},"Config":{"Labels":{"sshpod.managed":"true","sshpod.provider":"%s","sshpod.workspace":"%s",%s"sshpod.image-metadata":"%s","sshpod.user-mapping":"%s","sshpod.rebuild":"%s"%s}}}]' \
                     "${container##*/}" "$(cat "$container/state")" "$started" "$provider" "$owner" \
-                    "$fingerprint$identity" "$(cat "$container/metadata-record")" "$(cat "$container/mapping-record")" "$(cat "$container/token")"
+                    "$fingerprint$identity" "$(cat "$container/metadata-record")" "$(cat "$container/mapping-record")" "$(cat "$container/token")" "$generation_label"
                 ;;
             *) exit 96 ;;
         esac ;;
@@ -138,6 +151,9 @@ case "$1" in
         if [ -f image-feature-runtime ]; then
             cp image-feature-runtime "$container/feature-runtime"
         fi
+        if [ -f image-agent-generation ]; then
+            cp image-agent-generation "$container/generation"
+        fi
         for arg do
             case "$arg" in
                 sshpod.subdir-identity=*) printf '%s' "${arg#*=}" > "$container/subdir-identity" ;;
@@ -148,6 +164,9 @@ case "$1" in
                 sshpod.feature-runtime=*) printf '%s' "${arg#*=}" > "$container/feature-runtime" ;;
                 sshpod.workspace=*) printf '%s' "${arg#*=}" > "$container/workspace" ;;
                 sshpod.provider=*) printf '%s' "${arg#*=}" > "$container/provider" ;;
+                sshpod.agent-generation=*) printf '%s' "${arg#*=}" > "$container/generation" ;;
+                type=bind,source=*,target=/run/sshpod-agent|type=bind,source=*,target=/run/sshpod-agent,*)
+                    src=${arg#type=bind,source=}; printf %s "${src%%,*}" > "$container/source" ;;
             esac
         done
         echo created > "$container/state"

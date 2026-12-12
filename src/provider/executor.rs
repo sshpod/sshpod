@@ -734,7 +734,7 @@ fn diagnostic(output: &CommandOutput) -> &str {
     }
 }
 
-fn shell_join(program: &str, args: &[String]) -> String {
+pub(super) fn shell_join(program: &str, args: &[String]) -> String {
     std::iter::once(program)
         .chain(args.iter().map(String::as_str))
         .map(shell_quote)

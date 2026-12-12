@@ -23,6 +23,7 @@ use crate::{
 /// settings are read when a command starts and need no replacement.
 pub(super) struct CreationPlan<'a> {
     project: &'a Project,
+    pub(super) forward_agent: bool,
     image: Image,
     features: Option<super::features::FeaturePlan<'a>>,
     pub(super) mounts: Vec<String>,
@@ -336,6 +337,7 @@ impl<'a> CreationPlan<'a> {
         let hooks = &config.lifecycle;
         Ok(Self {
             project,
+            forward_agent: false,
             image,
             features,
             mounts,
@@ -488,8 +490,15 @@ impl<'a> CreationPlan<'a> {
         workspace: &str,
         image: &podman::PreparedImage,
         fingerprint: &str,
-        rebuild_token: Option<&str>,
+        options: CreationOptions<'_>,
     ) -> Result<podman::ManagedContainer> {
+        let CreationOptions {
+            rebuild_token,
+            inventory,
+        } = options;
+        // Feature metadata and runArgs reject mount options at parse time.
+        // These resolved mounts are the repository mounts that reach create.
+        super::agent::validate_mounts(&self.mounts)?;
         let runtime = self.effective_runtime();
         let mut environment = self.environment.clone();
         let namespace = runtime.user_namespace().map(|namespace| match namespace {
@@ -506,72 +515,81 @@ impl<'a> CreationPlan<'a> {
         if !published_ports.is_empty() {
             super::publish::require_local_engine(executor)?;
         }
+        let agent = self
+            .forward_agent
+            .then(|| super::agent::create(executor, inventory))
+            .transpose()?;
         // Accepted limit: another process can replace a path between this last
         // verification and Podman's own bind resolution: the bind source passed
         // to Podman is still a pathname, not an open directory descriptor.
-        self.project.reverify_root(executor)?;
-        let id = podman::create(
-            executor,
-            &podman::ContainerSpec {
-                name,
-                workspace,
-                provider: executor.provider_name(),
-                image: &image.id,
-                command: self.command,
-                image_user: image.metadata.remote_user.as_deref(),
-                mapping: self
-                    .mapping
-                    .as_ref()
-                    .context("missing user mapping decision")?,
-                fingerprint,
-                subdir_identity: self.project.subdir_identity()?.as_deref(),
-                rebuild_token,
-                folder: &self.folder,
-                mounts: &self.mounts,
-                environment: &environment,
-                user: self.user,
-                user_namespace: namespace,
-                init: runtime.init(),
-                security_options: &runtime
-                    .security_options()
-                    .iter()
-                    .map(|option| option.as_str())
-                    .collect::<Vec<_>>(),
-                cap_add: runtime.cap_add(),
-                raw_run_args: runtime.raw_run_args(),
-                features: self.with_features.as_ref().map(|(features, _)| features),
-                network_mode: runtime.network_mode().map(|mode| match mode {
-                    devcontainer::NetworkMode::Host => podman::NetworkMode::Host,
-                }),
-                published_ports: &published_ports,
-            },
-        )
-        .inspect_err(|_| logs::record_failure("Podman could not create the workspace container"))
-        .map_err(|error| {
-            let failure = if rebuild_token.is_some() {
-                super::publish::Failure::Rebuild
-            } else {
-                super::publish::Failure::Create
-            };
-            super::publish::advise(
-                error,
-                &self.runtime,
-                failure,
-                workspace,
-                executor.provider_name(),
+        let id = self.project.reverify_root(executor).and_then(|()| {
+            podman::create(
+                executor,
+                &podman::ContainerSpec {
+                    name,
+                    workspace,
+                    provider: executor.provider_name(),
+                    image: &image.id,
+                    command: self.command,
+                    image_user: image.metadata.remote_user.as_deref(),
+                    mapping: self
+                        .mapping
+                        .as_ref()
+                        .context("missing user mapping decision")?,
+                    fingerprint,
+                    subdir_identity: self.project.subdir_identity()?.as_deref(),
+                    rebuild_token,
+                    agent: agent.as_ref().map(|generation| podman::AgentMount {
+                        generation: generation.name(),
+                        source: generation.directory(),
+                        relabel: generation.relabel(),
+                    }),
+                    folder: &self.folder,
+                    mounts: &self.mounts,
+                    environment: &environment,
+                    user: self.user,
+                    user_namespace: namespace,
+                    init: runtime.init(),
+                    security_options: &runtime
+                        .security_options()
+                        .iter()
+                        .map(|option| option.as_str())
+                        .collect::<Vec<_>>(),
+                    cap_add: runtime.cap_add(),
+                    raw_run_args: runtime.raw_run_args(),
+                    features: self.with_features.as_ref().map(|(features, _)| features),
+                    network_mode: runtime.network_mode().map(|mode| match mode {
+                        devcontainer::NetworkMode::Host => podman::NetworkMode::Host,
+                    }),
+                    published_ports: &published_ports,
+                },
             )
-        })?;
-        let created = match rebuild_token {
-            Some(token) => podman::staged_container(executor, name, workspace, token)?,
-            None => podman::managed_container(executor, name, workspace)?,
-        }
-        .filter(|created| created.id == id)
-        .with_context(|| {
-            format!(
-                "container name {name} on provider {:?} does not refer to the container {id} that Podman reported creating; refusing to alter either",
-                executor.provider_name()
-            )
-        })?;
+            .inspect_err(|_| {
+                logs::record_failure("Podman could not create the workspace container");
+            })
+            .map_err(|error| {
+                let failure = if rebuild_token.is_some() {
+                    super::publish::Failure::Rebuild
+                } else {
+                    super::publish::Failure::Create
+                };
+                super::publish::advise(
+                    error,
+                    &self.runtime,
+                    failure,
+                    workspace,
+                    executor.provider_name(),
+                )
+            })
+        });
+        // A failed cleanup must not replace the creation error.
+        let id = match &agent {
+            Some(generation) => {
+                id.map_err(|error| super::agent::discard(executor, generation, inventory, error))?
+            }
+            None => id?,
+        };
+        let created = claim_created(executor, name, workspace, rebuild_token, &id)?;
         if !published_ports.is_empty() {
             super::publish::verify_created(executor, &created.id)?;
         }
@@ -663,6 +681,34 @@ pub(super) fn container_command(
     } else {
         podman::ContainerCommand::Override
     }
+}
+
+/// The container `name` refers to, only if it is the one Podman reported
+/// creating as `id`: owned by this target and, during a rebuild, labeled
+/// with this transaction's token.
+fn claim_created(
+    executor: &Executor,
+    name: &str,
+    workspace: &str,
+    rebuild_token: Option<&str>,
+    id: &str,
+) -> Result<podman::ManagedContainer> {
+    match rebuild_token {
+        Some(token) => podman::staged_container(executor, name, workspace, token)?,
+        None => podman::managed_container(executor, name, workspace)?,
+    }
+    .filter(|created| created.id == id)
+    .with_context(|| {
+        format!(
+            "container name {name} on provider {:?} does not refer to the container {id} that Podman reported creating; refusing to alter either",
+            executor.provider_name()
+        )
+    })
+}
+
+pub(super) struct CreationOptions<'a> {
+    pub(super) rebuild_token: Option<&'a str>,
+    pub(super) inventory: &'a mut super::agent::Recorder<'a>,
 }
 
 fn dockerfile_checksum(executor: &Executor, file: &str) -> Result<String> {

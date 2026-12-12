@@ -105,6 +105,7 @@ fn status(name: &str, provider: Option<&str>) -> Result<Value> {
         "user_mapping": state.identity.mapping,
         "remote_user_source": state.identity.source,
         "image_metadata": state.identity.metadata.unwrap_or("unavailable"),
+        "agent_mount": state.agent_mount,
     }))
 }
 

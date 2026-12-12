@@ -70,10 +70,22 @@ pub(crate) struct Workspace {
     pub(crate) targets: BTreeMap<String, WorkspaceTarget>,
 }
 
+/// An agent directory sshpod created for a target, recorded where it was
+/// created so cleanup still finds it after the runtime directory changes.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AgentGeneration {
+    pub(crate) name: String,
+    pub(crate) directory: String,
+}
+
 /// Source used for a workspace on one provider.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkspaceTarget {
+    // Cleanup inventory, never authority to attach a session.
+    #[serde(skip)]
+    pub(crate) agent_generations: Vec<AgentGeneration>,
     pub(crate) source: String,
     #[serde(default, rename = "gitRef", skip_serializing)]
     pub(crate) git_ref: Option<String>,
@@ -407,6 +419,7 @@ impl Config {
         self.providers.insert(
             name.to_owned(),
             ProviderConfig {
+                forward_agent: false,
                 transport: provider,
                 allow: AllowList::new(),
             },

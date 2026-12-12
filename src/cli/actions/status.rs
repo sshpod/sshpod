@@ -82,6 +82,14 @@ pub fn execute(workspace: &str, provider: Option<&str>) -> Result<()> {
             "Recorded raw run args",
             raw_run_args.as_str(),
         )))
+        .chain(std::iter::once((
+            "Agent mount",
+            match status.agent_mount {
+                Some(true) => "present",
+                Some(false) => "absent",
+                None => "unavailable",
+            },
+        )))
         .chain(std::iter::once(("Security options", security.as_str())))
         .chain(std::iter::once((
             "Network mode",

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::{
+    agent::Policy,
     container, logs,
     project::{InvalidConfiguration, load_session_project},
     resolve_configured_target, resolved_remote_environment, substituted_workspace_folder,
@@ -8,11 +9,11 @@ use super::{
 };
 use crate::{
     config::Store,
-    devcontainer::LifecycleCommand,
+    devcontainer::{ContainerSource, LifecycleCommand},
     identity::Mapping,
     podman::{self, ShellMode},
     progress,
-    provider::{BoundEnvironment, Executor, Provider, validate_name},
+    provider::{BoundEnvironment, Executor, Provider, agent::Lease, validate_name},
 };
 use anyhow::{Context, Result, bail, ensure};
 
@@ -89,13 +90,32 @@ impl SessionMode {
     }
 }
 
+/// Compose workspaces refuse an explicit request and drop a provider default;
+/// otherwise an explicit `SSH_AUTH_SOCK` conflicts with forwarding.
+fn session_policy(policy: Policy, compose: bool, explicit_env: bool) -> Result<Policy> {
+    if compose {
+        policy.compose()?;
+        return Ok(Policy::Off);
+    }
+    policy.check_env(explicit_env)?;
+    Ok(policy)
+}
+
 pub(crate) fn enter(
     store: &Store,
     workspace: &str,
     provider: Option<&str>,
     command: Option<&[String]>,
 ) -> Result<()> {
-    enter_with_environment(store, workspace, provider, command, BTreeMap::new(), None)
+    enter_with_environment(
+        store,
+        workspace,
+        provider,
+        command,
+        BTreeMap::new(),
+        None,
+        None,
+    )
 }
 
 /// `started` carries what a preceding `ssh --start` read, so the session's
@@ -106,15 +126,19 @@ pub(crate) fn enter_with_environment(
     provider: Option<&str>,
     command: Option<&[String]>,
     overrides: BTreeMap<String, Option<String>>,
+    forward_agent: Option<bool>,
     started: Option<Started>,
 ) -> Result<()> {
     open_session(
         store,
         workspace,
         provider,
-        command,
-        overrides,
-        SessionMode::Ordinary,
+        SessionInput {
+            command,
+            overrides,
+            mode: SessionMode::Ordinary,
+        },
+        forward_agent,
         started,
     )
 }
@@ -128,14 +152,18 @@ pub(crate) fn enter_recoverable(
     provider: Option<&str>,
     command: Option<&[String]>,
     overrides: BTreeMap<String, Option<String>>,
+    forward_agent: Option<bool>,
 ) -> Result<()> {
     open_session(
         store,
         workspace,
         provider,
-        command,
-        overrides,
-        SessionMode::Recoverable,
+        SessionInput {
+            command,
+            overrides,
+            mode: SessionMode::Recoverable,
+        },
+        forward_agent,
         None,
     )
 }
@@ -151,13 +179,16 @@ pub(crate) fn enter_ssh_relay(
         store,
         workspace,
         provider,
-        Some(command),
-        BTreeMap::new(),
-        if probe {
-            SessionMode::SshRelayProbe
-        } else {
-            SessionMode::SshRelay
+        SessionInput {
+            command: Some(command),
+            overrides: BTreeMap::new(),
+            mode: if probe {
+                SessionMode::SshRelayProbe
+            } else {
+                SessionMode::SshRelay
+            },
         },
+        None,
         None,
     )
 }
@@ -166,14 +197,17 @@ fn open_session(
     store: &Store,
     workspace: &str,
     provider: Option<&str>,
-    command: Option<&[String]>,
-    overrides: BTreeMap<String, Option<String>>,
-    mode: SessionMode,
+    input: SessionInput<'_>,
+    forward_agent: Option<bool>,
     started: Option<Started>,
 ) -> Result<()> {
     validate_name(workspace, "workspace")?;
+    let mode = input.mode;
     let settings = store.load()?;
-    let target = resolve_configured_target(&settings, workspace, provider)?;
+    let mut target = resolve_configured_target(&settings, workspace, provider)?;
+    if !mode.relays() {
+        target.agent = Policy::resolve(&settings, &target.provider_name, forward_agent);
+    }
     super::rebuild::require_idle(&settings, workspace, &target.provider_name)?;
     let mut executor = Executor::new(&target.provider_name, &target.provider);
     let mut user_environment = UserEnvCache::default();
@@ -198,16 +232,26 @@ fn open_session(
     if mode.relays() {
         podman::require_relay_network(&executor, &container)?;
     }
-    let project = match load(store, &executor, &target, workspace, mode)? {
+    let loaded = load(store, &executor, &target, workspace, mode)?;
+    let compose = target.is_compose
+        || container.compose_project.is_some()
+        || matches!(&loaded, Loaded::Valid(project)
+            if matches!(project.config().source, ContainerSource::Compose(_)));
+    target.agent = session_policy(
+        target.agent,
+        compose,
+        input.overrides.contains_key("SSH_AUTH_SOCK"),
+    )?;
+    let project = match loaded {
         Loaded::Valid(project) => *project,
         Loaded::Invalid(invalid, timeline) => {
             return recover(
                 &executor,
                 &container,
-                target.is_compose,
+                &target,
                 &invalid,
-                command,
-                overrides,
+                input.command,
+                input.overrides,
                 RecoveryLog {
                     store,
                     workspace,
@@ -228,14 +272,10 @@ fn open_session(
     run_session(
         &executor,
         workspace,
-        target.is_compose,
+        &target,
         container,
         &project,
-        SessionInput {
-            command,
-            overrides,
-            mode,
-        },
+        input,
         &mut user_environment,
     )
 }
@@ -249,7 +289,7 @@ struct SessionInput<'a> {
 fn run_session(
     executor: &Executor,
     workspace: &str,
-    compose: bool,
+    target: &super::ResolvedTarget,
     container: podman::ManagedContainer,
     project: &super::Project,
     input: SessionInput<'_>,
@@ -265,10 +305,22 @@ fn run_session(
     let user = super::mapping::session_user(
         project,
         &container,
-        compose,
+        target.is_compose,
         workspace,
         executor.provider_name(),
     )?;
+    let generation = target.agent.generation(executor, &container)?;
+    let start_lease = || {
+        generation
+            .as_ref()
+            .map(|generation| Lease::start(executor, generation))
+            .transpose()
+    };
+    let mut lease = if target.agent == Policy::Explicit {
+        start_lease()?
+    } else {
+        None
+    };
     let folder = match container.folder {
         Some(folder) => folder,
         None => substituted_workspace_folder(executor, config, source, workspace)?,
@@ -281,6 +333,12 @@ fn run_session(
         &folder,
         workspace,
     )?;
+    if !mode.relays() {
+        session.insert(
+            "SSH_AUTH_SOCK".into(),
+            lease.as_ref().map(|lease| lease.socket.clone()),
+        );
+    }
     session.extend(overrides);
     let session = user_env::without_markers(session);
     let probe = ProbeTarget {
@@ -298,7 +356,7 @@ fn run_session(
     if ordinary && !private && command.is_some() {
         user_env::skip_for_ssh_exec(probe.setting, executor.provider_name());
     }
-    let env = if ordinary && private {
+    let mut env = if ordinary && private {
         user_env::effective_environment(user_environment.snapshot(&probe)?, &session)
     } else {
         user_env::effective_environment(None, &session)
@@ -317,6 +375,17 @@ fn run_session(
         )?;
         &shell
     };
+    // Unsetting SSH_AUTH_SOCK alone cannot hide a live socket in the mount.
+    if target.agent == Policy::Provider {
+        lease = start_lease()?;
+        env.insert(
+            "SSH_AUTH_SOCK".into(),
+            lease.as_ref().map(|lease| lease.socket.clone()),
+        );
+    }
+    if let Some(lease) = &mut lease {
+        lease.inherit()?;
+    }
     podman::session(
         executor,
         &container.id,
@@ -387,13 +456,14 @@ struct RecoveryLog<'a> {
 fn recover(
     executor: &Executor,
     container: &podman::ManagedContainer,
-    compose: bool,
+    target: &super::ResolvedTarget,
     invalid: &InvalidConfiguration,
     command: Option<&[String]>,
     overrides: BTreeMap<String, Option<String>>,
     mut log: RecoveryLog<'_>,
 ) -> Result<()> {
     let summary = invalid.summary();
+    let compose = target.is_compose;
     // The container's default user may be root and image metadata alone may
     // be stale, so neither stands in for the recorded session identity.
     // sshpod never maps a Compose service's user, so a mapping label on its
@@ -418,15 +488,29 @@ fn recover(
             "{summary}; cannot recover: the workspace folder of this container is unknown; repair the configuration from the provider or rebuild"
         );
     };
+    // A recovery session runs no hooks, so the lease may start at once.
+    let mut lease = target
+        .agent
+        .generation(executor, container)?
+        .map(|generation| Lease::start(executor, &generation))
+        .transpose()?;
+    let mut session = BTreeMap::from([(
+        "SSH_AUTH_SOCK".to_owned(),
+        lease.as_ref().map(|lease| lease.socket.clone()),
+    )]);
+    session.extend(overrides);
     let notice = format!(
         "Recovery session: {summary}; running as {user} in the recorded workspace folder without remoteUser, remoteEnv, userEnvProbe, or postAttachCommand"
     );
     log.timeline.notice(&notice);
     logs::save_or_warn(log.store, log.workspace, log.provider, &log.timeline);
     progress::announce(format_args!("{notice}"));
-    let env = user_env::effective_environment(None, &user_env::without_markers(overrides));
+    let env = user_env::effective_environment(None, &user_env::without_markers(session));
     podman::warn_exposed(podman::assigned_environment(&env));
     let shell = interactive_shell(None);
+    if let Some(lease) = &mut lease {
+        lease.inherit()?;
+    }
     podman::session(
         executor,
         &container.id,

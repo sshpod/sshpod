@@ -152,6 +152,13 @@ impl<'a> Checkpoint<'a> {
         self.target()?.pending_hook = next;
         self.commit()
     }
+
+    /// Save a generation record change at once, so `delete` can remove a
+    /// directory even after an interrupted creation.
+    fn update_generations(&mut self, change: &super::agent::Inventory<'_>) -> Result<()> {
+        change.apply(&mut self.target()?.agent_generations);
+        self.commit()
+    }
 }
 /// The container a startup found, which decides whether it creates or resumes.
 #[derive(Clone, Copy)]
@@ -215,6 +222,7 @@ fn ensure_adoptable(
 /// Identity and personal setup for a container lifecycle run.
 #[derive(Clone, Copy)]
 pub(super) struct HookTarget<'a> {
+    pub(super) generation: Option<&'a crate::provider::agent::Generation>,
     pub(super) id: &'a str,
     pub(super) user: Option<&'a str>,
     pub(super) workspace: &'a str,
@@ -234,6 +242,7 @@ pub(super) fn finish_hooks(
     mut save: impl FnMut(Option<Hook>) -> Result<()>,
 ) -> Result<()> {
     let HookTarget {
+        generation,
         id,
         user,
         workspace,
@@ -241,7 +250,7 @@ pub(super) fn finish_hooks(
         dotfiles,
     } = target;
     let config = project.config();
-    let remote = user_env::without_markers(resolved_remote_environment(
+    let mut remote = user_env::without_markers(resolved_remote_environment(
         executor,
         id,
         &config.environment.remote,
@@ -249,6 +258,8 @@ pub(super) fn finish_hooks(
         folder,
         workspace,
     )?);
+    remote.insert("SSH_AUTH_SOCK".into(), None);
+    let mut lease = None;
     let probe = ProbeTarget {
         executor,
         container: id,
@@ -296,6 +307,14 @@ pub(super) fn finish_hooks(
                 None,
             ),
         };
+        if command.is_some()
+            && lease.is_none()
+            && let Some(generation) = generation
+        {
+            let active = crate::provider::agent::Lease::start(executor, generation)?;
+            remote.insert("SSH_AUTH_SOCK".into(), Some(active.socket.clone()));
+            lease = Some(active);
+        }
         if command.is_some_and(lifecycle::launches_command) {
             let environment = user_env::hook_environment(user_environment, &probe, &remote, stage)?;
             if !warned {
@@ -391,6 +410,7 @@ pub(super) fn start_project(
     project: &Project,
     approval: &super::runtime_policy::RuntimeApproval,
     user_environment: &mut UserEnvCache,
+    agent: super::agent::Policy,
 ) -> Result<UpResult> {
     let (workspace, provider) = (checkpoint.workspace, checkpoint.provider);
     let config = project.config();
@@ -413,6 +433,8 @@ pub(super) fn start_project(
         current.as_ref(),
         &name,
     )?;
+    // The agent mount is not a fingerprint input, so it never causes drift.
+    plan.forward_agent = agent != super::agent::Policy::Off;
     let legacy = current.as_ref().is_some_and(|c| c.fingerprint.is_none());
     let target = checkpoint.target()?;
     let selection_changed = target.devcontainer.as_deref() != Some(project.config_path());
@@ -420,22 +442,11 @@ pub(super) fn start_project(
         target.devcontainer = Some(project.config_path().to_owned());
     }
     let mut next = target.pending_hook;
+    let existing_container = current.is_some();
     let (container, operation, user, sample) = if let Some(existing) = current {
         if existing.is_stopped() {
-            // initializeCommand may have changed the provider's engine.
-            publish::check_engine(executor, &plan.runtime)?;
             next = next.or(Some(Hook::PostStart));
-            checkpoint.save(next)?;
-            let sample = start_container(executor, &existing.id, plan.command, Logs::Retained)
-                .map_err(|error| {
-                    publish::advise(
-                        error,
-                        &plan.runtime,
-                        Failure::StartRetained,
-                        workspace,
-                        provider,
-                    )
-                })?;
+            let sample = restart_stopped(checkpoint, executor, &plan, &existing, next)?;
             (existing, "started", existing_user, sample)
         } else {
             ensure!(
@@ -456,11 +467,13 @@ pub(super) fn start_project(
             create_container(checkpoint, executor, project, &mut plan, &name, approval)?;
         (created, "created and started", user, sample)
     };
+    let generation = agent.hook_generation(executor, &container, existing_container)?;
     let dotfiles = checkpoint.dotfiles();
     let hooks = finish_hooks(
         executor,
         project,
         HookTarget {
+            generation: generation.as_ref(),
             id: &container.id,
             user: user.as_deref(),
             workspace,
@@ -489,6 +502,31 @@ pub(super) fn start_project(
     })
 }
 
+/// Start a stopped container, saving the pending hook checkpoint first and
+/// restoring the agent directory its bind needs.
+fn restart_stopped(
+    checkpoint: &mut Checkpoint<'_>,
+    executor: &Executor,
+    plan: &CreationPlan<'_>,
+    existing: &podman::ManagedContainer,
+    next: Option<Hook>,
+) -> Result<Option<Sample>> {
+    let (workspace, provider) = (checkpoint.workspace, checkpoint.provider);
+    // initializeCommand may have changed the provider's engine.
+    publish::check_engine(executor, &plan.runtime)?;
+    checkpoint.save(next)?;
+    super::agent::ensure_mount_source(executor, existing, &checkpoint.target()?.agent_generations)?;
+    start_container(executor, &existing.id, plan.command, Logs::Retained).map_err(|error| {
+        publish::advise(
+            error,
+            &plan.runtime,
+            Failure::StartRetained,
+            workspace,
+            provider,
+        )
+    })
+}
+
 /// Create and start a new container, saving the `onCreateCommand`
 /// checkpoint first so an interrupted creation reruns every hook.
 fn create_container(
@@ -503,7 +541,11 @@ fn create_container(
     let image = plan.prepare(executor, project, approval)?;
     let fingerprint = plan.fingerprint()?;
     checkpoint.save(Some(Hook::OnCreate))?;
-    let created = plan.create(executor, name, workspace, &image, &fingerprint, None)?;
+    let options = super::plan::CreationOptions {
+        rebuild_token: None,
+        inventory: &mut |change| checkpoint.update_generations(&change),
+    };
+    let created = plan.create(executor, name, workspace, &image, &fingerprint, options)?;
     plan.verify_record(&created)?;
     let user = super::mapping::session_user(project, &created, false, workspace, provider)?;
     report_metadata(&image, project, created.image_metadata.as_deref());

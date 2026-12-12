@@ -201,6 +201,68 @@ pub(super) fn succeeded(output: Output) -> Result<String> {
 }
 
 #[test]
+fn compose_attach_and_exec_keep_custom_socket_after_one_default_warning() -> Result<()> {
+    let f = fixture()?;
+    let settings = f.0.join("sshpod/config.yaml");
+    fs::write(
+        &settings,
+        fs::read_to_string(&settings)?
+            .replace("type: local", "type: local\n    forwardAgent: true"),
+    )?;
+    let explicit_up = workspace_command(&f, "local", "up", &["--forward-agent"])?;
+    assert!(!explicit_up.status.success());
+    assert!(String::from_utf8(explicit_up.stderr)?.contains("is not supported for Compose"));
+    assert!(!f.0.join("compose-events").exists());
+    let default_up = workspace_command(&f, "local", "up", &[])?;
+    assert_eq!(
+        String::from_utf8_lossy(&default_up.stderr)
+            .matches("is not supported for Compose")
+            .count(),
+        1
+    );
+    assert!(succeeded(default_up)?.contains("created and started"));
+    let rebuild = workspace_command(&f, "local", "rebuild", &["--forward-agent"])?;
+    assert!(!rebuild.status.success());
+    assert!(String::from_utf8(rebuild.stderr)?.contains("Compose"));
+    let podman = f.0.join("custom podman");
+    script(
+        &podman,
+        &fs::read_to_string(&podman)?.replace(
+            "cd \"$HOME/project\"",
+            r#"if [ "$2" = -i ]; then
+            printf '%s\n' "$@"
+            previous=
+            for arg do [ "$previous" != --env-file ] || cat "$arg"; previous=$arg; done
+            exit 0
+        fi
+        cd "$HOME/project""#,
+        ),
+    )?;
+    for (action, args) in [
+        ("ssh", &["--start", "--env", "SSH_AUTH_SOCK=/custom"][..]),
+        ("exec", &["--env", "SSH_AUTH_SOCK=/custom", "--", "true"]),
+    ] {
+        let output = workspace_command(&f, "local", action, args)?;
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr)
+                .matches("is not supported for Compose")
+                .count(),
+            1
+        );
+        assert!(
+            succeeded(output)?
+                .lines()
+                .any(|arg| arg == "SSH_AUTH_SOCK=/custom")
+        );
+        let output =
+            workspace_command(&f, "local", action, &[&["--forward-agent"], args].concat())?;
+        assert!(!output.status.success());
+        assert!(String::from_utf8(output.stderr)?.contains("is not supported for Compose"));
+    }
+    Ok(())
+}
+
+#[test]
 fn starts_stops_and_deletes_the_stack_on_both_providers() -> Result<()> {
     for target in ["local", "remote"] {
         let f = fixture()?;

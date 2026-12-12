@@ -12,12 +12,19 @@ use crate::provider::{Provider, default_local_podman, default_ssh_podman};
 pub(crate) struct ProviderConfig {
     pub(crate) transport: Provider,
     pub(crate) allow: AllowList,
+    pub(crate) forward_agent: bool,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum StoredProvider {
     Local {
+        #[serde(
+            default,
+            rename = "forwardAgent",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        forward_agent: bool,
         #[serde(
             default = "default_local_podman",
             skip_serializing_if = "local_default"
@@ -31,6 +38,12 @@ enum StoredProvider {
         allow: AllowList,
     },
     Ssh {
+        #[serde(
+            default,
+            rename = "forwardAgent",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        forward_agent: bool,
         host: String,
         #[serde(default = "default_ssh_podman", skip_serializing_if = "ssh_default")]
         podman: String,
@@ -56,16 +69,23 @@ fn ssh_default(value: &str) -> bool {
 impl From<StoredProvider> for ProviderConfig {
     fn from(value: StoredProvider) -> Self {
         match value {
-            StoredProvider::Local { podman, allow } => Self {
+            StoredProvider::Local {
+                podman,
+                allow,
+                forward_agent,
+            } => Self {
+                forward_agent,
                 transport: Provider::Local { podman },
                 allow,
             },
             StoredProvider::Ssh {
+                forward_agent,
                 host,
                 podman,
                 ssh_args,
                 allow,
             } => Self {
+                forward_agent,
                 transport: Provider::Ssh {
                     host,
                     podman,
@@ -81,6 +101,7 @@ impl From<ProviderConfig> for StoredProvider {
     fn from(value: ProviderConfig) -> Self {
         match value.transport {
             Provider::Local { podman } => Self::Local {
+                forward_agent: value.forward_agent,
                 podman,
                 allow: value.allow,
             },
@@ -89,6 +110,7 @@ impl From<ProviderConfig> for StoredProvider {
                 podman,
                 ssh_args,
             } => Self::Ssh {
+                forward_agent: value.forward_agent,
                 host,
                 podman,
                 ssh_args,

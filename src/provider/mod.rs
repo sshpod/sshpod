@@ -1,3 +1,4 @@
+pub(crate) mod agent;
 mod diagnostics;
 mod directory;
 mod environment;
@@ -143,6 +144,8 @@ fn validate_ssh_args(args: &[String]) -> Result<()> {
                     "ConnectionAttempts",
                     "IdentitiesOnly",
                     "IdentityFile",
+                    "IdentityAgent",
+                    "ControlPath",
                     "HostKeyAlias",
                     "ProxyJump",
                     "StrictHostKeyChecking",

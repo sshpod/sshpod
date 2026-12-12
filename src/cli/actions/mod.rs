@@ -22,6 +22,12 @@ pub mod up;
 /// An operation selected through the command-line interface.
 #[derive(Debug, Eq, PartialEq)]
 pub enum Action {
+    /// Serve one invocation's filtered agent connections.
+    #[doc(hidden)]
+    AgentRelay(std::path::PathBuf, bool),
+    /// Preserve the lifetime pipe for foreground clients that close inherited descriptors.
+    #[doc(hidden)]
+    AgentLifetime(u32),
     /// Show configured workspaces and their observed state.
     List,
     /// Check a Dev Container in the current checkout.
@@ -35,6 +41,8 @@ pub enum Action {
     Json(json::Inspection),
     /// Start one workspace target.
     Up {
+        /// Override the provider's agent forwarding preference.
+        forward_agent: Option<bool>,
         /// Logical workspace name.
         workspace: String,
         /// Explicit provider selection, when supplied.
@@ -59,6 +67,8 @@ pub enum Action {
     },
     /// Replace a managed workspace container.
     Rebuild {
+        /// Override the provider's agent forwarding preference.
+        forward_agent: Option<bool>,
         /// Logical workspace name.
         workspace: String,
         /// Explicit provider selection, when supplied.

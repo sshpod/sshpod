@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    model::{ComposeState, Config, Dotfiles, Hook, WorkspaceTarget},
+    model::{AgentGeneration, ComposeState, Config, Dotfiles, Hook, WorkspaceTarget},
     subdir::WorkspaceSubdir,
 };
 
@@ -14,6 +14,8 @@ pub(super) type TargetOptions = BTreeMap<String, BTreeMap<String, TargetExtensio
 #[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct TargetExtension {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    agent_generations: Vec<AgentGeneration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     git_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,6 +90,7 @@ impl Config {
 impl TargetExtension {
     fn from_target(target: &WorkspaceTarget) -> Self {
         Self {
+            agent_generations: target.agent_generations.clone(),
             git_ref: target.git_ref.clone(),
             dotfiles: target.dotfiles.clone(),
             inherit_dotfiles: target.inherit_dotfiles,
@@ -101,6 +104,7 @@ impl TargetExtension {
     }
 
     fn apply(self, target: &mut WorkspaceTarget) {
+        target.agent_generations = self.agent_generations;
         // Inline values were accepted by earlier development builds and can
         // still be supplied as explicit overrides by an operator.
         target.git_ref = target.git_ref.take().or(self.git_ref);

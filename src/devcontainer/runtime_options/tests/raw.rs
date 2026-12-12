@@ -393,6 +393,23 @@ fn duplicate_raw_names_and_ulimit_types_are_rejected() -> Result<()> {
 }
 
 #[test]
+fn run_args_cannot_mount_over_the_reserved_agent_directory() {
+    for (name, spec) in [
+        ("--mount", "type=tmpfs,target=/var/run/./sshpod-agent"),
+        ("--volume", "data:/run//sshpod-agent/sub:ro"),
+        ("--tmpfs", "/var/run:rw"),
+        ("-v", "data:/run:ro"),
+    ] {
+        assert!(parse(&[name, spec]).is_err(), "{name} {spec}");
+        assert!(
+            parse(&[&format!("{name}={spec}")]).is_err(),
+            "{name}={spec}"
+        );
+    }
+    assert!(parse(&["-vdata:/run/sshpod-agent"]).is_err());
+}
+
+#[test]
 fn unlisted_names_and_management_forms_remain_unknown() -> Result<()> {
     for name in [
         "--name",

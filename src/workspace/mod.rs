@@ -1,6 +1,7 @@
 //! Coordinate workspace operations across source, project, and runtime phases.
 
 mod account_mounts;
+mod agent;
 mod capacity;
 mod compatibility;
 mod compose;
@@ -98,6 +99,7 @@ pub(crate) struct DownResult {
 #[derive(Clone, Debug)]
 struct ResolvedTarget {
     is_compose: bool,
+    agent: agent::Policy,
     provider_name: String,
     provider: Provider,
     source: String,
@@ -120,6 +122,7 @@ impl ResolvedTarget {
     ) -> Self {
         Self {
             is_compose: binding.compose.is_some(),
+            agent: agent::Policy::Off,
             checkout_rivals: source::checkout_rivals(
                 config,
                 workspace,
@@ -178,6 +181,7 @@ fn load_target_project(
 
 #[derive(Clone, Copy)]
 pub(crate) struct UpRequest<'a> {
+    pub(crate) forward_agent: Option<bool>,
     pub(crate) workspace: &'a str,
     pub(crate) provider: Option<&'a str>,
     pub(crate) devcontainer: Option<&'a str>,
@@ -190,6 +194,7 @@ pub(crate) struct UpRequest<'a> {
 
 pub(crate) fn up(store: &Store, request: UpRequest<'_>) -> Result<UpResult> {
     let UpRequest {
+        forward_agent,
         workspace: workspace_name,
         provider: requested_provider,
         devcontainer: requested_devcontainer,
@@ -212,7 +217,7 @@ pub(crate) fn up(store: &Store, request: UpRequest<'_>) -> Result<UpResult> {
     if requested_provider.is_none() {
         revalidate_up_provider(&snapshot, &config, workspace_name, &provider_name)?;
     }
-    let (target, write) = resolve_up_target(
+    let (mut target, write) = resolve_up_target(
         &mut config,
         workspace_name,
         &provider_name,
@@ -224,6 +229,7 @@ pub(crate) fn up(store: &Store, request: UpRequest<'_>) -> Result<UpResult> {
         current_directory,
     )?;
 
+    target.agent = agent::Policy::resolve(&config, &target.provider_name, forward_agent);
     let approval = RuntimeApproval::for_provider(
         &config,
         store,
@@ -243,7 +249,7 @@ pub(crate) fn up(store: &Store, request: UpRequest<'_>) -> Result<UpResult> {
                 checkpoint,
                 &executor,
                 &target,
-                requested_devcontainer,
+                StartRequest::Up(requested_devcontainer),
                 &approval,
                 &mut user_env::UserEnvCache::default(),
             )
@@ -304,10 +310,13 @@ pub(crate) fn resume_for_attach(
     store: &Store,
     workspace: &str,
     provider: Option<&str>,
+    forward_agent: Option<bool>,
+    explicit_env: bool,
 ) -> Result<(String, Option<UpResult>, Started)> {
     validate_name(workspace, "workspace")?;
     // The guards drop on return, before the interactive session starts.
-    let (_guards, mut config, target) = guard_configured_target(store, workspace, provider)?;
+    let (_guards, mut config, mut target) = guard_configured_target(store, workspace, provider)?;
+    target.agent = agent::Policy::resolve(&config, &target.provider_name, forward_agent);
     let approval = RuntimeApproval::for_provider(
         &config,
         store,
@@ -322,6 +331,15 @@ pub(crate) fn resume_for_attach(
     let executor = Executor::new(&target.provider_name, &target.provider);
     let resolved = container::resolve(&executor, workspace, target.name_record())?;
     let recorded = resolved.record(binding_mut(&mut config, workspace, &target.provider_name)?);
+    let request = StartRequest::Attach {
+        explicit_env,
+        existing: resolved.current.is_some(),
+        compose: target.is_compose
+            || resolved
+                .current
+                .as_ref()
+                .is_some_and(|container| container.compose_project.is_some()),
+    };
     let running = resolved
         .current
         .as_ref()
@@ -357,7 +375,7 @@ pub(crate) fn resume_for_attach(
                             checkpoint,
                             &executor,
                             &target,
-                            None,
+                            request,
                             &approval,
                             &mut user_environment,
                         )
@@ -375,6 +393,16 @@ pub(crate) fn resume_for_attach(
             user_environment,
         },
     ))
+}
+
+#[derive(Clone, Copy)]
+enum StartRequest<'a> {
+    Up(Option<&'a str>),
+    Attach {
+        explicit_env: bool,
+        existing: bool,
+        compose: bool,
+    },
 }
 
 fn start_target(
@@ -396,7 +424,7 @@ fn start_project(
     checkpoint: &mut startup::Checkpoint<'_>,
     executor: &Executor,
     target: &ResolvedTarget,
-    requested_devcontainer: Option<&str>,
+    request: StartRequest<'_>,
     approval: &RuntimeApproval,
     user_environment: &mut user_env::UserEnvCache,
 ) -> Result<UpResult> {
@@ -414,7 +442,10 @@ fn start_project(
     let project = load_project(
         executor,
         root,
-        requested_devcontainer,
+        match request {
+            StartRequest::Up(path) => path,
+            StartRequest::Attach { .. } => None,
+        },
         target.devcontainer.as_deref(),
         workspace_name,
         selection::Prompt::Terminal,
@@ -432,14 +463,41 @@ fn start_project(
     })?;
     executor.progress(format_args!("Checking Podman availability"));
     check_podman_and_capacity(executor, &project, project.root()?)?;
+    let mut policy = target.agent;
+    if let StartRequest::Attach {
+        explicit_env,
+        existing,
+        compose,
+    } = request
+    {
+        if compose || matches!(project.config().source, ContainerSource::Compose(_)) {
+            // The subsequent session emits the single provider-default warning.
+            if policy == agent::Policy::Explicit {
+                policy.compose()?;
+            }
+            policy = agent::Policy::Off;
+        }
+        policy.check_env(explicit_env)?;
+        if existing && policy == agent::Policy::Provider {
+            policy = agent::Policy::Off;
+        }
+    }
     if let ContainerSource::Compose(compose) = &project.config().source {
+        policy.compose()?;
         return compose::start(checkpoint, executor, &project, compose, user_environment);
     }
     ensure!(
         compose_state(checkpoint.config, workspace_name, &target.provider_name).is_none(),
         "workspace is bound to a Compose project; restore its Compose configuration or delete the workspace before changing source type"
     );
-    startup::start_project(checkpoint, executor, &project, approval, user_environment)
+    startup::start_project(
+        checkpoint,
+        executor,
+        &project,
+        approval,
+        user_environment,
+        policy,
+    )
 }
 
 /// Facts ride on the Podman version check, so `up` adds no round trip. They
@@ -803,6 +861,7 @@ fn new_target(
         .then(|| naming::hashed_checkout_leaf(workspace, provider_name))
         .transpose()?;
     Ok(WorkspaceTarget {
+        agent_generations: Vec::new(),
         source,
         git_ref: request.git_ref.map(str::to_owned),
         dotfiles: None,

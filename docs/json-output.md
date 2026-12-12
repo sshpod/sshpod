@@ -18,7 +18,8 @@ sshpod doctor --output json | jq -r '.podman_version'
   `security_options`, and
   `observed_capability_additions`, `network_mode`, `recorded_raw_run_args`,
   `requested_ports`, `published_ports`, `remote_user`, `remote_user_source`,
-  `image_metadata`, `user_mapping`, `started_at`, `uptime_seconds`, and `health`.
+  `image_metadata`, `user_mapping`, `started_at`, `uptime_seconds`, `health`, and
+  `agent_mount`.
   For running containers, `started_at` is an RFC 3339 timestamp, uptime is an
   estimate based on the client clock, and `health` is Podman’s health-check
   status. These three fields are null for stopped or unavailable observations.
@@ -69,6 +70,11 @@ sshpod doctor --output json | jq -r '.podman_version'
   Podman compares capabilities against defaults to reconstruct additions, so
   an explicit default addition such as `CHOWN` may be absent. Observed
   capability additions cannot reconstruct every request or establish approval.
+- `agent_mount` reports whether the container binds the agent directory sshpod
+  recorded for it at the managed agent target (`true` or `false`), or `null`
+  when unavailable. Any other bind there, such as a repository mount, is
+  `false`. It does not identify a socket, a key, or a live
+  session. It shares the bounded inspection with the other runtime fields.
 - `network_mode` is an observed string or `null` when unavailable. Canonical
   labels are `host`, `pasta`, `slirp4netns`, `bridge`, `private`, `none`, `pod`,
   and `default`. Both `pod` and `pod:<id>` become `pod`.

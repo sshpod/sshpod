@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     process::{Pid, Signal, kill_process_group},
@@ -17,6 +17,70 @@ use rustix::{
 
 const OUTPUT_LIMIT: usize = 4096;
 
+/// Bound a helper's readiness handshake, including partial writes and EOF.
+pub(super) fn wait_ready(
+    mut stdout: std::process::ChildStdout,
+    stderr: &mut std::process::ChildStderr,
+    timeout: Duration,
+) -> Result<()> {
+    let deadline = Instant::now() + timeout;
+    let mut diagnostics = Vec::new();
+    let mut stderr_open = true;
+    let result = (|| -> Result<()> {
+        for expected in b"ready\n" {
+            loop {
+                let remaining = time_left(deadline).context("agent helper readiness timed out")?;
+                let wait = Timespec::try_from(remaining)?;
+                let mut events = [
+                    PollFd::new(&stdout, PollFlags::IN),
+                    PollFd::new(&*stderr, PollFlags::IN),
+                ];
+                let count = if stderr_open { 2 } else { 1 };
+                match poll(
+                    events.get_mut(..count).context("missing readiness pipes")?,
+                    Some(&wait),
+                ) {
+                    Ok(0) | Err(rustix::io::Errno::INTR) => continue,
+                    Err(e) => return Err(e.into()),
+                    Ok(_) => (),
+                }
+                let [output, diagnostic] = events.map(|fd| !fd.revents().is_empty());
+                if diagnostic {
+                    let mut buffer = [0; OUTPUT_LIMIT];
+                    let len = stderr.read(&mut buffer)?;
+                    stderr_open = len != 0;
+                    diagnostics.extend(
+                        buffer
+                            .iter()
+                            .take(len.min(OUTPUT_LIMIT - diagnostics.len())),
+                    );
+                }
+                if output {
+                    break;
+                }
+            }
+            let mut byte = [0];
+            stdout
+                .read_exact(&mut byte)
+                .context("agent helper exited before readiness")?;
+            ensure!(
+                byte == [*expected],
+                "unexpected agent helper readiness response"
+            );
+        }
+        Ok(())
+    })();
+    if diagnostics.is_empty() {
+        result
+    } else {
+        result.with_context(|| {
+            format!(
+                "helper stderr: {}",
+                String::from_utf8_lossy(&diagnostics).escape_debug()
+            )
+        })
+    }
+}
 /// The process group a probe's child runs in.
 #[derive(Clone, Copy)]
 pub(super) enum ProcessGroup {
@@ -509,6 +573,33 @@ mod tests {
             .context("typed limit error")?;
         assert_eq!(exceeded.status().and_then(|status| status.code()), Some(7));
         assert_eq!(error.to_string(), "probe returned too much output");
+        Ok(())
+    }
+
+    #[test]
+    fn readiness_retains_only_a_bounded_diagnostic_prefix() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use std::process::Stdio;
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "printf 'start\\033\\n%65536sEND' '' >&2"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let error = super::wait_ready(
+            child.stdout.take().context("missing stdout")?,
+            &mut child.stderr.take().context("missing stderr")?,
+            Duration::from_secs(3),
+        )
+        .err()
+        .context("accepted a helper without a readiness response")?
+        .to_string();
+        assert!(child.wait()?.success());
+        assert!(
+            error.starts_with(r"helper stderr: start\u{1b}\n"),
+            "{error}"
+        );
+        assert!(!error.contains("END"));
+        assert!(error.len() < OUTPUT_LIMIT + 64);
         Ok(())
     }
 }

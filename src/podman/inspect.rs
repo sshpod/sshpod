@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Deserialize;
@@ -40,6 +40,7 @@ struct Config {
 }
 
 pub(crate) struct ManagedContainer {
+    pub(crate) agent_generation: Option<String>,
     pub(crate) id: String,
     image: String,
     pub(crate) status: String,
@@ -114,12 +115,63 @@ pub(crate) fn staged_container(
     }
 }
 
+/// A container label the lookup reads, and the value length above which the
+/// projection omits it.
+struct Label {
+    key: &'static str,
+    limit: Option<usize>,
+}
+
+impl Label {
+    const fn any(key: &'static str) -> Self {
+        Self { key, limit: None }
+    }
+
+    const fn bounded(key: &'static str, limit: usize) -> Self {
+        Self {
+            key,
+            limit: Some(limit),
+        }
+    }
+}
+
+/// Every label `inspect` reads, in the order it destructures them. The
+/// projection is built from this list, so the parser cannot read a label the
+/// projection omits: a missing one silently reads as absent, which once
+/// disabled every agent generation on a real provider.
+const LABELS: [Label; 12] = [
+    Label::any("sshpod.managed"),
+    Label::any("sshpod.provider"),
+    Label::any("sshpod.workspace"),
+    Label::any("sshpod.folder"),
+    Label::any("sshpod.fingerprint"),
+    Label::any("sshpod.subdir-identity"),
+    Label::any("sshpod.rebuild"),
+    Label::any("com.docker.compose.project"),
+    Label::bounded("sshpod.image-metadata", 512),
+    Label::bounded("sshpod.user-mapping", 512),
+    Label::bounded("sshpod.feature-runtime", 2048),
+    Label::bounded("sshpod.agent-generation", 16),
+];
+
 // Avoid transferring the container environment and unrelated inspect data
 // over SSH for status and ownership checks.
-pub(super) const FORMAT: &str = concat!(
-    r#"[{"Id":{{json .ID}},"Image":{{json .Image}},"State":{"Status":{{json .State.Status}},"StartedAt":{{json .State.StartedAt}},"HealthStatus":{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}},"Config":{"Labels":{ "#,
-    r#"{{$sep := ""}}{{range $k, $v := .Config.Labels}}{{if or (eq $k "sshpod.managed" "sshpod.provider" "sshpod.workspace" "sshpod.folder" "sshpod.fingerprint" "sshpod.subdir-identity" "sshpod.rebuild" "com.docker.compose.project") (and (eq $k "sshpod.image-metadata" "sshpod.user-mapping") (le (len $v) 512)) (and (eq $k "sshpod.feature-runtime") (le (len $v) 2048))}}{{$sep}}{{json $k}}:{{json $v}}{{$sep = ","}}{{end}}{{end}} }}}]"#
-);
+pub(super) static FORMAT: LazyLock<String> = LazyLock::new(|| {
+    let selected: String = LABELS
+        .iter()
+        .map(|label| match label.limit {
+            None => format!(r#" (eq $k "{}")"#, label.key),
+            Some(limit) => format!(r#" (and (eq $k "{}") (le (len $v) {limit}))"#, label.key),
+        })
+        .collect();
+    [
+        r#"[{"Id":{{json .ID}},"Image":{{json .Image}},"State":{"Status":{{json .State.Status}},"StartedAt":{{json .State.StartedAt}},"HealthStatus":{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}},"Config":{"Labels":{ "#,
+        r#"{{$sep := ""}}{{range $k, $v := .Config.Labels}}{{if or"#,
+        &selected,
+        r#"}}{{$sep}}{{json $k}}:{{json $v}}{{$sep = ","}}{{end}}{{end}} }}}]"#,
+    ]
+    .concat()
+});
 
 fn inspect(
     executor: &Executor,
@@ -134,7 +186,7 @@ fn inspect(
             "container".into(),
             "inspect".into(),
             "--format".into(),
-            FORMAT.into(),
+            FORMAT.as_str().into(),
             name.into(),
         ],
         "podman container inspect",
@@ -156,17 +208,30 @@ fn inspect(
         )
     })?;
     let mut labels = inspection.config.labels.unwrap_or_default();
-    let rebuild_token = labels.remove("sshpod.rebuild");
+    let [
+        managed,
+        provider,
+        workspace_label,
+        folder,
+        fingerprint,
+        subdir_identity,
+        rebuild_token,
+        compose_project,
+        image_metadata,
+        user_mapping,
+        feature_runtime,
+        agent_generation,
+    ] = LABELS.map(|label| labels.remove(label.key));
     if token.is_some_and(|expected| rebuild_token.as_deref() != Some(expected)) {
         return Ok(ContainerLookup::Absent);
     }
     let owned = [
-        ("sshpod.managed", "true"),
-        ("sshpod.workspace", workspace),
-        ("sshpod.provider", executor.provider_name()),
+        (managed, "true"),
+        (workspace_label, workspace),
+        (provider, executor.provider_name()),
     ]
     .into_iter()
-    .all(|(key, value)| labels.get(key).is_some_and(|label| label == value));
+    .all(|(label, value)| label.as_deref() == Some(value));
     if !owned {
         return Ok(ContainerLookup::Foreign);
     }
@@ -177,24 +242,24 @@ fn inspect(
         "Podman returned an invalid state for container {name:?} on provider {:?}",
         executor.provider_name()
     );
-    let fingerprint = labels.remove("sshpod.fingerprint");
-    let compose_project = labels
-        .remove("com.docker.compose.project")
-        .filter(|s| !s.is_empty());
-    let image_metadata = labels
-        .get("sshpod.image-metadata")
+    let compose_project = compose_project.filter(|s| !s.is_empty());
+    let image_metadata = image_metadata
+        .as_deref()
         .zip(fingerprint.as_deref())
         .and_then(|(record, fp)| crate::devcontainer::image_metadata::recorded_user(record, fp))
         .map(str::to_owned);
-    let feature_runtime = labels
-        .get("sshpod.feature-runtime")
+    let feature_runtime = feature_runtime
+        .as_deref()
         .zip(fingerprint.as_deref())
         .and_then(|(record, fp)| {
             crate::devcontainer::feature_metadata::FeatureRuntime::recorded(record, fp)
         });
     Ok(ContainerLookup::Owned(Box::new(ManagedContainer {
-        mapping: labels
-            .get("sshpod.user-mapping")
+        // A claim only: callers trust it with an observed bind or a record.
+        agent_generation: agent_generation
+            .filter(|name| crate::provider::agent::valid_generation(name)),
+        mapping: user_mapping
+            .as_deref()
             .zip(fingerprint.as_deref())
             .and_then(|(label, fp)| crate::identity::Mapping::recorded(label, fp)),
         id: inspection.id,
@@ -206,10 +271,8 @@ fn inspect(
             .health_status
             .filter(|value| !value.is_empty()),
         fingerprint,
-        subdir_identity: labels.remove("sshpod.subdir-identity"),
-        folder: labels
-            .remove("sshpod.folder")
-            .filter(|folder| valid_folder(folder)),
+        subdir_identity,
+        folder: folder.filter(|folder| valid_folder(folder)),
         image_metadata,
         feature_runtime,
         rebuild_token,
@@ -446,6 +509,8 @@ pub(crate) fn network_mode(executor: &Executor, id: &str) -> Result<Option<Obser
 
 #[derive(Default)]
 pub(crate) struct RuntimeObservation {
+    pub(crate) agent_source: Option<String>,
+    pub(crate) agent_mount: Option<bool>,
     pub(crate) security_options: Option<Vec<String>>,
     pub(crate) cap_add: Option<Vec<String>>,
     pub(crate) network_mode: Option<ObservedNetworkMode>,
@@ -467,10 +532,23 @@ impl RuntimeObservation {
                 .collect::<Option<Vec<_>>>()
         };
         let label = |key| fields.get(key).and_then(serde_json::Value::as_str);
+        let (agent_mount, agent_source) = match fields
+            .get("AgentSources")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::as_slice)
+        {
+            Some([serde_json::Value::Null]) => (Some(false), None),
+            Some([serde_json::Value::String(source), serde_json::Value::Null]) => {
+                (Some(true), Some(source.clone()))
+            }
+            _ => (None, None),
+        };
         Self {
             recorded_raw_run_args: label("RawRunArgs")
                 .zip(label("Fingerprint"))
                 .and_then(|(manifest, fingerprint)| raw_run_args_manifest(manifest, fingerprint)),
+            agent_mount,
+            agent_source,
             security_options: strings("SecurityOpt"),
             userns_mode: label("UsernsMode")
                 .map(|mode| observed_userns(mode, fields.get("IDMappings"))),
@@ -495,7 +573,7 @@ pub(crate) fn runtime_observation(executor: &Executor, id: &str) -> Result<Runti
             "container".into(),
             "inspect".into(),
             "--format".into(),
-            r#"{"SecurityOpt":{{json .HostConfig.SecurityOpt}},"CapAdd":{{json .HostConfig.CapAdd}},"NetworkMode":{{json .HostConfig.NetworkMode}},"UsernsMode":{{json .HostConfig.UsernsMode}},"IDMappings":{{json .HostConfig.IDMappings}},"RawRunArgs":{{json (index .Config.Labels "sshpod.raw-run-args")}},"Fingerprint":{{json (index .Config.Labels "sshpod.fingerprint")}}}"#.into(),
+            r#"{"SecurityOpt":{{json .HostConfig.SecurityOpt}},"CapAdd":{{json .HostConfig.CapAdd}},"NetworkMode":{{json .HostConfig.NetworkMode}},"UsernsMode":{{json .HostConfig.UsernsMode}},"IDMappings":{{json .HostConfig.IDMappings}},"RawRunArgs":{{json (index .Config.Labels "sshpod.raw-run-args")}},"Fingerprint":{{json (index .Config.Labels "sshpod.fingerprint")}},"AgentSources":[{{range .Mounts}}{{if and (eq .Destination "/run/sshpod-agent") (eq .Type "bind")}}{{json .Source}},{{end}}{{end}}null]}"#.into(),
             id.into(),
         ],
     );

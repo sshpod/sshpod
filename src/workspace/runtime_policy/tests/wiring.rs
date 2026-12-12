@@ -23,6 +23,7 @@ fn rebuild_action_grants_authorize_a_constructed_runtime_request() -> Result<()>
             workspace,
             provider,
             allow,
+            ..
         } = dispatch::handler(&commands::new().try_get_matches_from(args)?)?
         else {
             anyhow::bail!("expected rebuild action");

@@ -629,6 +629,9 @@ reads follow the link, open non-blocking, and verify the opened descriptor is a
 regular file. Configuration link containment is unchanged by recovery support.
 Both providers enforce the 1 MiB read limit.
 
+Agent forwarding applies to a recovery session as to an ordinary one, using the
+container's recorded agent mount.
+
 With a configuration that loads, `--recover` changes nothing; a failure after
 the configuration has loaded is reported as usual. Recovery applies only when
 the selected configuration was read and then failed to parse or validate. A
@@ -717,9 +720,46 @@ remaining target binding.
 
 ### Git and SSH signing
 
+For a trusted standalone workspace, `sshpod up demo --forward-agent` mounts a
+dedicated directory and grants the startup hooks and dotfiles installer access
+to the client agent. Use `sshpod ssh demo --forward-agent` or
+`sshpod exec demo --forward-agent -- ssh-add -l` for subsequent sessions.
+To enable the mount and session forwarding by default, set `forwardAgent: true`
+on the provider in your user configuration. That default does **not** grant
+startup hooks, dotfiles, or `postAttachCommand` signing access, unless another
+forwarded session of the same workspace is live: its socket is visible to every
+process in the container. The shell still
+gets the agent; pass `--forward-agent` on `ssh` to grant its attach hook access
+as well. With `ssh --start`, the same explicit flag authorizes pending startup
+hooks. `--no-forward-agent` overrides the provider default.
+Sessions and hooks without a relay unset `SSH_AUTH_SOCK`, including a value
+from the image `ENV` or `remoteEnv`. To supply your own socket to a session,
+use `--no-forward-agent --env SSH_AUTH_SOCK=...`.
+Existing containers need `rebuild --forward-agent` to add the mount; rebuilding
+replaces the writable layer. `status` reports the mount only when it is the
+directory sshpod recorded for the container.
+
+**This is not process isolation.** The relay permits only listing keys and
+signing, but *any* process in the container can request signatures while a
+forwarded session is live. Keys added with destination constraints
+(`ssh-add -h`) sign anything through the relay, which connects to your agent
+as a local client. Opting out does not revoke another session.
+Repository bind mounts can already expose host paths, including agent and
+runtime directories; sshpod does not yet restrict those sources. On SELinux
+hosts sshpod privately relabels the generation, never adds `label=disable`,
+and cannot override host policy denying socket connections. This has not
+been live-tested on an enforcing host. After logout or reboot, sshpod restores
+missing generation directories before restart. It relies on the container's
+`relabel=private` mount option rather than changing labels itself. It restores
+the directory recorded at creation; if that runtime directory no longer exists,
+restore it or replace the container with `rebuild`. If the
+runtime does not reapply the private label on start and access is denied,
+use `rebuild --forward-agent` to apply it at creation (this replaces the
+writable layer). See `docs/openssh.md` for prerequisites.
+
 sshpod leaves host and container Git configuration under your control. It
 does not write signing settings, install a signing helper, copy private keys,
-or mount an agent socket. A literal public `user.signingkey` continues to use
+or mount your original agent socket. A literal public `user.signingkey` continues to use
 the signer Git selects, including native `ssh-keygen -Y sign -U` when a
 matching agent is available. An agent explicitly forwarded to an SSH host
 requires separate configuration to be available inside a container.
@@ -837,7 +877,9 @@ checkout on its provider. Each target has its own container and setup state.
 
 `podman` selects the executable on the provider. Each `sshArgs` entry is one
 OpenSSH argument. Connection flags include `-i`, `-J`, `-F`, `-l`, `-p`
-and selected connection-related `-o` options. For example, use
+and selected connection-related `-o` options, including `IdentityAgent` and
+`ControlPath` for the provider connection. Agent forwarding leases ignore
+both: they pin `ControlPath=none` and forward the client relay. For example, use
 `--ssh-arg=-i --ssh-arg=/path/to/identity`. Use an OpenSSH host alias for
 more complex settings. sshpod supplies the destination, command and terminal
 mode. `doctor` checks the local `podman` on PATH. Use `doctor --provider <name>`

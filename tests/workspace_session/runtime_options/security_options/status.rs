@@ -6,7 +6,7 @@ fn status_fixture() -> Result<Fixture> {
     script(&podman, &fs::read_to_string(&podman)?.replace(
         "                test -f state || exit 125",
         r#"                test -f state || exit 125
-                if [ "$4" = '{"SecurityOpt":{{json .HostConfig.SecurityOpt}},"CapAdd":{{json .HostConfig.CapAdd}},"NetworkMode":{{json .HostConfig.NetworkMode}},"UsernsMode":{{json .HostConfig.UsernsMode}},"IDMappings":{{json .HostConfig.IDMappings}},"RawRunArgs":{{json (index .Config.Labels "sshpod.raw-run-args")}},"Fingerprint":{{json (index .Config.Labels "sshpod.fingerprint")}}}' ]; then
+                case "$4" in '{"SecurityOpt":{{json .HostConfig.SecurityOpt}},"CapAdd":{{json .HostConfig.CapAdd}},"NetworkMode":{{json .HostConfig.NetworkMode}},"UsernsMode":{{json .HostConfig.UsernsMode}},"IDMappings":{{json .HostConfig.IDMappings}},"RawRunArgs":{{json (index .Config.Labels "sshpod.raw-run-args")}},"Fingerprint":{{json (index .Config.Labels "sshpod.fingerprint")}},"AgentSources":[{{range .Mounts}}{{if and (eq .Destination "/run/sshpod-agent") (eq .Type "bind")}}{{json .Source}},{{end}}{{end}}null]}')
                     [ "$#" -eq 5 ] && [ "$3" = --format ] && [ "$5" = "$CID" ] || exit 97
                     echo observed >> security-inspections
                     case "${SECURITY_RESULT:-[]}" in
@@ -25,7 +25,7 @@ fn status_fixture() -> Result<Fixture> {
                         *) printf '{"SecurityOpt":%s,"CapAdd":%s}' "${SECURITY_RESULT:-[]}" "${CAPABILITY_RESULT:-[]}" ;;
                     esac
                     exit 0
-                fi"#,
+                ;; esac"#,
     ))?;
     // Observation must use the container, even when the repository cannot parse.
     fs::write(f.0.join("project/.devcontainer.json"), "not json")?;
@@ -128,6 +128,52 @@ fn missing_container_has_unavailable_security_without_targeted_inspection() -> R
         Some(&Value::Null)
     );
     assert!(!f.0.join("security-inspections").exists());
+    Ok(())
+}
+
+#[test]
+fn status_distinguishes_absent_and_malformed_agent_mounts() -> Result<()> {
+    let f = Fixture::new()?;
+    for (sources, expected, text) in [
+        (json!([null]), json!(false), "absent"),
+        // Without sshpod's recorded generation, a bind there is not an agent mount.
+        (json!(["/private", null]), json!(false), "absent"),
+        (json!([]), Value::Null, "unavailable"),
+        (json!([0, null]), Value::Null, "unavailable"),
+        (json!(["a", "b", null]), Value::Null, "unavailable"),
+        (json!(["a"]), Value::Null, "unavailable"),
+    ] {
+        let observation =
+            json!({"AgentSources":sources,"NetworkMode":"bridge","CapAdd":["NET_RAW"]});
+        for json_output in [false, true] {
+            let mut cmd = f.command("local");
+            cmd.env("RUNTIME_RESULT", observation.to_string()).args([
+                "status",
+                "demo",
+                "--provider",
+                "local",
+            ]);
+            if json_output {
+                cmd.args(["--output", "json"]);
+            }
+            let out = cmd.output()?;
+            ensure!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if json_output {
+                let doc: Value = serde_json::from_slice(&out.stdout)?;
+                assert_eq!(doc.get("agent_mount"), Some(&expected));
+                assert_eq!(
+                    doc.get("observed_capability_additions"),
+                    Some(&json!(["NET_RAW"]))
+                );
+            } else {
+                assert!(String::from_utf8(out.stdout)?.contains(&format!("Agent mount: {text}")));
+            }
+        }
+    }
     Ok(())
 }
 

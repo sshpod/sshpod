@@ -363,6 +363,23 @@ may be combined or rewritten as the prototype evolves.
   values in `check` and startup output, and recorded names in text/JSON status
   via a strictly validated creation label. Raw approval never enables other
   elevated settings or overrides management; Compose `runArgs` stay rejected.
+- Forward a filtered client SSH agent into trusted standalone workspaces on
+  local and SSH providers. `up`, `rebuild`, `ssh`, and `exec` accept
+  `--forward-agent` and `--no-forward-agent`. Provider defaults enable session
+  forwarding, but startup hooks and dotfiles require explicit opt-in.
+  `--recover` sessions forward like ordinary sessions. Starting a stopped
+  container, including a rebuild rollback, restores a generation directory that
+  a logout or reboot removed, at the directory recorded when it was created,
+  and repairs its mode. With forwarding, repository mounts cannot target
+  `/run/sshpod-agent`, `/var/run/sshpod-agent`, or their ancestors.
+- Sessions and lifecycle hooks without an agent relay now unset
+  `SSH_AUTH_SOCK`, so an image `ENV` or `remoteEnv` value no longer reaches
+  them. To supply your own socket to a session, use `--no-forward-agent` with
+  `--env SSH_AUTH_SOCK=...`; an explicit socket conflicts with forwarding.
+- SSH provider `sshArgs` accept `-o IdentityAgent` and `-o ControlPath`, which
+  select the agent and multiplexing socket for the provider connection only.
+  The agent lease pins `ControlPath=none` ahead of them and forwards the client
+  relay, never the `IdentityAgent` socket.
 - Support literal `--network=host` and `--network host` with `host-network`
   approval before creation or rebuild. Reject other values, variables,
   duplicates, the `--net` alias, and all port-publishing flags. Canonical host

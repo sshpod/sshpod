@@ -3,6 +3,7 @@ use crate::devcontainer::{ConfigOrigin, parse_bytes};
 
 mod app_port;
 mod capabilities;
+mod forwarding;
 mod host_requirements;
 mod network;
 mod override_command;

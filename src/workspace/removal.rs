@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 use super::{TargetGuards, container};
 use crate::{
@@ -65,6 +65,13 @@ pub(crate) fn delete(store: &Store, workspace: &str, provider: Option<&str>) -> 
         ),
     };
     let mut retention = None;
+    let generations = &config
+        .workspaces
+        .get(workspace)
+        .and_then(|w| w.targets.get(&target.provider_name))
+        .context("missing workspace target")?
+        .agent_generations;
+    let mut removed = None;
     if let Some(state) = super::compose_state(&config, workspace, &target.provider_name) {
         if !kept {
             super::compose::delete(&executor, current.as_ref(), state)?;
@@ -75,7 +82,17 @@ pub(crate) fn delete(store: &Store, workspace: &str, provider: Option<&str>) -> 
         });
     } else if let Some(container) = current {
         executor.progress(format_args!("Removing the container"));
-        podman::remove(&executor, &container.id)?;
+        super::agent::remove_container(&executor, &container, generations)?;
+        removed = container.agent_generation;
+    }
+    // These cleanup records survive an interrupted create and external
+    // removal of a container. They never authorize a session lease.
+    for record in generations
+        .iter()
+        .filter(|record| removed.as_ref() != Some(&record.name))
+    {
+        crate::provider::agent::Generation::recorded(&record.name, &record.directory)?
+            .remove(&executor)?;
     }
     executor.progress(format_args!("Removing the workspace binding"));
     // Removing the binding last lets a retry finish after a failed config save.

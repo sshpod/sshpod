@@ -19,6 +19,8 @@ use crate::{
 /// Returns an error if the parsed arguments contain no supported subcommand.
 pub fn handler(matches: &ArgMatches) -> Result<Action> {
     match matches.subcommand() {
+        Some(("agent-lifetime", args)) => agent_lifetime(args),
+        Some(("agent-relay", args)) => agent_relay(args),
         Some(("list", args)) if json(args) => Ok(Action::Json(Inspection::Workspaces)),
         None | Some(("list", _)) => Ok(Action::List),
         Some(("check", args)) => Ok(Action::Check {
@@ -36,6 +38,7 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             provider: args.get_one::<String>("provider").cloned(),
         }),
         Some(("rebuild", args)) => Ok(Action::Rebuild {
+            forward_agent: agent_override(args),
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
             allow: allow_entries(args)?,
@@ -129,6 +132,7 @@ fn workspace_action(matches: &ArgMatches, up: bool) -> Result<Action> {
         let name = matches.get_one::<String>("name");
         let (workspace, repo) = workspace::source_input(workspace, name.map(String::as_str), repo)?;
         Ok(Action::Up {
+            forward_agent: agent_override(matches),
             workspace,
             provider,
             devcontainer: matches.get_one::<String>("config").cloned(),
@@ -180,6 +184,33 @@ fn provider_action(matches: &ArgMatches) -> Result<Action> {
     }
 }
 
+fn agent_lifetime(args: &ArgMatches) -> Result<Action> {
+    Ok(Action::AgentLifetime(
+        *args
+            .get_one::<u32>("parent")
+            .context("missing session parent")?,
+    ))
+}
+
+fn agent_relay(args: &ArgMatches) -> Result<Action> {
+    Ok(Action::AgentRelay(
+        args.get_one::<std::path::PathBuf>("socket")
+            .context("missing relay socket")?
+            .clone(),
+        args.get_flag("private"),
+    ))
+}
+
+pub(super) fn agent_override(matches: &ArgMatches) -> Option<bool> {
+    if matches.get_flag("forward-agent") {
+        Some(true)
+    } else if matches.get_flag("no-forward-agent") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 fn json(matches: &ArgMatches) -> bool {
     matches
         .get_one::<String>("output")
@@ -220,6 +251,7 @@ mod tests {
         assert_eq!(
             handler(&matches)?,
             Action::Up {
+                forward_agent: None,
                 workspace: "demo".to_owned(),
                 provider: Some("sandbox".to_owned()),
                 devcontainer: Some(".devcontainer/rust/devcontainer.json".to_owned()),

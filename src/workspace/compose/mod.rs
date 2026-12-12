@@ -109,6 +109,7 @@ pub(super) fn start(
         executor,
         project,
         HookTarget {
+            generation: None,
             id: &current.id,
             user: config.environment.remote_user.as_deref(),
             workspace,

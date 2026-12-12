@@ -38,6 +38,7 @@ pub(crate) struct WorkspaceStatus {
 
 pub(crate) struct Status {
     pub(crate) identity: SessionIdentity,
+    pub(crate) agent_mount: Option<bool>,
     pub(crate) provider: String,
     pub(crate) container: String,
     pub(crate) state: String,
@@ -124,7 +125,7 @@ pub(crate) fn status(store: &Store, workspace: &str, provider: Option<&str>) -> 
         ports,
         started_at,
         health,
-    } = match live_status(&executor, workspace, &target) {
+    } = match live_status(&executor, workspace, &target, &binding.agent_generations) {
         Ok(status) => status,
         // Without the provider, show the recorded name or the name an
         // earlier release would have used.
@@ -154,6 +155,7 @@ pub(crate) fn status(store: &Store, workspace: &str, provider: Option<&str>) -> 
         health,
         identity,
         subdir_error,
+        agent_mount: runtime.agent_mount,
         provider: target.provider_name,
         container,
         state,
@@ -212,15 +214,22 @@ fn live_status(
     executor: &Executor,
     workspace: &str,
     target: &super::ResolvedTarget,
+    generations: &[crate::config::AgentGeneration],
 ) -> Result<LiveStatus> {
     let container::TargetContainer { name, current, .. } =
         container::resolve(executor, workspace, target.name_record())?;
     let observed = observed_container(current.as_ref());
-    let runtime = current
+    let mut runtime = current
         .as_ref()
         .map(|container| podman::runtime_observation(executor, &container.id))
         .transpose()?
         .unwrap_or_default();
+    // A repository can bind its own directory at the agent target.
+    if let Some(container) = &current {
+        runtime.agent_mount = runtime.agent_mount.map(|_| {
+            super::agent::trusted_mount(container, generations, runtime.agent_source.as_deref())
+        });
+    }
     let checkout = match checkout_path(executor, workspace, target) {
         Ok(root) => Some(root),
         // An undecidable shared checkout, including one whose rival provider

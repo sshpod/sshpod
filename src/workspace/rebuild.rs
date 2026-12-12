@@ -58,6 +58,7 @@ enum Restored {
 }
 
 struct Replacement<'a> {
+    agent: super::agent::Policy,
     store: &'a Store,
     config: &'a mut Config,
     executor: &'a Executor,
@@ -87,6 +88,7 @@ impl<'a> Replacement<'a> {
             .target_dotfiles(workspace, executor.provider_name())
             .cloned();
         Self {
+            agent: super::agent::Policy::Off,
             name,
             staging: format!("sshpod-staging-{}", journal.original),
             backup: format!("sshpod-previous-{}", journal.original),
@@ -144,6 +146,23 @@ impl<'a> Replacement<'a> {
         Ok(())
     }
 
+    /// Remove the agent directory of a container that is already gone. A
+    /// failure keeps the generation recorded, so `delete` removes it later.
+    fn forget_generation(&mut self, container: &ManagedContainer) -> Result<()> {
+        let Some(name) = &container.agent_generation else {
+            return Ok(());
+        };
+        let executor = self.executor;
+        let records = &mut self.target()?.agent_generations;
+        let Some(record) = records.iter().find(|record| record.name == *name) else {
+            return Ok(());
+        };
+        crate::provider::agent::Generation::recorded(&record.name, &record.directory)?
+            .remove(executor)?;
+        super::agent::Inventory::Forget(name).apply(records);
+        Ok(())
+    }
+
     fn replace(
         &mut self,
         plan: &CreationPlan<'_>,
@@ -151,6 +170,17 @@ impl<'a> Replacement<'a> {
         image: &podman::PreparedImage,
         fingerprint: &str,
     ) -> Result<()> {
+        let token = self.journal.token.clone();
+        let staging = self.staging.clone();
+        let (executor, workspace) = (self.executor, self.workspace);
+        let options = super::plan::CreationOptions {
+            rebuild_token: Some(&token),
+            inventory: &mut |change| {
+                change.apply(&mut self.target()?.agent_generations);
+                self.commit()
+            },
+        };
+        let candidate = plan.create(executor, &staging, workspace, image, fingerprint, options)?;
         let advise = |error| {
             super::publish::advise(
                 error,
@@ -160,14 +190,6 @@ impl<'a> Replacement<'a> {
                 self.executor.provider_name(),
             )
         };
-        let candidate = plan.create(
-            self.executor,
-            &self.staging,
-            self.workspace,
-            image,
-            fingerprint,
-            Some(&self.journal.token),
-        )?;
         let id = candidate.id.clone();
         self.verify_replacement(&candidate)?;
         plan.verify_record(&candidate)?;
@@ -195,10 +217,14 @@ impl<'a> Replacement<'a> {
             .map_err(advise)?;
         // Never advance the old container's hook checkpoint. An interrupted
         // candidate is discarded, including its partial writable layer.
+        let generation = self
+            .agent
+            .hook_generation(self.executor, &candidate, false)?;
         let hooks = startup::finish_hooks(
             self.executor,
             project,
             startup::HookTarget {
+                generation: generation.as_ref(),
                 id: &id,
                 user: user.as_deref(),
                 workspace: self.workspace,
@@ -247,6 +273,7 @@ impl<'a> Replacement<'a> {
                 &self.journal.token,
             )? {
                 self.remove_unjournaled(&stage.id)?;
+                self.forget_generation(&stage)?;
             }
             // The original was never stopped or renamed, but it may have
             // exited or been renamed since.
@@ -281,6 +308,7 @@ impl<'a> Replacement<'a> {
             self.verify_replacement(candidate)?;
             podman::remove(self.executor, &candidate.id)?;
             self.discarded = true;
+            self.forget_generation(candidate)?;
         }
         if backup.is_some() {
             podman::rename(self.executor, &original.id, &self.name)?;
@@ -306,6 +334,12 @@ impl<'a> Replacement<'a> {
             // leaves a checkpoint, including any unfinished creation hook.
             self.target()?.pending_hook.get_or_insert(Hook::PostStart);
             self.commit()?;
+            let executor = self.executor;
+            super::agent::ensure_mount_source(
+                executor,
+                original,
+                &self.target()?.agent_generations,
+            )?;
         }
         self.restored(original, inspected, start)
     }
@@ -521,7 +555,10 @@ impl<'a> Replacement<'a> {
         }
         // Never forced: a backup someone started meanwhile keeps running.
         match podman::remove_stopped(self.executor, &old.id)? {
-            StoppedRemoval::Removed => self.persist(true),
+            StoppedRemoval::Removed => {
+                self.forget_generation(&old)?;
+                self.persist(true)
+            }
             StoppedRemoval::InUse => bail!(
                 "the original container {} was started during cleanup, so it has been kept as {} and the rebuild journal remains; stop it, then run sshpod rebuild {} --provider {} again to finish cleanup",
                 old.id,
@@ -611,6 +648,7 @@ pub(crate) fn rebuild(
     workspace: &str,
     provider: Option<&str>,
     allow: &AllowList,
+    forward_agent: Option<bool>,
 ) -> Result<UpResult> {
     ensure!(
         allow.is_empty() || provider.is_some(),
@@ -618,7 +656,13 @@ pub(crate) fn rebuild(
     );
     validate_name(workspace, "workspace")?;
     // The guards stay held through recovery and the final checkpoint.
-    let (_guards, mut config, target) = super::guard_configured_target(store, workspace, provider)?;
+    let (_guards, mut config, mut target) =
+        super::guard_configured_target(store, workspace, provider)?;
+    target.agent = super::agent::Policy::resolve(&config, &target.provider_name, forward_agent);
+    if super::compose_state(&config, workspace, &target.provider_name).is_some() {
+        target.agent.compose()?;
+        target.agent = super::agent::Policy::Off;
+    }
     let approval = super::RuntimeApproval::for_provider(
         &config,
         store,
@@ -765,6 +809,7 @@ fn rebuild_target_runtime(
     project.reverify_root(&executor)?;
     let mut plan =
         CreationPlan::resolve(&executor, &project, workspace, PlanPurpose::Create, runtime)?;
+    plan.forward_agent = target.agent != super::agent::Policy::Off;
     let image = plan.prepare(&executor, &project, approval)?;
     let fingerprint = plan.fingerprint()?;
     let journal = RebuildJournal {
@@ -781,6 +826,7 @@ fn rebuild_target_runtime(
     resolved.record(binding);
     checkout.record(binding);
     let mut txn = Replacement::new(store, config, &executor, workspace, journal, name.clone());
+    txn.agent = target.agent;
     ensure!(
         txn.inspect(&txn.staging)?.is_none() && txn.inspect(&txn.backup)?.is_none(),
         "temporary rebuild name is occupied; existing containers preserved"

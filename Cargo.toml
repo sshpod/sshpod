@@ -29,7 +29,7 @@ unicode-width = { version = "0.2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 command-fds = { version = "0.3.4", default-features = false }
-rustix = { version = "1", default-features = false, features = ["event", "fs", "process", "std", "termios"] }
+rustix = { version = "1", default-features = false, features = ["event", "fs", "net", "process", "std", "termios"] }
 signal-hook = { version = "0.4", default-features = false, features = ["iterator"] }
 
 [dev-dependencies]

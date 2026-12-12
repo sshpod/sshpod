@@ -79,6 +79,7 @@ fn target_mut<'a>(
 
 fn new_binding(source: &str, workspace: &str) -> Result<WorkspaceTarget> {
     Ok(WorkspaceTarget {
+        agent_generations: Vec::new(),
         source: source.to_owned(),
         git_ref: None,
         dotfiles: None,

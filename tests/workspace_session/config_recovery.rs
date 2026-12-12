@@ -11,6 +11,8 @@ use anyhow::{Context, Result, ensure};
 
 use super::{Fixture, ID, script};
 
+#[path = "config_recovery/agent.rs"]
+mod agent;
 #[path = "config_recovery/d109.rs"]
 mod d109;
 

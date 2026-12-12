@@ -16,6 +16,19 @@ fn inspection_projects_adoption_feature_and_recovery_identity() {
 }
 
 #[test]
+fn lookup_projects_every_label_the_parser_reads() {
+    // The parser destructures `LABELS`, so this covers every label it reads.
+    for label in &super::LABELS {
+        let selected = match label.limit {
+            None => format!(r#" (eq $k "{}")"#, label.key),
+            Some(limit) => format!(r#" (and (eq $k "{}") (le (len $v) {limit}))"#, label.key),
+        };
+        assert!(super::FORMAT.contains(&selected), "missing {}", label.key);
+    }
+    assert!(super::FORMAT.contains(r#"(and (eq $k "sshpod.agent-generation") (le (len $v) 16))"#));
+}
+
+#[test]
 fn recorded_folder_must_be_absolute_and_free_of_control_characters() {
     for (folder, valid) in [
         ("/workspaces/project", true),

@@ -31,6 +31,7 @@ const ENV_FILE_LIMIT: u64 = 64 * 1024;
 /// Client-side environment options for one process invocation.
 #[derive(Default, Eq, PartialEq)]
 pub struct Environment {
+    forward_agent: Option<bool>,
     assignments: Vec<String>,
     files: Vec<PathBuf>,
 }
@@ -39,6 +40,7 @@ impl fmt::Debug for Environment {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Environment")
+            .field("forward_agent", &self.forward_agent)
             .field("assignments", &self.assignments.len())
             .field("files", &self.files.len())
             .finish()
@@ -48,6 +50,7 @@ impl fmt::Debug for Environment {
 impl Environment {
     pub(crate) fn from_matches(args: &ArgMatches) -> Self {
         Self {
+            forward_agent: crate::cli::dispatch::agent_override(args),
             assignments: args
                 .get_many::<String>("env")
                 .into_iter()
@@ -198,12 +201,23 @@ pub fn enter(
     let store = Store::discover()?;
     let overrides = environment.read()?;
     match entry {
-        SessionEntry::Ordinary => {
-            workspace::enter_with_environment(&store, workspace, provider, command, overrides, None)
-        }
+        SessionEntry::Ordinary => workspace::enter_with_environment(
+            &store,
+            workspace,
+            provider,
+            command,
+            overrides,
+            environment.forward_agent,
+            None,
+        ),
         SessionEntry::Start => {
-            let (selected, result, started) =
-                workspace::resume_for_attach(&store, workspace, provider)?;
+            let (selected, result, started) = workspace::resume_for_attach(
+                &store,
+                workspace,
+                provider,
+                environment.forward_agent,
+                overrides.contains_key("SSH_AUTH_SOCK"),
+            )?;
             if let Some(result) = result.as_ref() {
                 super::up::emit_diagnostics(result);
             }
@@ -213,12 +227,18 @@ pub fn enter(
                 Some(&selected),
                 command,
                 overrides,
+                environment.forward_agent,
                 Some(started),
             )
         }
-        SessionEntry::Recover => {
-            workspace::enter_recoverable(&store, workspace, provider, command, overrides)
-        }
+        SessionEntry::Recover => workspace::enter_recoverable(
+            &store,
+            workspace,
+            provider,
+            command,
+            overrides,
+            environment.forward_agent,
+        ),
     }
 }
 
@@ -239,4 +259,18 @@ pub fn open_shell(
         SessionEntry::Ordinary
     };
     enter(name, provider, None, environment, entry)
+}
+
+/// Run the internal socket relay until the session's lifetime pipe closes.
+/// # Errors
+/// Returns an error if the agent or listener is unavailable.
+#[doc(hidden)]
+pub fn relay(path: &std::path::Path, private: bool) -> Result<()> {
+    crate::provider::agent::relay(path, private)
+}
+
+/// Wait for a foreground session to end.
+#[doc(hidden)]
+pub fn hold_session(parent: u32) {
+    crate::provider::agent::hold_session(parent);
 }

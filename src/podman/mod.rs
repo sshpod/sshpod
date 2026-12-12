@@ -65,7 +65,7 @@ fn time_limit(normal: Duration) -> Duration {
 }
 
 pub(crate) use commands::{
-    ContainerCommand, ContainerSpec, NetworkMode, UserNamespace, check_available,
+    AgentMount, ContainerCommand, ContainerSpec, NetworkMode, UserNamespace, check_available,
     check_available_with_facts, create, exec, start, stop,
 };
 
@@ -127,7 +127,7 @@ mod tests {
         );
         for (kind, template) in [
             ("image", super::image::FORMAT),
-            ("container", super::inspect::FORMAT),
+            ("container", super::inspect::FORMAT.as_str()),
         ] {
             let cmd = executor.probe_command(
                 "podman",

@@ -4,6 +4,9 @@ mod attach_start;
 #[path = "workspace_session/provider_fixture.rs"]
 mod provider_fixture;
 
+#[path = "workspace_session/agent.rs"]
+mod agent;
+
 #[path = "workspace_session/preflight.rs"]
 mod preflight;
 

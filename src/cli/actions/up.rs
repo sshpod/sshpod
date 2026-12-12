@@ -83,6 +83,56 @@ pub fn execute_with_subdir(
     subdir: Option<&str>,
     allow: &[String],
 ) -> Result<()> {
+    execute_with_options(
+        workspace_name,
+        provider,
+        &UpOptions {
+            devcontainer,
+            repo,
+            git_ref,
+            subdir,
+            allow,
+            forward_agent: None,
+        },
+    )
+}
+
+/// Options for one `sshpod up` invocation.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UpOptions<'a> {
+    /// Dev Container configuration path relative to the workspace root.
+    pub devcontainer: Option<&'a str>,
+    /// Repository to clone instead of inferring the source.
+    pub repo: Option<&'a str>,
+    /// Git ref for a new SSH checkout.
+    pub git_ref: Option<&'a str>,
+    /// Subdirectory of a new SSH checkout to use as the workspace root.
+    pub subdir: Option<&'a str>,
+    /// Temporary runtime grants for an explicitly selected provider.
+    pub allow: &'a [String],
+    /// Override the provider's agent forwarding preference.
+    pub forward_agent: Option<bool>,
+}
+
+/// Start a workspace with every invocation option.
+///
+/// # Errors
+///
+/// Returns an error for an invalid subdirectory or grants, or when workspace
+/// startup fails.
+pub fn execute_with_options(
+    workspace_name: &str,
+    provider: Option<&str>,
+    options: &UpOptions<'_>,
+) -> Result<()> {
+    let &UpOptions {
+        devcontainer,
+        repo,
+        git_ref,
+        subdir,
+        allow,
+        forward_agent,
+    } = options;
     ensure!(
         allow.is_empty() || provider.is_some(),
         "--allow requires --provider"
@@ -101,6 +151,7 @@ pub fn execute_with_subdir(
         workspace::up(
             &store,
             workspace::UpRequest {
+                forward_agent,
                 workspace: workspace_name,
                 provider,
                 devcontainer,

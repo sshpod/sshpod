@@ -1,5 +1,51 @@
 # OpenSSH and editor access
 
+## Client agent in workspace commands
+
+`sshpod ssh` and `sshpod exec` can use your client agent without an SSH server
+in the image. First create the workspace with `up --forward-agent`, or replace
+an existing container with `rebuild --forward-agent` (this discards its
+writable layer). Pass `--forward-agent` to a session or set `forwardAgent: true`
+in the provider's user configuration. No repository key enables this feature.
+Use `--no-forward-agent` to override the provider default. A disabled session
+unsets `SSH_AUTH_SOCK` unless you supply it with `--env` or `--env-file`.
+Do not combine an explicit socket assignment with forwarding.
+
+Only an explicit `--forward-agent` on `up`, `rebuild`, or `ssh --start` forwards
+to pending container startup hooks and the dotfiles installer. On attach, a
+provider default forwards to the shell but unsets `SSH_AUTH_SOCK` for the
+repository's `postAttachCommand`; pass `ssh --forward-agent` to grant that hook
+access too. A `--recover` session forwards like an ordinary session; it runs
+no hooks and locates the mount from the container, not the configuration.
+Image builds, Feature installation, host initialization,
+source checkout, probes and port forwarding do not receive the relay. Existing
+provider-side access (including agent forwarding through provider `sshArgs`)
+is independent. Compose does not yet support workspace agent forwarding.
+
+The client needs a responsive agent and a real, user-owned, mode-0700
+`XDG_RUNTIME_DIR`. An SSH provider needs the same permissions on `/run/user/<uid>`,
+remote Unix socket forwarding enabled, and Python 3 for safe socket handling.
+There is no temporary-directory fallback. The relay allows only identity
+listing and signing; keys added with destination constraints (`ssh-add -h`)
+sign anything through it, because it connects to your agent as a local client. Each invocation gets a different socket under
+`/run/sshpod-agent`; trust **all** processes in the workspace while it is live.
+Opting out in one session does not invalidate a concurrent session's socket.
+Even with forwarding disabled, repository mounts cannot target `/run/sshpod-agent`,
+`/var/run/sshpod-agent`, or their ancestors or descendants. Repository bind
+sources can already expose host paths; restrictions on sources reaching the
+agent or runtime directory are future work.
+
+The bind uses private relabeling on SELinux hosts. If host policy forbids
+connecting to the host socket, the agent operation fails; sshpod does not add
+`label=disable`. This path has not been live-tested on an enforcing host.
+
+To run the optional end-to-end test with a disposable key, run
+`sh tests/live/agent.sh /absolute/path/to/sshpod` (append an SSH host alias
+to test a remote provider). It requires an existing private runtime directory,
+a working provider, and access to build the test image.
+
+## Connecting to an in-container SSH server
+
 Use `sshpod ssh` for a shell in any running workspace. For an OpenSSH client
 or an editor with Remote SSH support, the workspace must also have a running
 SSH server. Configure the server's login user, authorized keys, and persistent

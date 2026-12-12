@@ -12,15 +12,19 @@ fn main() -> Result<()> {
             repo,
             git_ref,
             subdir,
+            forward_agent,
             allow,
-        } => cli::actions::up::execute_with_subdir(
+        } => cli::actions::up::execute_with_options(
             &workspace,
             provider.as_deref(),
-            devcontainer.as_deref(),
-            repo.as_deref(),
-            git_ref.as_deref(),
-            subdir.as_deref(),
-            &allow,
+            &cli::actions::up::UpOptions {
+                devcontainer: devcontainer.as_deref(),
+                repo: repo.as_deref(),
+                git_ref: git_ref.as_deref(),
+                subdir: subdir.as_deref(),
+                allow: &allow,
+                forward_agent,
+            },
         ),
         Action::Delete {
             workspace,
@@ -31,14 +35,16 @@ fn main() -> Result<()> {
             provider,
         } => cli::actions::pull::execute(&workspace, provider.as_deref()),
         Action::Rebuild {
+            forward_agent,
             workspace,
             provider,
             allow,
-        } => cli::actions::rebuild::execute_with_allow(&workspace, provider.as_deref(), &allow),
-        Action::Down {
-            workspace,
-            provider,
-        } => cli::actions::down::execute(&workspace, provider.as_deref()),
+        } => cli::actions::rebuild::execute_with_options(
+            &workspace,
+            provider.as_deref(),
+            &allow,
+            forward_agent,
+        ),
         Action::Exec {
             workspace,
             provider,
@@ -111,12 +117,21 @@ fn inspection_action(action: Action) -> Result<()> {
         } => {
             cli::actions::customizations::execute(&workspace, provider.as_deref(), tool.as_deref())
         }
-        action => provider_action(action),
+        action => auxiliary_action(action),
     }
 }
 
-fn provider_action(action: Action) -> Result<()> {
+fn auxiliary_action(action: Action) -> Result<()> {
     match action {
+        Action::AgentLifetime(parent) => {
+            cli::actions::session::hold_session(parent);
+            Ok(())
+        }
+        Action::AgentRelay(path, private) => cli::actions::session::relay(&path, private),
+        Action::Down {
+            workspace,
+            provider,
+        } => cli::actions::down::execute(&workspace, provider.as_deref()),
         Action::ProviderList => cli::actions::provider::list(),
         Action::ProviderAdd {
             name,
@@ -143,6 +158,6 @@ fn provider_action(action: Action) -> Result<()> {
             workspace,
             provider,
         } => cli::actions::logs::execute(&workspace, provider.as_deref()),
-        _ => anyhow::bail!("expected a provider action"),
+        _ => anyhow::bail!("expected an auxiliary action"),
     }
 }
