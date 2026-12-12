@@ -1091,7 +1091,11 @@ that renders mounts must bind and honor that field.
   in a private `--env-file`. Locally, sshpod writes a 0600 file in a fresh 0700
   directory under `$XDG_RUNTIME_DIR` or the temporary directory, removes the
   directory at once, and passes the open, unlinked descriptor as `/dev/fd/N`,
-  so nothing is left on disk even if sshpod is interrupted. The local
+  so nothing is left on disk even if sshpod is interrupted. The descriptor stays
+  close-on-exec in sshpod; only the selected child's pre-exec setup makes it
+  inheritable. Local sessions with private files keep a supervisor to forward
+  signals and preserve the client's exit status without exposing the descriptor
+  to another thread's fork. The local
   provider's Podman command must therefore inherit open file descriptors; a
   wrapper that re-executes Podman through `sudo` or `doas` closes them, and
   Podman cannot read the file. Over SSH, a fixed

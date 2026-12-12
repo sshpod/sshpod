@@ -74,6 +74,7 @@ impl Project {
         cmd.current_dir(&self.dir)
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", self.home.join(".config"))
+            .env("SSHPOD_WORKFLOW_WORKSPACE", &self.name)
             .env_remove("GIT_CONFIG_GLOBAL");
         cmd
     }
@@ -108,6 +109,29 @@ impl Project {
     fn container_id(&self) -> Result<String> {
         let ids = self.containers(&self.name)?;
         ensure!(ids.lines().count() == 1, "expected one container: {ids:?}");
+        Ok(ids.trim_end().to_owned())
+    }
+
+    fn competing_container(&self) -> Result<String> {
+        let ids = checked(Command::new(self.root.join("bin/podman")).args([
+            "ps",
+            "--all",
+            "--no-trunc",
+            "--format",
+            "{{.ID}}",
+            "--filter",
+            "label=sshpod.managed=true",
+            "--filter",
+            &format!("label=sshpod.workspace={}", self.name),
+            "--filter",
+            "label=sshpod.provider=fault",
+            "--filter",
+            "label=sshpod.rebuild=competing",
+        ]))?;
+        ensure!(
+            ids.lines().count() == 1,
+            "expected exactly one competing container, found {ids:?}"
+        );
         Ok(ids.trim_end().to_owned())
     }
 
@@ -750,22 +774,7 @@ fn rebuild_recovers_interrupted_swaps_without_rerunning_hooks() -> Result<()> {
     let p = Project::from_fixture("recovery", "ubuntu")?;
     let podman = p.root.join("bin/podman");
     let wrapper = p.home.join("fault-podman");
-    fs::write(
-        &wrapper,
-        r#"#!/usr/bin/env bash
-set -eu
-if [[ $1 == create && ${CONCURRENT_CREATE:-} == 1 ]]; then
-    args=("$@")
-    for index in "${!args[@]}"; do
-        if [[ ${args[index]} == sshpod.rebuild=* ]]; then args[index]=sshpod.rebuild=competing; fi
-    done
-    "$SSHPOD_WORKFLOW_ROOT/bin/podman" "${args[@]}"
-    exit 125
-fi
-"$SSHPOD_WORKFLOW_ROOT/bin/podman" "$@"
-if [ "$1" = "${INTERRUPT_AFTER:-}" ]; then kill -KILL "$PPID"; fi
-"#,
-    )?;
+    fs::write(&wrapper, include_str!("live/rebuild_fault.sh"))?;
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;
     checked(
         p.command(BINARY)
@@ -778,22 +787,21 @@ if [ "$1" = "${INTERRUPT_AFTER:-}" ]; then kill -KILL "$PPID"; fi
         checked(Command::new(&podman).args(["container", "inspect", "--format", "{{.Id}}", &name]))
     };
     let original = inspect()?;
-    assert!(
-        !p.cli("rebuild", &[])
-            .env("CONCURRENT_CREATE", "1")
-            .output()?
-            .status
-            .success()
-    );
+    let competed = p
+        .cli("rebuild", &["--provider", "fault"])
+        .env("CONCURRENT_CREATE", "1")
+        .output()?;
+    assert!(!competed.status.success());
     assert_eq!(inspect()?, original);
-    let competing = format!("sshpod-staging-{}", original.trim());
-    let id = checked(Command::new(&podman).args([
-        "container",
-        "inspect",
-        "--format",
-        "{{.Id}}",
-        &competing,
-    ]))?;
+    // Production records canonical names and verifies staged containers by
+    // ownership and transaction labels. Do not reconstruct either name here.
+    let id = p.competing_container().with_context(|| {
+        format!(
+            "rebuild stderr: {}",
+            String::from_utf8_lossy(&competed.stderr)
+        )
+    })?;
+    assert_ne!(id.trim(), original.trim());
     assert_eq!(
         checked(Command::new(&podman).args([
             "container",

@@ -2,7 +2,7 @@ use std::{
     fs::File,
     io::{self, PipeReader, Read, Write},
     os::fd::{AsFd, OwnedFd},
-    process::{Child, Command, Output, Stdio},
+    process::{Command, Output, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
 };
@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Context, Result};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-use super::private_file::{self, Inherited};
+use super::private_file::Inherited;
 
 const LOG_TAIL_BYTES: usize = 4096;
 const POST_EXIT_LOG_LIMIT: usize = 1024 * 1024;
@@ -31,10 +31,7 @@ pub(super) enum Input<'a> {
     Null,
     /// Bytes written to stdin.
     Bytes(&'a [u8]),
-    /// stdin is /dev/null and the command inherits this descriptor, whose
-    /// close-on-exec flag is clear. The parent's copy closes as soon as the
-    /// command has started, and the spawn lock it holds keeps every other
-    /// command from starting until then.
+    /// stdin is /dev/null and only this command inherits the private descriptor.
     Inherited(Inherited),
 }
 
@@ -73,13 +70,11 @@ fn run(command: &mut Command, input: Input<'_>) -> Result<Output> {
         command.stdin(Stdio::piped());
     }
     let (spawned, bytes) = match input {
-        Input::Null => (spawn(command), None),
-        Input::Bytes(bytes) => (spawn(command), Some(bytes)),
-        // The file already holds the spawn lock.
+        Input::Null => (command.spawn(), None),
+        Input::Bytes(bytes) => (command.spawn(), Some(bytes)),
         Input::Inherited(file) => {
-            let spawned = command.spawn();
-            drop(file);
-            (spawned, None)
+            file.attach(command);
+            (command.spawn(), None)
         }
     };
     let mut child = spawned.context("start provider command")?;
@@ -99,12 +94,6 @@ fn run(command: &mut Command, input: Input<'_>) -> Result<Output> {
         written?;
     }
     Ok(output)
-}
-
-/// Start a command that must not inherit another thread's private file.
-fn spawn(command: &mut Command) -> io::Result<Child> {
-    let _spawning = private_file::spawning();
-    command.spawn()
 }
 
 fn relay(mut reader: PipeReader, finished: &AtomicBool) -> String {

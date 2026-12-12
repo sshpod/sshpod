@@ -6,14 +6,15 @@ use std::{
     hash::{BuildHasher, RandomState},
     io::{self, Write},
     os::{
-        fd::{AsFd, AsRawFd, BorrowedFd},
+        fd::AsRawFd,
         unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     },
     path::PathBuf,
-    sync::{Mutex, MutexGuard, PoisonError},
+    process::Command,
 };
 
 use anyhow::{Context, Result, ensure};
+use command_fds::CommandFdExt;
 
 /// Upper bound for contents sent on an SSH provider's stdin.
 const REMOTE_LIMIT: usize = 1024 * 1024;
@@ -76,31 +77,15 @@ if [ "$i" -eq "$at" ]; then set -- "$@" "$option" "$d/env"; fi
 wait "$!"
 "#;
 
-/// Serializes starting local provider commands with exposing a private file
-/// descriptor to them. Lifecycle hooks run in parallel threads, and a command
-/// started by one thread inherits every descriptor without close-on-exec,
-/// including another hook's private file. Every local command that can start
-/// while a private one does goes through [`super::diagnostics`], which takes
-/// this lock around the spawn. The lock guards no data, so a poisoned lock is
-/// still usable.
-static SPAWNING: Mutex<()> = Mutex::new(());
+/// A read-only, unlinked file that stays close-on-exec in the parent.
+pub(super) struct Inherited(File);
 
-pub(super) fn spawning() -> MutexGuard<'static, ()> {
-    SPAWNING.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// A read-only private file whose close-on-exec flag is clear. It holds the
-/// spawn lock, so no other local command starts until it is dropped; drop it
-/// right after starting the one command that needs it.
-pub(super) struct Inherited {
-    // Fields drop in order: the parent's copy closes before the lock is released.
-    file: File,
-    _spawning: MutexGuard<'static, ()>,
-}
-
-impl AsFd for Inherited {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.file.as_fd()
+impl Inherited {
+    /// Transfer ownership to a command that will be spawned, never exec'd in
+    /// the parent. Only that child's pre-exec setup clears close-on-exec.
+    /// A spawn mutex cannot protect against unrelated library callers' forks.
+    pub(super) fn attach(self, command: &mut Command) {
+        command.preserved_fds(vec![self.0.into()]);
     }
 }
 
@@ -120,21 +105,11 @@ pub(super) const fn fits_remote(len: usize) -> bool {
 
 impl PrivateFile<'_> {
     /// Arguments for a local command that reads the contents through an
-    /// unlinked descriptor as `/dev/fd/N`. The caller must drop the returned
-    /// file as soon as the command has started; see [`Inherited`].
+    /// unlinked descriptor as `/dev/fd/N`. Attach the file only to its command.
     pub(super) fn inherited(&self, args: &[String]) -> Result<(Vec<String>, Inherited)> {
         let file = unlinked_file(self.contents)?;
         let args = self.arguments(args, &format!("/dev/fd/{}", file.as_raw_fd()))?;
-        let spawning = spawning();
-        rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::empty())
-            .context("cannot pass the private environment file to Podman")?;
-        Ok((
-            args,
-            Inherited {
-                file,
-                _spawning: spawning,
-            },
-        ))
+        Ok((args, Inherited(file)))
     }
 
     fn arguments(&self, args: &[String], path: &str) -> Result<Vec<String>> {
@@ -249,7 +224,7 @@ mod tests {
         fs,
         io::{Read, Write},
         os::{
-            fd::AsFd,
+            fd::{AsFd, AsRawFd},
             unix::{
                 fs::{MetadataExt, PermissionsExt},
                 process::CommandExt,
@@ -289,14 +264,41 @@ mod tests {
         assert_eq!(metadata.permissions().mode() & 0o777, 0o400);
         // macOS /dev/fd metadata describes descriptor access, so also check
         // the backing inode directly on every platform.
-        assert_eq!(file.file.metadata()?.permissions().mode() & 0o777, 0o400);
-        assert!(rustix::io::fcntl_getfd(&file)?.is_empty());
+        assert_eq!(file.0.metadata()?.permissions().mode() & 0o777, 0o400);
+        assert!(rustix::io::fcntl_getfd(&file.0)?.contains(rustix::io::FdFlags::CLOEXEC));
         // The descriptor Podman inherits cannot modify the file.
-        let mut copy = fs::File::from(file.as_fd().try_clone_to_owned()?);
+        let mut copy = fs::File::from(file.0.as_fd().try_clone_to_owned()?);
         assert!(copy.write_all(b"x").is_err());
         let mut contents = String::new();
         fs::File::open(path)?.read_to_string(&mut contents)?;
         assert_eq!(contents, SECRET);
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_selected_child_inherits_a_private_descriptor() -> Result<()> {
+        let (args, file) = private(SECRET.as_bytes(), 0).inherited(&[])?;
+        let path = args.get(1).context("missing path")?;
+        let fd = file.0.as_raw_fd();
+        let mut intended = Command::new("cat");
+        intended.arg(path);
+        file.attach(&mut intended);
+        // This spawn deliberately bypasses the provider executor. Holding a
+        // prepared command must never grant another child access to its file.
+        let unrelated = Command::new("sh")
+            .args(["-c", "test ! -e \"$1\"", "sh", path])
+            .status()?;
+        assert!(unrelated.success(), "unrelated child inherited fd {fd}");
+        let output = intended.output()?;
+        assert!(output.status.success());
+        assert_eq!(output.stdout, SECRET.as_bytes());
+        // Spawning must not have cleared the parent's descriptor flag either.
+        assert!(
+            Command::new("sh")
+                .args(["-c", "test ! -e \"$1\"", "sh", path])
+                .status()?
+                .success()
+        );
         Ok(())
     }
 

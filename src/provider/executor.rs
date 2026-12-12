@@ -296,17 +296,24 @@ impl Executor {
             .context("could not start port relay")
     }
 
-    /// Replace sshpod with the foreground client so descriptors, signals and
-    /// the client's exit status go directly to the caller.
+    /// Run the foreground client with the caller's stdio and exit status.
+    /// Private files require child-only descriptor setup and a supervisor;
+    /// other sessions can replace sshpod directly.
     pub(crate) fn session(
         &self,
         args: &[String],
         tty: bool,
         file: Option<PrivateFile<'_>>,
     ) -> Result<()> {
-        let (args, _inherited) = self.session_arguments(args, file)?;
+        let (args, inherited) = self.session_arguments(args, file)?;
         let spec = self.transport(&self.provider.podman(), &args, None, tty, Prompts::Allowed);
-        let error = Command::new(&spec.program).args(spec.args).exec();
+        let mut command = Command::new(&spec.program);
+        command.args(spec.args);
+        if let Some(file) = inherited {
+            return super::session::run(command, file)
+                .with_context(|| format!("could not open session on provider {:?}", self.name));
+        }
+        let error = command.exec();
         Err(error).with_context(|| format!("could not open session on provider {:?}", self.name))
     }
 

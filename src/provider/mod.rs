@@ -7,6 +7,7 @@ mod git_ref;
 mod git_url;
 mod private_file;
 pub(crate) mod probe;
+mod session;
 
 use std::{borrow::Cow, path::PathBuf};
 

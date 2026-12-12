@@ -449,9 +449,7 @@ pub(super) fn effective_environment(
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command,
-    };
+    use std::{collections::BTreeMap, fs, path::PathBuf, process::Command};
 
     use anyhow::{Context, Result, ensure};
 
@@ -613,11 +611,19 @@ mod tests {
             ensure!(output.status.success(), "mktemp failed");
             let root = PathBuf::from(String::from_utf8(output.stdout)?.trim());
             let podman = root.join("podman");
-            fs::write(
-                &podman,
-                format!("#!/bin/sh\necho \"$4\" >> \"$(dirname \"$0\")/probes\"\n{answer}\n"),
-            )?;
-            fs::set_permissions(&podman, fs::Permissions::from_mode(0o700))?;
+            // Other test threads can fork while a file is open for writing;
+            // CLOEXEC acts only at exec and that copy can cause ETXTBSY. A
+            // separate writer keeps executable setup out of those forks.
+            let written = Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "printf '%s' \"$1\" > \"$2\" && chmod 700 \"$2\"",
+                    "sh",
+                    &format!("#!/bin/sh\necho \"$4\" >> \"${{0%/*}}/probes\"\n{answer}\n"),
+                ])
+                .arg(&podman)
+                .status()?;
+            ensure!(written.success(), "could not write the probe fixture");
             let executor = Executor::new("local", &Provider::Local { podman });
             Ok(Self { root, executor })
         }

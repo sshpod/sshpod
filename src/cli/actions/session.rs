@@ -3,7 +3,7 @@
 use crate::{config::Store, workspace};
 use anyhow::Result;
 
-/// Replace the CLI with an attached Podman or OpenSSH client.
+/// Run an attached Podman or OpenSSH client with the caller's standard streams.
 ///
 /// # Errors
 ///

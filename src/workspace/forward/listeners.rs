@@ -261,6 +261,7 @@ mod tests {
     };
 
     use anyhow::{Context, ensure};
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
     use super::{
         AtomicBool, Binding, Duration, Event, Executor, Ipv4Addr, Port, Result, Shutdown,
@@ -308,6 +309,7 @@ mod tests {
         bytes: &mut [u8],
         deadline: Instant,
     ) -> io::Result<usize> {
+        stream.set_nonblocking(true)?;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -316,7 +318,14 @@ mod tests {
                     "relay did not send bytes or EOF before the deadline",
                 ));
             }
-            stream.set_read_timeout(Some(remaining.min(Duration::from_millis(250))))?;
+            // Keep one deadline across readiness waits and partial reads,
+            // without changing SO_RCVTIMEO for each read.
+            let timeout = Timespec::try_from(remaining).map_err(io::Error::other)?;
+            match poll(&mut [PollFd::new(&*stream, PollFlags::IN)], Some(&timeout)) {
+                Ok(0) | Err(rustix::io::Errno::INTR) => continue,
+                Ok(_) => {}
+                Err(error) => return Err(error.into()),
+            }
             match stream.read(bytes) {
                 Err(error)
                     if matches!(
@@ -332,6 +341,32 @@ mod tests {
 
     #[test]
     fn relay_recovers_from_spawn_failure_and_streams_binary_data() -> Result<()> {
+        const ISOLATED: &str = "SSHPOD_RELAY_FIXTURE_PROCESS";
+        if std::env::var_os(ISOLATED).is_none() {
+            // A fork in any other test temporarily owns every open socket,
+            // even with CLOEXEC. Exercise the real relay in its own process
+            // so EOF and half-close assertions have no unrelated fd owners.
+            let output = Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "workspace::forward::listeners::tests::relay_recovers_from_spawn_failure_and_streams_binary_data",
+                    "--nocapture",
+                ])
+                .env(ISOLATED, "1")
+                .output()?;
+            ensure!(
+                output.status.success(),
+                "isolated relay failed ({}):\n{}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
+        }
+        relay_round_trip()
+    }
+
+    fn relay_round_trip() -> Result<()> {
         let created = Command::new("mktemp").arg("-d").output()?;
         ensure!(created.status.success(), "could not create relay fixture");
         let directory = TempDirectory(PathBuf::from(String::from_utf8(created.stdout)?.trim()));
@@ -376,15 +411,24 @@ mod tests {
             };
             let round_trip = (|| -> Result<_> {
                 let deadline = Instant::now() + Duration::from_secs(60);
-                assert_eq!(read_until(&mut connect()?, &mut [0], deadline)?, 0);
+                assert_eq!(
+                    read_until(&mut connect()?, &mut [0], deadline)
+                        .context("read EOF after failed relay spawn")?,
+                    0
+                );
                 symlink("/bin/cat", program)?;
                 let mut client = connect()?;
-                client.write_all(&payload)?;
-                client.shutdown(Shutdown::Write)?;
+                client
+                    .write_all(&payload)
+                    .context("write binary relay payload")?;
+                client
+                    .shutdown(Shutdown::Write)
+                    .context("half-close relay client")?;
                 let mut echoed = [0; 3];
                 let mut pending = echoed.as_mut_slice();
                 while !pending.is_empty() {
-                    let count = read_until(&mut client, pending, deadline)?;
+                    let count = read_until(&mut client, pending, deadline)
+                        .context("read binary relay response")?;
                     ensure!(count != 0, "relay closed before echoing the full payload");
                     pending = pending
                         .get_mut(count..)
