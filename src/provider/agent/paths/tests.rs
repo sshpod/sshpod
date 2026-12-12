@@ -280,24 +280,53 @@ fn provider_script_checks_every_directory_and_repairs_only_a_real_generation() -
 }
 
 #[test]
-fn socket_limits_count_encoded_bytes() {
-    let prefix = format!("/{}", "é".repeat(53));
-    assert!(socket_path(Path::new(&prefix)).is_ok());
-    assert!(socket_path(Path::new(&format!("{prefix}a"))).is_err());
+fn socket_limits_count_encoded_bytes() -> Result<()> {
+    let longest = format!(
+        "/{}{}",
+        "é".repeat((SOCKET_PATH_MAX - 1) / 2),
+        "a".repeat((SOCKET_PATH_MAX - 1) % 2)
+    );
+    assert_eq!(longest.len(), SOCKET_PATH_MAX);
+    socket_path(Path::new(&longest))?;
+    let error = socket_path(Path::new(&format!("{longest}a")))
+        .err()
+        .context("accepted an overlong socket path")?;
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("at most {SOCKET_PATH_MAX} bytes")),
+        "{error}"
+    );
     assert!(socket_path(Path::new("relative")).is_err());
+    Ok(())
+}
+
+#[test]
+fn socket_limit_is_the_longest_path_the_platform_binds() -> Result<()> {
+    let temp = TempDir::new()?;
+    let base = temp.path().join("s");
+    let pad = SOCKET_PATH_MAX
+        .checked_sub(base.as_os_str().len())
+        .context("temporary directory too long for a socket")?;
+    let longest = PathBuf::from(format!("{}{}", base.display(), "x".repeat(pad)));
+    socket_path(&longest)?;
+    drop(UnixListener::bind(&longest)?);
+    let overlong = PathBuf::from(format!("{}x", longest.display()));
+    assert!(socket_path(&overlong).is_err());
+    assert!(UnixListener::bind(&overlong).is_err());
+    Ok(())
 }
 
 #[test]
 fn validates_runtime_ownership_and_prunes_only_dead_sockets() -> Result<()> {
-    let output = std::process::Command::new("mktemp").arg("-d").output()?;
-    ensure!(output.status.success());
-    let root = PathBuf::from(String::from_utf8(output.stdout)?.trim());
+    let temp = TempDir::new()?;
+    let root = temp.path();
     let uid = rustix::process::geteuid().as_raw();
-    directory(&root, uid, 0o700)?;
-    assert!(directory(&root, uid.wrapping_add(1), 0o700).is_err());
-    assert!(directory(&root, uid, 0o711).is_err());
+    directory(root, uid, 0o700)?;
+    assert!(directory(root, uid.wrapping_add(1), 0o700).is_err());
+    assert!(directory(root, uid, 0o711).is_err());
     assert!(directory(&root.join("missing"), uid, 0o700).is_err());
-    symlink(&root, root.join("link"))?;
+    symlink(root, root.join("link"))?;
     assert!(directory(&root.join("link"), uid, 0o700).is_err());
     let live = root.join("0000000000000000.sock");
     let dead = root.join("0000000000000001.sock");
@@ -307,8 +336,8 @@ fn validates_runtime_ownership_and_prunes_only_dead_sockets() -> Result<()> {
     let private_dead = root.join("sshpod-0000000000000001.sock");
     let _private_listener = UnixListener::bind(&private_live)?;
     stale_socket(&private_dead)?;
-    super::super::relay::clean_stale(&root, "")?;
-    super::super::relay::clean_stale(&root, "sshpod-")?;
+    super::super::relay::clean_stale(root, "")?;
+    super::super::relay::clean_stale(root, "sshpod-")?;
     assert!(dead.exists() && private_dead.exists());
     ensure!(
         std::process::Command::new("touch")
@@ -317,15 +346,14 @@ fn validates_runtime_ownership_and_prunes_only_dead_sockets() -> Result<()> {
             .status()?
             .success()
     );
-    super::super::relay::clean_stale(&root, "sshpod-")?;
+    super::super::relay::clean_stale(root, "sshpod-")?;
     assert!(private_live.exists());
     assert!(!private_dead.exists());
     assert!(dead.exists());
-    super::super::relay::clean_stale(&root, "")?;
+    super::super::relay::clean_stale(root, "")?;
     assert!(!dead.exists());
     assert!(live.exists());
     assert!(root.join("link").is_symlink());
-    fs::remove_dir_all(root)?;
     Ok(())
 }
 

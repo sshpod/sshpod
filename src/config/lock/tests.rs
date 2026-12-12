@@ -23,8 +23,13 @@ const CONFIGURATION_BUSY: &str =
 pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
+    /// A private, uniquely named directory under `/tmp` rather than
+    /// `$TMPDIR`: macOS temporary directories are long enough to push agent
+    /// socket fixtures past the platform's socket path limit.
     pub(crate) fn new() -> Result<Self> {
-        let output = Command::new("mktemp").arg("-d").output()?;
+        let output = Command::new("mktemp")
+            .args(["-d", "/tmp/sshpod-test.XXXXXXXXXX"])
+            .output()?;
         ensure!(output.status.success(), "mktemp failed");
         Ok(Self(PathBuf::from(
             String::from_utf8(output.stdout)?.trim(),

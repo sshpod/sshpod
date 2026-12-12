@@ -16,7 +16,10 @@ use std::{
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Result<Self> {
-        let output = Command::new("mktemp").arg("-d").output()?;
+        // Under /tmp: a long $TMPDIR, as on macOS, overflows socket paths.
+        let output = Command::new("mktemp")
+            .args(["-d", "/tmp/sshpod-test.XXXXXXXXXX"])
+            .output()?;
         ensure!(output.status.success(), "mktemp failed");
         Ok(Self(PathBuf::from(
             String::from_utf8(output.stdout)?.trim(),

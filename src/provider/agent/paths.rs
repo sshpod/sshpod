@@ -24,10 +24,20 @@ pub(crate) fn valid_hex(name: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
+/// The longest path `bind` accepts: `sun_path` holds the path and its
+/// terminating NUL, 108 bytes on Linux and 104 on macOS and the BSDs. Other
+/// platforms get the smaller limit, so an overlong path fails here with a
+/// clear error rather than as a bind error.
+const SOCKET_PATH_MAX: usize = if cfg!(any(target_os = "linux", target_os = "android")) {
+    107
+} else {
+    103
+};
+
 pub(super) fn socket_path(path: &Path) -> Result<()> {
     ensure!(
-        path.is_absolute() && path.as_os_str().len() <= 107,
-        "agent socket path must be absolute and at most 107 bytes"
+        path.is_absolute() && path.as_os_str().len() <= SOCKET_PATH_MAX,
+        "agent socket path must be absolute and at most {SOCKET_PATH_MAX} bytes"
     );
     Ok(())
 }

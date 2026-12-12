@@ -154,9 +154,13 @@ fn projecting_podman(f: &Fixture, info: &str, accepted: &str) -> Result<()> {
 }
 impl Fixture {
     fn new() -> Result<Self> {
-        let out = Command::new("mktemp").args(["-d"]).output()?;
+        // Under /tmp: a long $TMPDIR, as on macOS, overflows the agent
+        // socket paths built beneath this directory.
+        let out = Command::new("mktemp")
+            .args(["-d", "/tmp/sshpod-test.XXXXXXXXXX"])
+            .output()?;
         ensure!(out.status.success(), "mktemp failed");
-        // macOS temp directories may use /var, a symlink to /private/var.
+        // On macOS /tmp is a symlink to /private/tmp.
         let f = Self(fs::canonicalize(String::from_utf8(out.stdout)?.trim())?);
         let dir = &f.0;
         if cfg!(target_os = "macos") {
