@@ -43,8 +43,8 @@ mod checkout_mount;
 mod inspect;
 pub(crate) use checkout_mount::checkout_mount;
 pub(crate) use commands::{
-    InvalidCreatedId, LifecycleCommandFailed, SessionIo, exec_environment_fits, rename, session,
-    session_uses_private_file,
+    InvalidCreatedId, LifecycleCommandFailed, SessionIo, exec_environment_fits, git_identity_probe,
+    rename, session, session_uses_private_file,
 };
 pub(crate) use inspect::recovery_labels_are_owned;
 pub(crate) use inspect::{

@@ -247,11 +247,6 @@ pub(crate) fn session(
     let tty = matches!(io, SessionIo::Terminal)
         && io::stdin().is_terminal()
         && io::stdout().is_terminal();
-    let delivery = if session_uses_private_file(executor) {
-        Delivery::File
-    } else {
-        Delivery::Arguments
-    };
     let mut invocation = exec_args(
         container,
         folder,
@@ -259,10 +254,59 @@ pub(crate) fn session(
         environment,
         program,
         rest,
-        delivery,
+        session_delivery(executor),
     );
     invocation.insert(1, if tty { "-it" } else { "-i" });
     executor.session(&invocation.args, tty, invocation.private_file())
+}
+
+fn session_delivery(executor: &Executor) -> Delivery {
+    if session_uses_private_file(executor) {
+        Delivery::File
+    } else {
+        Delivery::Arguments
+    }
+}
+
+pub(crate) fn git_identity_probe(
+    executor: &Executor,
+    container: &str,
+    folder: &str,
+    user: Option<&str>,
+    environment: &BTreeMap<String, Option<String>>,
+) -> Result<crate::provider::WithheldOutput> {
+    let args = [
+        "-s",
+        "TERM",
+        "5",
+        "/bin/sh",
+        "-c",
+        // BusyBox timeout signals only its direct child. An asynchronous
+        // setsid child is not a group leader, so its PID remains the PGID.
+        // Pin the original environment before another shell can filter it.
+        r#"exec 3<"/proc/$$/environ" || exit 2
+trap 'if [ -n "$!" ]; then kill -KILL "$!" 2>/dev/null; kill -KILL "-$!" 2>/dev/null; wait "$!"; fi; exit 124' TERM
+setsid /bin/sh -c "$1" sshpod-git-identity <&3 3<&- &
+wait "$!""#,
+        "sshpod-git-identity",
+        include_str!("git_identity.sh"),
+    ]
+    .map(str::to_owned);
+    let invocation = exec_args(
+        container,
+        folder,
+        user,
+        environment,
+        "timeout",
+        &args,
+        session_delivery(executor),
+    );
+    executor.capture_session_probe(
+        &invocation.args,
+        invocation.private_file(),
+        256,
+        super::time_limit(std::time::Duration::from_secs(15)),
+    )
 }
 
 /// Whether [`session`] delivers environment values in a private file. An SSH

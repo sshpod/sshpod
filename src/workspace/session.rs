@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::{
+    ClientIdentity,
     agent::Policy,
     container, logs,
     project::{InvalidConfiguration, load_session_project},
@@ -13,7 +14,11 @@ use crate::{
     identity::Mapping,
     podman::{self, ShellMode},
     progress,
-    provider::{BoundEnvironment, Executor, Provider, agent::Lease, validate_name},
+    provider::{
+        BoundEnvironment, Executor, Provider,
+        agent::{Generation, Lease},
+        validate_name,
+    },
 };
 use anyhow::{Context, Result, bail, ensure};
 
@@ -74,17 +79,32 @@ impl ReadyContainer {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum SessionMode {
-    Ordinary,
+#[derive(Clone, Copy)]
+enum SessionMode<'a> {
+    Ordinary(Option<&'a ClientIdentity>),
     /// Ordinary, except that a configuration that was read but is not a
     /// valid document opens a recovery session instead of failing.
-    Recoverable,
+    Recoverable(Option<&'a ClientIdentity>),
     SshRelay,
     SshRelayProbe,
 }
 
-impl SessionMode {
+impl<'a> SessionMode<'a> {
+    const fn git_identity(self) -> Option<&'a ClientIdentity> {
+        match self {
+            Self::Ordinary(identity) | Self::Recoverable(identity) => identity,
+            Self::SshRelay | Self::SshRelayProbe => None,
+        }
+    }
+
+    const fn io(self) -> podman::SessionIo {
+        if self.relays() {
+            podman::SessionIo::Binary
+        } else {
+            podman::SessionIo::Terminal
+        }
+    }
+
     const fn relays(self) -> bool {
         matches!(self, Self::SshRelay | Self::SshRelayProbe)
     }
@@ -112,10 +132,16 @@ pub(crate) fn enter(
         workspace,
         provider,
         command,
-        BTreeMap::new(),
-        None,
+        SessionOptions::default(),
         None,
     )
+}
+
+#[derive(Default)]
+pub(crate) struct SessionOptions<'a> {
+    pub(crate) overrides: BTreeMap<String, Option<String>>,
+    pub(crate) forward_agent: Option<bool>,
+    pub(crate) git_identity: Option<&'a ClientIdentity>,
 }
 
 /// `started` carries what a preceding `ssh --start` read, so the session's
@@ -125,8 +151,7 @@ pub(crate) fn enter_with_environment(
     workspace: &str,
     provider: Option<&str>,
     command: Option<&[String]>,
-    overrides: BTreeMap<String, Option<String>>,
-    forward_agent: Option<bool>,
+    options: SessionOptions<'_>,
     started: Option<Started>,
 ) -> Result<()> {
     open_session(
@@ -135,10 +160,10 @@ pub(crate) fn enter_with_environment(
         provider,
         SessionInput {
             command,
-            overrides,
-            mode: SessionMode::Ordinary,
+            overrides: options.overrides,
+            mode: SessionMode::Ordinary(options.git_identity),
         },
-        forward_agent,
+        options.forward_agent,
         started,
     )
 }
@@ -151,8 +176,7 @@ pub(crate) fn enter_recoverable(
     workspace: &str,
     provider: Option<&str>,
     command: Option<&[String]>,
-    overrides: BTreeMap<String, Option<String>>,
-    forward_agent: Option<bool>,
+    options: SessionOptions<'_>,
 ) -> Result<()> {
     open_session(
         store,
@@ -160,10 +184,10 @@ pub(crate) fn enter_recoverable(
         provider,
         SessionInput {
             command,
-            overrides,
-            mode: SessionMode::Recoverable,
+            overrides: options.overrides,
+            mode: SessionMode::Recoverable(options.git_identity),
         },
-        forward_agent,
+        options.forward_agent,
         None,
     )
 }
@@ -220,7 +244,7 @@ fn open_session(
         executor = executor.with_environment(started.environment);
         user_environment = started.user_environment;
     }
-    let executor = if mode == SessionMode::SshRelayProbe {
+    let executor = if matches!(mode, SessionMode::SshRelayProbe) {
         executor.noninteractive()
     } else {
         executor
@@ -256,8 +280,7 @@ fn open_session(
                 &container,
                 &target,
                 &invalid,
-                input.command,
-                input.overrides,
+                input,
                 RecoveryLog {
                     store,
                     workspace,
@@ -290,7 +313,7 @@ fn open_session(
 struct SessionInput<'a> {
     command: Option<&'a [String]>,
     overrides: BTreeMap<String, Option<String>>,
-    mode: SessionMode,
+    mode: SessionMode<'a>,
 }
 
 fn run_session(
@@ -317,17 +340,6 @@ fn run_session(
         executor.provider_name(),
     )?;
     let generation = target.agent.generation(executor, &container)?;
-    let start_lease = || {
-        generation
-            .as_ref()
-            .map(|generation| Lease::start(executor, generation))
-            .transpose()
-    };
-    let mut lease = if target.agent == Policy::Explicit {
-        start_lease()?
-    } else {
-        None
-    };
     let folder = match container.folder {
         Some(folder) => folder,
         None => substituted_workspace_folder(executor, config, source, workspace)?,
@@ -341,13 +353,10 @@ fn run_session(
         workspace,
     )?;
     if !mode.relays() {
-        session.insert(
-            "SSH_AUTH_SOCK".into(),
-            lease.as_ref().map(|lease| lease.socket.clone()),
-        );
+        session.insert("SSH_AUTH_SOCK".into(), None);
     }
     session.extend(overrides);
-    let session = user_env::without_markers(session);
+    let mut session = user_env::without_markers(session);
     let probe = ProbeTarget {
         executor,
         container: &container.id,
@@ -355,42 +364,43 @@ fn run_session(
         workspace,
         setting: ProbeSetting::of(config),
     };
-    // Probe values reach a process only through a private file: never as
-    // arguments, which an SSH session uses for its values.
-    let private = podman::session_uses_private_file(executor);
-    // Relays carry the SSH protocol to the container, not a user's command.
-    let ordinary = !mode.relays();
-    if ordinary && !private && command.is_some() {
-        user_env::skip_for_ssh_exec(probe.setting, executor.provider_name());
-    }
-    let mut env = if ordinary && private {
-        user_env::effective_environment(user_environment.snapshot(&probe)?, &session)
-    } else {
-        user_env::effective_environment(None, &session)
-    };
+    let mut env = session_environment(&probe, user_environment, &session, mode, command.is_some())?;
     podman::warn_exposed(podman::assigned_environment(&env));
+    let mut lease = None;
     let shell: Vec<String>;
     let command = if let Some(argv) = command {
         argv
     } else {
-        shell = attach(
-            &probe,
-            user_environment,
-            &folder,
-            &session,
-            config.lifecycle.post_attach.as_ref(),
-        )?;
+        let hook = config.lifecycle.post_attach.as_ref();
+        if target.agent == Policy::Explicit && hook.is_some_and(super::lifecycle::launches_command)
+        {
+            lease = start_lease(executor, generation.as_ref())?;
+            if let Some(lease) = &lease {
+                session.insert("SSH_AUTH_SOCK".into(), Some(lease.socket.clone()));
+            }
+        }
+        shell = attach(&probe, user_environment, &folder, &session, hook)?;
         &shell
     };
+    if let Some(identity) = mode.git_identity() {
+        // An explicitly authorized attach hook may have needed its own socket.
+        // Close that lease before the probe can inspect the mounted directory.
+        drop(lease.take());
+        identity.apply(
+            executor,
+            workspace,
+            &container.id,
+            &folder,
+            user.as_deref(),
+            &mut env,
+        )?;
+    }
     // Unsetting SSH_AUTH_SOCK alone cannot hide a live socket in the mount.
-    if target.agent == Policy::Provider {
-        lease = start_lease()?;
-        env.insert(
-            "SSH_AUTH_SOCK".into(),
-            lease.as_ref().map(|lease| lease.socket.clone()),
-        );
+    if target.agent != Policy::Off && lease.is_none() {
+        lease = start_lease(executor, generation.as_ref())?;
     }
     if let Some(lease) = &mut lease {
+        env.insert("SSH_AUTH_SOCK".into(), Some(lease.socket.clone()));
         lease.inherit()?;
     }
     podman::session(
@@ -400,12 +410,34 @@ fn run_session(
         user.as_deref(),
         &env,
         command,
-        if mode.relays() {
-            podman::SessionIo::Binary
-        } else {
-            podman::SessionIo::Terminal
-        },
+        mode.io(),
     )
+}
+
+fn start_lease(executor: &Executor, generation: Option<&Generation>) -> Result<Option<Lease>> {
+    generation
+        .map(|generation| Lease::start(executor, generation))
+        .transpose()
+}
+
+fn session_environment(
+    probe: &ProbeTarget<'_>,
+    cache: &mut UserEnvCache,
+    session: &BTreeMap<String, Option<String>>,
+    mode: SessionMode<'_>,
+    executing: bool,
+) -> Result<BTreeMap<String, Option<String>>> {
+    let private = podman::session_uses_private_file(probe.executor);
+    if !mode.relays() && !private && executing {
+        user_env::skip_for_ssh_exec(probe.setting, probe.executor.provider_name());
+    }
+    // Only ordinary local sessions deliver captured shell values privately.
+    let snapshot = if !mode.relays() && private {
+        cache.snapshot(probe)?
+    } else {
+        None
+    };
+    Ok(user_env::effective_environment(snapshot, session))
 }
 
 enum Loaded {
@@ -419,9 +451,9 @@ fn load(
     executor: &Executor,
     target: &super::ResolvedTarget,
     workspace: &str,
-    mode: SessionMode,
+    mode: SessionMode<'_>,
 ) -> Result<Loaded> {
-    if mode != SessionMode::Recoverable {
+    if !matches!(mode, SessionMode::Recoverable(_)) {
         return load_session_project(executor, target, workspace)
             .map_err(InvalidConfiguration::into_ordinary)
             .map(|project| Loaded::Valid(Box::new(project)));
@@ -465,8 +497,7 @@ fn recover(
     container: &podman::ManagedContainer,
     target: &super::ResolvedTarget,
     invalid: &InvalidConfiguration,
-    command: Option<&[String]>,
-    overrides: BTreeMap<String, Option<String>>,
+    input: SessionInput<'_>,
     mut log: RecoveryLog<'_>,
 ) -> Result<()> {
     let summary = invalid.summary();
@@ -495,24 +526,30 @@ fn recover(
             "{summary}; cannot recover: the workspace folder of this container is unknown; repair the configuration from the provider or rebuild"
         );
     };
-    // A recovery session runs no hooks, so the lease may start at once.
-    let mut lease = target
-        .agent
-        .generation(executor, container)?
-        .map(|generation| Lease::start(executor, &generation))
-        .transpose()?;
-    let mut session = BTreeMap::from([(
-        "SSH_AUTH_SOCK".to_owned(),
-        lease.as_ref().map(|lease| lease.socket.clone()),
-    )]);
-    session.extend(overrides);
+    let generation = target.agent.generation(executor, container)?;
+    let mut session = BTreeMap::from([("SSH_AUTH_SOCK".to_owned(), None)]);
+    session.extend(input.overrides);
     let notice = format!(
         "Recovery session: {summary}; running as {user} in the recorded workspace folder without remoteUser, remoteEnv, userEnvProbe, or postAttachCommand"
     );
     log.timeline.notice(&notice);
     logs::save_or_warn(log.store, log.workspace, log.provider, &log.timeline);
     progress::announce(format_args!("{notice}"));
-    let env = user_env::effective_environment(None, &user_env::without_markers(session));
+    let mut env = user_env::effective_environment(None, &user_env::without_markers(session));
+    if let Some(identity) = input.mode.git_identity() {
+        identity.apply(
+            executor,
+            log.workspace,
+            &container.id,
+            folder,
+            Some(&user),
+            &mut env,
+        )?;
+    }
+    let mut lease = start_lease(executor, generation.as_ref())?;
+    if let Some(lease) = &lease {
+        env.insert("SSH_AUTH_SOCK".into(), Some(lease.socket.clone()));
+    }
     podman::warn_exposed(podman::assigned_environment(&env));
     let shell = interactive_shell(None);
     if let Some(lease) = &mut lease {
@@ -524,7 +561,7 @@ fn recover(
         folder,
         Some(&user),
         &env,
-        command.unwrap_or(&shell),
+        input.command.unwrap_or(&shell),
         podman::SessionIo::Terminal,
     )
 }

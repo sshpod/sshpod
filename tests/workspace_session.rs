@@ -28,6 +28,9 @@ mod compose_features;
 #[path = "workspace_session/compose_inputs.rs"]
 mod compose_inputs;
 
+#[path = "workspace_session/git_identity.rs"]
+mod git_identity;
+
 #[path = "workspace_session/session_env.rs"]
 mod session_env;
 
@@ -310,11 +313,13 @@ exec /bin/mv "$3" "$4"
         )
     }
     fn command(&self, target: &str) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_sshpod"));
+        self.command_with(target, Command::new(env!("CARGO_BIN_EXE_sshpod")))
+    }
+    fn command_with(&self, target: &str, mut c: Command) -> Command {
+        clear_git_environment(&mut c);
         c.env("HOME", &self.0)
             // The simulated provider must use only fixture Git configuration.
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("GIT_CONFIG_GLOBAL")
             .env_remove("RUST_BACKTRACE")
             .env_remove("RUST_LIB_BACKTRACE")
             .env("MAPPING_FIXTURE", self.0.join("mapping-probe.sh"))
@@ -1044,7 +1049,9 @@ fn connect_configured_forward(cmd: &mut Command) -> Result<()> {
 }
 
 fn fixture_git(directory: &Path, args: &[&str]) -> Result<String> {
-    let result = Command::new("git")
+    let mut git = Command::new("git");
+    clear_git_environment(&mut git);
+    let result = git
         .arg("-C")
         .arg(directory)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -1059,4 +1066,12 @@ fn fixture_git(directory: &Path, args: &[&str]) -> Result<String> {
         .output()?;
     ensure!(result.status.success(), "{result:?}");
     Ok(String::from_utf8(result.stdout)?.trim().to_owned())
+}
+
+fn clear_git_environment(command: &mut Command) {
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"GIT_") {
+            command.env_remove(name);
+        }
+    }
 }

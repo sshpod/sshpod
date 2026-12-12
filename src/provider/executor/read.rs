@@ -73,6 +73,31 @@ impl Executor {
         limit: usize,
         timeout: std::time::Duration,
     ) -> Result<WithheldOutput> {
+        self.capture_command(self.command(None, program, args), operation, limit, timeout)
+    }
+
+    pub(crate) fn capture_session_probe(
+        &self,
+        args: &[String],
+        file: Option<super::PrivateFile<'_>>,
+        limit: usize,
+        timeout: Duration,
+    ) -> Result<WithheldOutput> {
+        let (args, inherited) = self.session_arguments(args, file)?;
+        let mut command = self.command(None, &self.provider.podman(), &args);
+        if let Some(file) = inherited {
+            file.attach(&mut command);
+        }
+        self.capture_command(command, "Git identity probe", limit, timeout)
+    }
+
+    fn capture_command(
+        &self,
+        command: std::process::Command,
+        operation: &str,
+        limit: usize,
+        timeout: Duration,
+    ) -> Result<WithheldOutput> {
         let group = match self.provider {
             Provider::Local { .. } => probe::ProcessGroup::Isolated,
             Provider::Ssh { .. } => probe::ProcessGroup::Inherited,
@@ -80,7 +105,7 @@ impl Executor {
         let label = format!("{operation} on provider {:?}", self.name);
         Ok(
             match probe::run_binary(
-                self.command(None, program, args),
+                command,
                 group,
                 probe::Streams::new(probe::Overflow::Stop).discarding_stderr(),
                 timeout,

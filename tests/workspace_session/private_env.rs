@@ -198,6 +198,34 @@ fn succeeded(provider: &str, output: Output) -> Result<String> {
 }
 
 #[test]
+fn local_exec_delivers_env_below_a_group_writable_cache_in_a_private_directory() -> Result<()> {
+    let p = Private::new(&serde_json::json!({"image": "alpine", "userEnvProbe": "none"}))?;
+    let cache = p.runtime.join(".cache");
+    let runtime = cache.join("runtime");
+    fs::create_dir_all(&runtime)?;
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o775))?;
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700))?;
+    fs::write(p.f.0.join("state"), "running\n")?;
+    let child = p
+        .cli("local", "exec")
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .args([
+            "--env",
+            "FOO=bar",
+            "--",
+            "/bin/sh",
+            "-c",
+            r#"test "$FOO" = bar"#,
+        ])
+        .process_group(0)
+        .spawn()?;
+    assert!(bounded_wait(child)?.success());
+    assert!(p.has_line("exec-env", "FOO=bar")?);
+    assert_eq!(entries(&runtime)?, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
 fn values_reach_the_container_but_never_process_arguments() -> Result<()> {
     for provider in ["local", "remote"] {
         let p = Private::new(&serde_json::json!({

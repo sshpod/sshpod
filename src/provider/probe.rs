@@ -255,6 +255,20 @@ pub(crate) fn run(
     )
 }
 
+/// Read a client command with closed stdin and a bounded diagnostic prefix.
+pub(crate) fn client_read(mut command: Command, limit: usize) -> Result<ProbeOutput<Vec<u8>>> {
+    command.stdin(Stdio::null());
+    run_binary(
+        command,
+        ProcessGroup::Isolated,
+        Streams::new(Overflow::Stop),
+        Duration::from_secs(5),
+        limit,
+        "client Git identity read",
+        |_| false,
+    )
+}
+
 pub(super) fn run_binary(
     mut command: Command,
     group: ProcessGroup,

@@ -6,6 +6,14 @@ may be combined or rewritten as the prototype evolves.
 
 ## Unreleased
 
+- Add per-session `--git-identity` to `ssh`, `ssh --start`, and `exec`.
+  Client global identity fills fields missing in the workspace folder at
+  session start. Injected fields override later edits and identities in
+  other repositories. Injection refuses conflicting Git configuration
+  environment variables. The provider receives the values, which are visible
+  in process arguments over SSH. Hooks, builds, editor and sshd sessions are
+  excluded. sshpod never writes identity or signing settings to Git configuration.
+
 - Add `up --subdir <path>` to use a subdirectory of a new SSH Git checkout
   as the workspace root for discovery, `${localWorkspaceFolder}`,
   `initializeCommand`, and the default mount. The value must be a literal

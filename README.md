@@ -720,6 +720,27 @@ remaining target binding.
 
 ### Git and SSH signing
 
+Use `sshpod ssh demo --git-identity`, `sshpod ssh demo --start --git-identity`, or
+`sshpod exec demo --git-identity -- git status` to supply missing
+`user.name` and `user.email` for one session from the client’s global Git
+settings and their includes. The client read runs from `/` and could read repository
+configuration only if `/` itself were a Git repository trusted by Git (on normal
+systems, it is not). sshpod never writes Git configuration
+or sets `gpg.ssh.program`. You control signing independently. sshpod disables `GIT_TRACE` and all Trace2
+output for its identity reads. Git commands you run later use your trace settings.
+
+**Identity precedence is a snapshot at session entry in the workspace folder.**
+After any attach hook, sshpod checks each key as the session user. A configured
+key (even an empty one) wins. Injected values override later file edits,
+branch-dependent includes, and identities in nested or other repositories
+during that session. An existing Git environment configuration stack conflicts
+if injection is needed. The flag sends identity to the provider. On SSH
+providers, injected values appear in process arguments. With verbose `sshArgs`
+(such as `-v`), OpenSSH may print the remote command and its injected values.
+Hooks, builds, editor
+connections, and sshd sessions receive no identity overlay.
+See [session environment](docs/session-environment.md#git-identity).
+
 For a trusted standalone workspace, `sshpod up demo --forward-agent` mounts a
 dedicated directory and grants the startup hooks and dotfiles installer access
 to the client agent. Use `sshpod ssh demo --forward-agent` or

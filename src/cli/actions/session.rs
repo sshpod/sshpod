@@ -31,6 +31,7 @@ const ENV_FILE_LIMIT: u64 = 64 * 1024;
 /// Client-side environment options for one process invocation.
 #[derive(Default, Eq, PartialEq)]
 pub struct Environment {
+    git_identity: bool,
     forward_agent: Option<bool>,
     assignments: Vec<String>,
     files: Vec<PathBuf>,
@@ -40,6 +41,7 @@ impl fmt::Debug for Environment {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Environment")
+            .field("git_identity", &self.git_identity)
             .field("forward_agent", &self.forward_agent)
             .field("assignments", &self.assignments.len())
             .field("files", &self.files.len())
@@ -50,6 +52,7 @@ impl fmt::Debug for Environment {
 impl Environment {
     pub(crate) fn from_matches(args: &ArgMatches) -> Self {
         Self {
+            git_identity: args.get_flag("git-identity"),
             forward_agent: crate::cli::dispatch::agent_override(args),
             assignments: args
                 .get_many::<String>("env")
@@ -198,25 +201,47 @@ pub fn enter(
     environment: &Environment,
     entry: SessionEntry,
 ) -> Result<()> {
+    // HOME and XDG also select sshpod's settings. Diagnose ambiguous Git paths
+    // before looking up an implicit provider in a different settings file.
+    let client_paths = environment
+        .git_identity
+        .then(workspace::ClientConfigPaths::from_environment)
+        .transpose()
+        .with_context(|| format!("Git identity configuration for workspace {workspace:?}"))?;
     let store = Store::discover()?;
     let overrides = environment.read()?;
+    // Resolve an implicit target locally once, so errors name the same provider
+    // the session will enter, including when --start precedes it.
+    let selected = if environment.git_identity && provider.is_none() {
+        Some(workspace::connection_provider(&store, workspace, None)?)
+    } else {
+        None
+    };
+    let provider = provider.or(selected.as_deref());
+    let identity = if let (Some(paths), Some(name)) = (client_paths, provider) {
+        paths.read_identity().with_context(|| {
+            format!("Git identity client read for workspace {workspace:?} on provider {name:?}")
+        })?
+    } else {
+        None
+    };
+    let explicit_agent_env = overrides.contains_key("SSH_AUTH_SOCK");
+    let options = workspace::SessionOptions {
+        overrides,
+        forward_agent: environment.forward_agent,
+        git_identity: identity.as_ref(),
+    };
     match entry {
-        SessionEntry::Ordinary => workspace::enter_with_environment(
-            &store,
-            workspace,
-            provider,
-            command,
-            overrides,
-            environment.forward_agent,
-            None,
-        ),
+        SessionEntry::Ordinary => {
+            workspace::enter_with_environment(&store, workspace, provider, command, options, None)
+        }
         SessionEntry::Start => {
             let (selected, result, started) = workspace::resume_for_attach(
                 &store,
                 workspace,
                 provider,
                 environment.forward_agent,
-                overrides.contains_key("SSH_AUTH_SOCK"),
+                explicit_agent_env,
             )?;
             if let Some(result) = result.as_ref() {
                 super::up::emit_diagnostics(result);
@@ -226,19 +251,13 @@ pub fn enter(
                 workspace,
                 Some(&selected),
                 command,
-                overrides,
-                environment.forward_agent,
+                options,
                 Some(started),
             )
         }
-        SessionEntry::Recover => workspace::enter_recoverable(
-            &store,
-            workspace,
-            provider,
-            command,
-            overrides,
-            environment.forward_agent,
-        ),
+        SessionEntry::Recover => {
+            workspace::enter_recoverable(&store, workspace, provider, command, options)
+        }
     }
 }
 

@@ -37,6 +37,56 @@ remove.
 Run `cargo test --locked --test workspace_session session_env::` to check that
 overrides work on both transports and stay out of saved settings.
 
+## Git identity
+
+**sshpod checks identity once, at session start in the workspace folder.**
+A name or email injected at that point overrides Git configuration files for
+the rest of the session, including in nested and other repositories, after
+switching branches with conditional includes, and after later configuration
+edits. Shell startup files can further change the environment.
+
+Pass `--git-identity` on each `sshpod ssh` (including `--start`) or
+`sshpod exec` invocation that should use the client’s identity. With the flag
+off, sshpod skips both identity reads and probes. The client reads its XDG and
+home global Git configuration, with includes and Git's usual last-value
+precedence, or the file selected by `GIT_CONFIG_GLOBAL`. Use absolute paths for
+`HOME`, `XDG_CONFIG_HOME`, and `GIT_CONFIG_GLOBAL`. The client read runs from
+`/` and could read repository configuration only if `/` itself were a Git
+repository trusted by Git (on normal systems, it is not). sshpod refuses
+the read if `/.git` exists and excludes client system settings and the SSH
+host’s identity. Missing keys contribute nothing.
+Present values must be valid UTF-8, at most 4096 bytes, with a non-whitespace
+character and no controls, line separators, or bidi formatting controls. The combined
+Git response for these two keys, including overridden entries, is limited to 64 KiB.
+
+When the client supplies either field, sshpod runs a read-only check as the
+session user with the session environment and `SSH_AUTH_SOCK` removed, after `postAttachCommand`
+for a shell. Exec skips that hook. The check uses the workspace’s effective
+system, global, repository, worktree, and included Git configuration.
+One Git query checks both key names. An empty configured value counts as
+present. If the session user cannot read the selected global or system Git
+configuration, or traverse its parent directories, the check fails.
+For its client and container reads, sshpod clears `GIT_CONFIG` and Git tracing variables, including `GIT_TRACE`.
+It disables all three Trace2 output targets, including destinations set in Git
+configuration files. Git commands you run later use your own tracing settings.
+The container needs Git with environment configuration support, readable
+`/proc/$$/environ`, `/bin/sh`, `setsid`, and `timeout -s TERM`.
+
+Only missing keys with client values enter the final session through
+`GIT_CONFIG_COUNT` and indexed key/value pairs. If injection is needed,
+existing or explicitly removed `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`,
+`GIT_CONFIG_VALUE_*`, or `GIT_CONFIG_PARAMETERS` cause the session to fail.
+Set the missing identity in the container or omit the flag. Git applies its
+usual `author.*`, `committer.*`, `GIT_AUTHOR_*`, and `GIT_COMMITTER_*` rules.
+
+The provider receives the injected identity. Local sessions use a private
+environment file. On SSH providers these values are visible in client and
+provider process arguments. With verbose SSH options such as `sshArgs: ["-v"]`,
+OpenSSH may print the remote command, including the injected values.
+Startup, hooks, builds, editor connections and
+sshd sessions receive no overlay. sshpod never writes Git configuration or
+sets `gpg.ssh.program`. Signing remains under your control.
+
 ## User environment probe
 
 Profile scripts often add `PATH` entries and variables for version managers

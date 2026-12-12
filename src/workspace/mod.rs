@@ -11,6 +11,8 @@ mod dotfiles;
 mod environment;
 mod features;
 mod forward;
+mod git_identity;
+pub(crate) use git_identity::{ClientConfigPaths, ClientIdentity};
 mod lifecycle;
 mod logs;
 mod mapping;
@@ -47,7 +49,7 @@ use root::{CheckoutRoot, WorkspaceRoot};
 use runtime::ensure_runtime_supported;
 use runtime_policy::{ApprovalCommand, RuntimeApproval};
 pub(crate) use session::{
-    Started, enter, enter_recoverable, enter_ssh_relay, enter_with_environment,
+    SessionOptions, Started, enter, enter_recoverable, enter_ssh_relay, enter_with_environment,
 };
 pub(crate) use source::{CHECKOUT_PARENT, source_input};
 use source::{CheckoutRival, checkout_path, infer_source, prepare_source};

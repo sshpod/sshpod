@@ -81,6 +81,9 @@ pub fn new() -> Command {
 
 fn session_environment(command: Command) -> Command {
     command
+        .arg(Arg::new("git-identity").long("git-identity").action(ArgAction::SetTrue)
+            .help("Fill missing workspace Git identity from client global settings for this session")
+            .long_help("Send missing user.name and user.email from client global Git settings to the provider for this session. The workspace-folder check runs once after attach hooks. Injected values override later edits and nested repositories. Existing Git environment configuration can conflict. SSH providers expose injected values in process arguments. sshpod never writes Git configuration. Editor and sshd sessions are excluded."))
         .arg(
             Arg::new("env")
                 .long("env")
@@ -248,6 +251,35 @@ mod tests {
     use anyhow::Context;
 
     use super::new;
+
+    #[test]
+    fn git_identity_is_an_invocation_option_only_on_ssh_and_exec() {
+        for sub in new().get_subcommands() {
+            assert_eq!(
+                sub.get_arguments()
+                    .any(|arg| arg.get_long() == Some("git-identity")),
+                matches!(sub.get_name(), "ssh" | "exec")
+            );
+        }
+        for args in [
+            &["ssh", "demo", "--git-identity"][..],
+            &["ssh", "demo", "--start", "--git-identity"],
+            &["exec", "demo", "--git-identity", "--", "true"],
+        ] {
+            assert!(
+                new()
+                    .try_get_matches_from(["sshpod"].into_iter().chain(args.iter().copied()))
+                    .is_ok()
+            );
+        }
+        for sub in ["ssh-proxy", "ssh-config"] {
+            assert!(
+                new()
+                    .try_get_matches_from(["sshpod", sub, "demo", "--check", "--git-identity"])
+                    .is_err()
+            );
+        }
+    }
 
     #[test]
     fn command_definition_is_valid() {
