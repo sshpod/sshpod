@@ -26,6 +26,8 @@ fn simulated_path(f: &Fixture) -> String {
 pub(super) fn install(f: &Fixture) -> Result<()> {
     let bin = f.0.join("provider-bin");
     fs::create_dir_all(bin.join("transport"))?;
+    let native = bin.join("native");
+    fs::create_dir_all(&native)?;
     // Resolve before the fixture replaces PATH. CI puts Homebrew's GNU tools
     // first; neither the ordinary provider nor its trusted reader may fall
     // back to BSD implementations of Linux command arguments.
@@ -76,12 +78,10 @@ pub(super) fn install(f: &Fixture) -> Result<()> {
             .map(|directory| directory.join(name))
             .find(|program| program.is_file())
             .with_context(|| format!("the simulated Linux provider needs {name} on PATH"))?;
-        let destination = if name == "readlink" {
-            "readlink-native"
-        } else {
-            name
-        };
-        symlink(fs::canonicalize(program)?, bin.join(destination))?;
+        // Multicall utilities dispatch on their invocation basename. Separate
+        // the wrapped readlink by directory so its native name stays intact.
+        let destination = if name == "readlink" { &native } else { &bin };
+        symlink(fs::canonicalize(program)?, destination.join(name))?;
     }
     script(
         &bin.join("readlink"),
@@ -103,6 +103,47 @@ fn cli_fixture_removes_inherited_backtrace_settings() -> Result<()> {
             Some((std::ffi::OsStr::new(name), None))
         );
     }
+    Ok(())
+}
+
+#[test]
+fn simulated_provider_preserves_native_readlink_invocation() -> Result<()> {
+    let f = Fixture::new()?;
+    if !cfg!(target_os = "macos") {
+        install(&f)?;
+    }
+    let target = "back\\slash ' and unicode-λ\n";
+    symlink(target, f.0.join("link"))?;
+    // Check the exec boundary even on hosts whose standalone GNU readlink
+    // tolerates renaming; then execute the real utility to check forwarding.
+    let output = std::process::Command::new("/usr/bin/python3")
+        .args([
+            "-B",
+            "-c",
+            r#"
+import os
+from pathlib import Path
+import runpy
+import sys
+
+sys.argv = sys.argv[1:]
+native = Path(sys.argv[0]).parent / "native" / "readlink"
+execv = os.execv
+def checked_execv(path, args):
+    assert Path(path) == native, (path, native)
+    assert native.is_symlink(), native
+    assert args == ["readlink", *sys.argv[1:]], args
+    execv(path, args)
+os.execv = checked_execv
+runpy.run_path(sys.argv[0], run_name="__main__")
+"#,
+        ])
+        .arg(f.0.join("provider-bin/readlink"))
+        .arg("--")
+        .arg(f.0.join("link"))
+        .output()?;
+    anyhow::ensure!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, format!("{target}\n").as_bytes());
     Ok(())
 }
 

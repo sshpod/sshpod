@@ -12,5 +12,5 @@ if sys.platform == "darwin" and sys.argv[1:] == ["/proc/self/fd/3"]:
     path = fcntl.fcntl(3, 50, bytes(1024)).split(b"\0", 1)[0]
     sys.stdout.buffer.write(path + b"\n")
 else:
-    native = Path(__file__).with_name("readlink-native")
-    os.execv(native, [str(native), *sys.argv[1:]])
+    native = Path(__file__).parent / "native" / "readlink"
+    os.execv(native, ["readlink", *sys.argv[1:]])
