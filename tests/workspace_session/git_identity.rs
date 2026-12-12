@@ -215,6 +215,9 @@ fn session_command(f: &Fixture, provider: &str, action: &str) -> Command {
         .env("HOME", f.0.join("client"))
         .env("XDG_CONFIG_HOME", f.0.join("client/xdg"))
         .env("GIT_CONFIG_SYSTEM", f.0.join("client/system"))
+        // macOS's python3 otherwise caches bytecode under $HOME/Library,
+        // which here is inside the inventoried client and container trees.
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .args([action, "demo"]);
     cmd
 }
