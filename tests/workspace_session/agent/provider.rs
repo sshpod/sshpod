@@ -154,6 +154,9 @@ fn forward_by_default(f: &Fixture) -> Result<()> {
     Ok(())
 }
 
+/// The lease pins the socket inode through `O_PATH` and `/proc/self/fd`, which
+/// only a Linux provider offers; the test runs the provider script locally.
+#[cfg(target_os = "linux")]
 #[test]
 fn ssh_lease_publishes_a_shared_socket_and_unlinks_it_on_exit() -> Result<()> {
     use std::{path::Path, process::Command, sync::mpsc, thread, time::Duration};
@@ -258,6 +261,52 @@ fn ssh_lease_publishes_a_shared_socket_and_unlinks_it_on_exit() -> Result<()> {
         "{argv}"
     );
     assert!(!Path::new(remote).exists(), "the EXIT trap kept {remote}");
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn ssh_lease_refuses_a_non_linux_provider_host_with_a_clear_message() -> Result<()> {
+    let f = remote_fixture()?;
+    forward_by_default(&f)?;
+    let runtime = f.0.canonicalize()?;
+    let up = f
+        .command("remote")
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .args(["up", "demo", "--provider", "remote"])
+        .output()?;
+    ensure!(
+        up.status.success(),
+        "{}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    let worker = fake_agent(&f, 1)?;
+    let out = f
+        .command("remote")
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env("SSH_AUTH_SOCK", runtime.join("client.sock"))
+        .args([
+            "exec",
+            "demo",
+            "--provider",
+            "remote",
+            "--forward-agent",
+            "--",
+            "true",
+        ])
+        .output()?;
+    worker
+        .join()
+        .map_err(|_| anyhow::anyhow!("fake agent stopped"))??;
+    assert!(!out.status.success());
+    let error = String::from_utf8(out.stderr)?;
+    assert!(
+        error.contains("cannot establish provider lease")
+            && error.contains("requires a Linux provider host")
+            && !error.contains("Traceback"),
+        "{error}"
+    );
+    assert!(!runtime.join("hook-args").exists());
     Ok(())
 }
 

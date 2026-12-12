@@ -12,6 +12,10 @@ done
 # The server controls the mode of remote forwards, not the client.
 python3 - "$socket" <<'PY'
 import os, stat, sys
+# O_PATH and /proc/self/fd are Linux-only; other hosts cannot pin the inode,
+# so they refuse rather than fall back to a pathname-based chmod.
+if not hasattr(os, "O_PATH") or not os.path.isdir("/proc/self/fd"):
+    sys.exit("Agent forwarding over SSH requires a Linux provider host")
 # Pin the inode before changing its mode. The directory is also mounted
 # in the container; a pathname-based chmod could follow a replacement.
 fd = os.open(sys.argv[1], os.O_PATH | os.O_NOFOLLOW)
