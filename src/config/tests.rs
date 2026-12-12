@@ -233,7 +233,12 @@ fn refuses_to_delete_the_default_provider() -> anyhow::Result<()> {
             podman: default_local_podman(),
         },
     )?;
-    assert!(config.delete_provider("local").is_err());
+    let observed = config
+        .providers
+        .get("local")
+        .cloned()
+        .context("missing local provider")?;
+    assert!(config.delete_provider("local", &observed).is_err());
     assert!(config.provider("local").is_some());
     Ok(())
 }
@@ -267,7 +272,12 @@ fn store_loads_workspace_provider_associations() -> anyhow::Result<()> {
             .len(),
         2
     );
-    config.delete_provider("sandbox")?;
+    let observed = config
+        .providers
+        .get("sandbox")
+        .cloned()
+        .context("missing sandbox provider")?;
+    config.delete_provider("sandbox", &observed)?;
     assert_eq!(
         config
             .workspaces
@@ -277,6 +287,58 @@ fn store_loads_workspace_provider_associations() -> anyhow::Result<()> {
             .len(),
         1
     );
+    fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[test]
+fn a_delayed_provider_delete_keeps_a_provider_re_added_meanwhile() -> anyhow::Result<()> {
+    const CHANGED: &str =
+        "provider \"sandbox\" changed while sshpod was deleting it; run the command again";
+    let directory = test_path("re-added");
+    let path = directory.join("config.yaml");
+    fs::create_dir_all(&directory)?;
+    fs::write(
+        &path,
+        "providers:\n  local:\n    type: local\n  sandbox:\n    type: ssh\n    host: sandbox\n",
+    )?;
+    let store = Store::new(path);
+    // `provider delete` observes the provider without a lock, then pauses.
+    let observed = store
+        .load()?
+        .providers
+        .remove("sandbox")
+        .context("missing sandbox provider")?;
+    // Another process deletes the name and adds it back with a new target.
+    fs::write(
+        store.path(),
+        "providers:\n  local:\n    type: local\n  sandbox:\n    type: ssh\n    host: elsewhere\nworkspaces:\n  fresh:\n    targets:\n      sandbox:\n        source: https://example.invalid/fresh.git\n",
+    )?;
+    let before = fs::read_to_string(store.path())?;
+
+    let Err(error) = store.commit(|config| config.delete_provider("sandbox", &observed)) else {
+        anyhow::bail!("deleted a provider re-added meanwhile");
+    };
+    assert_eq!(error.to_string(), CHANGED);
+    assert_eq!(fs::read_to_string(store.path())?, before);
+    let saved = store.load()?;
+    assert_eq!(
+        saved.provider("sandbox").and_then(Provider::host),
+        Some("elsewhere")
+    );
+    assert!(
+        saved
+            .workspaces
+            .get("fresh")
+            .is_some_and(|workspace| workspace.targets.contains_key("sandbox"))
+    );
+
+    // A provider that is simply gone is refused the same way.
+    fs::write(store.path(), "providers:\n  local:\n    type: local\n")?;
+    let Err(error) = store.commit(|config| config.delete_provider("sandbox", &observed)) else {
+        anyhow::bail!("deleted an absent provider");
+    };
+    assert_eq!(error.to_string(), CHANGED);
     fs::remove_dir_all(directory)?;
     Ok(())
 }
@@ -352,5 +414,565 @@ workspaces:
             .map(|dotfiles| dotfiles.repository.as_str()),
         Some("https://example.invalid/replacement.git"),
     );
+    Ok(())
+}
+
+#[test]
+fn provider_grants_round_trip_canonically_and_stay_scoped() -> anyhow::Result<()> {
+    let config = parse(
+        "allow-scopes",
+        r#"
+providers:
+  local:
+    type: local
+    allow: [host-network, "cap-add:net_raw", "cap-add:CAP_NET_RAW"]
+  remote:
+    type: ssh
+    host: vm
+    sshArgs: ["-i", "identity file", "-A"]
+    allow: [selinux-label-disable]
+"#,
+    )?;
+    let local = config.provider_allow("local").context("local grants")?;
+    assert_eq!(local.len(), 2);
+    assert!(local.contains(&super::AllowSetting::HostNetwork));
+    let remote = config.provider_allow("remote").context("remote grants")?;
+    assert_eq!(remote.len(), 1);
+    assert!(!remote.contains(&super::AllowSetting::HostNetwork));
+    assert_eq!(
+        config.provider("remote"),
+        Some(&Provider::Ssh {
+            host: "vm".into(),
+            podman: default_ssh_podman(),
+            ssh_args: vec!["-i".into(), "identity file".into(), "-A".into()],
+        })
+    );
+    let directory = test_path("allow-roundtrip");
+    let path = directory.join("config.yaml");
+    config.save_to(&path)?;
+    assert_eq!(Config::load_from(&path)?, config);
+    let text = fs::read_to_string(&path)?;
+    assert!(text.contains("cap-add:NET_RAW"), "{text}");
+    assert!(!text.contains("CAP_NET_RAW"));
+    fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[test]
+fn empty_grants_preserve_legacy_saved_bytes() -> anyhow::Result<()> {
+    let directory = test_path("allow-legacy-bytes");
+    let path = directory.join("config.yaml");
+    let mut config = Config::default();
+    config.add_provider(
+        "local",
+        Provider::Local {
+            podman: default_local_podman(),
+        },
+    )?;
+    config.add_provider(
+        "remote",
+        Provider::Ssh {
+            host: "vm".into(),
+            podman: "/usr/bin/podman".into(),
+            ssh_args: vec!["-A".into()],
+        },
+    )?;
+    config.save_to(&path)?;
+    let baseline = fs::read_to_string(&path)?;
+    assert_eq!(
+        baseline,
+        "---\nproviders:\n  local:\n    type: local\n  remote:\n    type: ssh\n    host: vm\n    podman: /usr/bin/podman\n    sshArgs:\n    - -A\n"
+    );
+    let with_empty = baseline
+        .replace("type: local", "type: local\n    allow: []")
+        .replace("host: vm", "host: vm\n    allow: []");
+    fs::write(&path, with_empty)?;
+    let loaded = Config::load_from(&path)?;
+    loaded.save_to(&path)?;
+    assert_eq!(fs::read_to_string(&path)?, baseline);
+    assert_eq!(loaded, config);
+    fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[test]
+fn strict_loader_rejects_malformed_grants_and_duplicate_keys() {
+    for (index, value) in [
+        "true",
+        "host-network",
+        "null",
+        "{host-network: true}",
+        "[true]",
+        "[unknown]",
+        "[HOST-NETWORK]",
+        "[ｈｏｓｔ-network]",
+        "[hоst-network]",
+        "[cap-add:ＮＥＴ_RAW]",
+        "[RAW-RUN-ARGS]",
+        "[privileged]",
+        "[cap-add:ALL]",
+        "[cap-add:cap_sys_admin]",
+        "[cap-add:]",
+        "[\"host-network\\n\"]",
+        "[\"host-network,seccomp-unconfined\"]",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            parse(
+                &format!("allow-shape-{index}"),
+                &format!("providers:\n  local:\n    type: local\n    allow: {value}\n")
+            )
+            .is_err(),
+            "{value}"
+        );
+    }
+    assert!(
+        parse(
+            "allow-duplicate-key",
+            "providers:\n  local:\n    type: local\n    allow: []\n    allow: [host-network]\n"
+        )
+        .is_err()
+    );
+    assert!(
+        parse(
+            "allow-long",
+            &format!(
+                "providers:\n  local:\n    type: local\n    allow: [{}]\n",
+                "a".repeat(65)
+            )
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn provider_allow_requires_new_reader_but_empty_lists_do_not() -> anyhow::Result<()> {
+    #[derive(serde::Deserialize)]
+    struct LegacyConfig {
+        providers: std::collections::BTreeMap<String, Provider>,
+    }
+    let old: LegacyConfig = serde_saphyr::from_str("providers:\n  local: {type: local}\n")?;
+    assert_eq!(old.providers.len(), 1);
+    assert!(
+        serde_saphyr::from_str::<LegacyConfig>(
+            "providers:\n  local: {type: local, allow: [host-network]}\n"
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_allow_diagnostics_do_not_echo_environment_defaults() -> anyhow::Result<()> {
+    for (index, entry) in [
+        "${localEnv:TOKEN:SENTINEL_DEFAULT}",
+        "${env:TOKEN:SENTINEL_DEFAULT",
+        "${containerEnv:TOKEN:SENTINEL_DEFAULT}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let error = parse_error(
+            &format!("allow-redaction-{index}"),
+            &format!("providers:\n  local:\n    type: local\n    allow: ['{entry}']\n"),
+        )?;
+        let diagnostic = format!("{error:#}");
+        assert!(diagnostic.contains("unknown allow entry"), "{diagnostic}");
+        assert!(diagnostic.contains("config.yaml"), "{diagnostic}");
+        assert!(!diagnostic.contains("SENTINEL_DEFAULT"), "{diagnostic}");
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_allow_shape_does_not_echo_the_scalar() -> anyhow::Result<()> {
+    let error = parse_error(
+        "allow-scalar-redaction",
+        "providers:\n  local:\n    type: local\n    allow: '${localEnv:TOKEN:SENTINEL_DEFAULT}'\n",
+    )?;
+    let diagnostic = format!("{error:#}");
+    assert!(diagnostic.contains("sequence"), "{diagnostic}");
+    assert!(!diagnostic.contains("SENTINEL_DEFAULT"), "{diagnostic}");
+    Ok(())
+}
+
+#[test]
+fn workspace_checkpoints_cannot_supply_provider_grants() -> anyhow::Result<()> {
+    for (name, checkpoint) in [
+        ("target", "        allow: [host-network]\n".to_owned()),
+        (
+            "rebuild",
+            format!(
+                "        rebuild:\n          token: '{}'\n          original: '{}'\n          wasRunning: false\n          committed: false\n          allow: [host-network]\n",
+                "0".repeat(32),
+                "a".repeat(64)
+            ),
+        ),
+    ] {
+        let error = parse_error(
+            &format!("checkpoint-allow-{name}"),
+            &format!(
+                "providers:\n  local: {{type: local}}\nworkspaces:\n  demo:\n    targets:\n      local:\n        source: /checkout\n{checkpoint}"
+            ),
+        )?;
+        let diagnostic = format!("{error:#}");
+        assert!(diagnostic.contains("unknown field `allow`"), "{diagnostic}");
+    }
+    Ok(())
+}
+
+#[test]
+fn rebuild_journals_default_and_round_trip_the_image_command() -> anyhow::Result<()> {
+    let journal = |extra: &str| {
+        format!(
+            "providers:\n  local: {{type: local}}\nworkspaces:\n  demo:\n    targets:\n      local:\n        source: /checkout\n        rebuild:\n          token: '{}'\n          original: '{}'\n          wasRunning: true\n          replacement: null\n          committed: false\n{extra}",
+            "0".repeat(32),
+            "a".repeat(64)
+        )
+    };
+    let image_command = |config: &Config| {
+        config
+            .workspaces
+            .get("demo")
+            .and_then(|workspace| workspace.targets.get("local"))
+            .and_then(|target| target.rebuild.as_ref())
+            .map(|journal| journal.image_command)
+    };
+    // Journals written before the field existed never had such a replacement.
+    let legacy = parse("journal-legacy", &journal(""))?;
+    assert_eq!(image_command(&legacy), Some(false));
+    let current = parse("journal-image", &journal("          imageCommand: true\n"))?;
+    assert_eq!(image_command(&current), Some(true));
+
+    let directory = test_path("journal-image-save");
+    let path = directory.join("config.yaml");
+    let store = Store::new(path.clone());
+    store.save(&legacy)?;
+    let legacy_saved = fs::read_to_string(&path)?;
+    store.save(&current)?;
+    let saved = fs::read_to_string(&path)?;
+    let reloaded = Config::load_from(&path);
+    fs::remove_dir_all(directory)?;
+    assert!(!legacy_saved.contains("imageCommand"), "{legacy_saved}");
+    assert!(saved.contains("imageCommand: true"), "{saved}");
+    assert_eq!(reloaded?, current);
+    Ok(())
+}
+
+const RECORDED: &str = "providers:
+  remote:
+    type: ssh
+    host: my-alias
+workspaces:
+  a.b:
+    targets:
+      remote:
+        source: git@example.invalid:org/demo.git
+targetOptions:
+  a.b:
+    remote:
+      containerName: sshpod-a-b-remote.fd8565313c1084fea8ce8807
+      checkout: a-b-remote
+";
+
+#[test]
+fn recorded_names_parse_and_survive_a_save() -> anyhow::Result<()> {
+    let config = parse("recorded-names", RECORDED)?;
+    let target = config
+        .workspaces
+        .get("a.b")
+        .and_then(|workspace| workspace.targets.get("remote"))
+        .context("missing target")?;
+    assert_eq!(
+        target.container_name.as_deref(),
+        Some("sshpod-a-b-remote.fd8565313c1084fea8ce8807")
+    );
+    assert_eq!(target.checkout.as_deref(), Some("a-b-remote"));
+
+    let directory = test_path("recorded-names-save");
+    let path = directory.join("config.yaml");
+    Store::new(path.clone()).save(&config)?;
+    let saved = fs::read_to_string(&path)?;
+    let reloaded = Config::load_from(&path);
+    fs::remove_dir_all(directory)?;
+    assert!(saved.contains("containerName: sshpod-a-b-remote.fd8565313c1084fea8ce8807"));
+    assert!(saved.contains("checkout: a-b-remote"));
+    assert_eq!(reloaded?, config);
+    Ok(())
+}
+
+#[test]
+fn compose_state_accepts_known_fingerprint_versions_and_survives_a_save() -> anyhow::Result<()> {
+    let digest = "0123456789abcdef".repeat(4);
+    let state = |fingerprint: &str| {
+        format!(
+            "{RECORDED}      compose:\n        project: sshpod-{}\n        file: /src/compose.yaml\n        fingerprint: {fingerprint}\n",
+            "1".repeat(32)
+        )
+    };
+    for version in ["compose-v1", "compose-v2", "compose-v3"] {
+        let config = parse(version, &state(&format!("{version}:{digest}")))?;
+        let directory = test_path(&format!("{version}-save"));
+        let path = directory.join("config.yaml");
+        Store::new(path.clone()).save(&config)?;
+        let saved = fs::read_to_string(&path)?;
+        let reloaded = Config::load_from(&path);
+        fs::remove_dir_all(directory)?;
+        assert!(
+            saved.contains(&format!("fingerprint: {version}:{digest}")),
+            "{saved}"
+        );
+        assert_eq!(reloaded?, config);
+    }
+    for fingerprint in [
+        format!("compose-v4:{digest}"),
+        format!("compose-v3:{}", "0".repeat(63)),
+        "compose-v3".to_owned(),
+    ] {
+        let error = parse_error("compose-invalid", &state(&fingerprint))?;
+        assert!(
+            format!("{error:#}").contains("invalid Compose state"),
+            "{error:#}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn rejects_recorded_names_that_belong_to_another_target() -> anyhow::Result<()> {
+    for (name, from, to, message) in [
+        (
+            "foreign-hashed-name",
+            "sshpod-a-b-remote.fd8565313c1084fea8ce8807",
+            "sshpod-a-b-remote.49edf62220f458b6712e0db7",
+            "invalid recorded container name",
+        ),
+        (
+            "arbitrary-name",
+            "sshpod-a-b-remote.fd8565313c1084fea8ce8807",
+            "other",
+            "invalid recorded container name",
+        ),
+        (
+            "foreign-hashed-leaf",
+            "checkout: a-b-remote",
+            "checkout: a-b-remote.49edf62220f458b6712e0db7",
+            "invalid recorded checkout",
+        ),
+        (
+            "traversing-leaf",
+            "checkout: a-b-remote",
+            "checkout: ../a-b-remote",
+            "invalid recorded checkout",
+        ),
+        (
+            "empty-leaf",
+            "checkout: a-b-remote",
+            "checkout: ''",
+            "invalid recorded checkout",
+        ),
+    ] {
+        let error = parse_error(name, &RECORDED.replace(from, to))?;
+        assert!(format!("{error:#}").contains(message), "{name}: {error:#}");
+    }
+    let journal = RECORDED.replace(
+        "        source: git@example.invalid:org/demo.git\n",
+        "        source: git@example.invalid:org/demo.git\n        rebuild:\n          token: 0123456789abcdef0123456789abcdef\n          original: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n          wasRunning: true\n          replacement: null\n          committed: false\n          containerName: sshpod-a-b-remote.49edf62220f458b6712e0db7\n",
+    );
+    let error = parse_error("foreign-journal-name", &journal)?;
+    assert!(format!("{error:#}").contains("invalid recorded container name"));
+    let legacy_journal = journal.replace(
+        "sshpod-a-b-remote.49edf62220f458b6712e0db7",
+        "sshpod-a-b-remote",
+    );
+    let error = parse_error("mismatched-journal-name", &legacy_journal)?;
+    assert!(
+        format!("{error:#}").contains("but its rebuild journal names"),
+        "{error:#}"
+    );
+    parse(
+        "legacy-journal-name",
+        &legacy_journal.replace(
+            "containerName: sshpod-a-b-remote.fd8565313c1084fea8ce8807",
+            "containerName: sshpod-a-b-remote",
+        ),
+    )?;
+    let error = parse_error(
+        "unnamed-journal-for-recorded-target",
+        &legacy_journal.replace("          containerName: sshpod-a-b-remote\n", ""),
+    )?;
+    assert!(
+        format!("{error:#}").contains("rebuild journal records no container name"),
+        "{error:#}"
+    );
+    parse(
+        "unrecorded-legacy-journal-name",
+        &legacy_journal.replace(
+            "      containerName: sshpod-a-b-remote.fd8565313c1084fea8ce8807\n",
+            "",
+        ),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn recorded_names_are_accepted_only_in_target_options() -> anyhow::Result<()> {
+    let inline = RECORDED.replace(
+        "        source: git@example.invalid:org/demo.git\n",
+        "        source: git@example.invalid:org/demo.git\n        containerName: sshpod-a-b-remote\n",
+    );
+    parse_error("inline-container-name", &inline)?;
+    Ok(())
+}
+
+const SUBDIR: &str = "providers:
+  local:
+    type: local
+  remote:
+    type: ssh
+    host: my-alias
+workspaces:
+  api:
+    targets:
+      remote:
+        source: git@example.invalid:org/monorepo.git
+targetOptions:
+  api:
+    remote:
+      checkout: api-remote
+      subdir: services/api
+      physicalSubdir: svc/api
+";
+
+#[test]
+fn workspace_subdirectories_round_trip_through_target_options() -> anyhow::Result<()> {
+    let config = parse("subdir", SUBDIR)?;
+    let target = config
+        .workspaces
+        .get("api")
+        .and_then(|workspace| workspace.targets.get("remote"))
+        .context("missing target")?;
+    assert_eq!(
+        target.subdir.as_ref().map(super::WorkspaceSubdir::as_str),
+        Some("services/api")
+    );
+    assert_eq!(
+        target
+            .physical_subdir
+            .as_ref()
+            .map(super::WorkspaceSubdir::as_str),
+        Some("svc/api")
+    );
+
+    let directory = test_path("subdir-save");
+    let path = directory.join("config.yaml");
+    Store::new(path.clone()).save(&config)?;
+    let saved = fs::read_to_string(&path)?;
+    let reloaded = Config::load_from(&path);
+    fs::remove_dir_all(directory)?;
+    assert!(saved.contains("subdir: services/api"), "{saved}");
+    assert!(saved.contains("physicalSubdir: svc/api"), "{saved}");
+    assert_eq!(reloaded?, config);
+    Ok(())
+}
+
+#[test]
+fn rejects_hand_edited_workspace_subdirectories_before_provider_use() -> anyhow::Result<()> {
+    for (name, from, to, message) in [
+        (
+            "subdir-traversal",
+            "subdir: services/api",
+            "subdir: ../outside",
+            "`.` or `..` components",
+        ),
+        (
+            "subdir-absolute",
+            "subdir: services/api",
+            "subdir: /srv/api",
+            "relative to the checkout",
+        ),
+        (
+            "subdir-trailing-slash",
+            "subdir: services/api",
+            "subdir: services/api/",
+            "trailing slashes",
+        ),
+        (
+            "physical-subdir-git",
+            "physicalSubdir: svc/api",
+            "physicalSubdir: .git/api",
+            "Git metadata directory",
+        ),
+        (
+            "subdir-control",
+            "subdir: services/api",
+            "subdir: \"api\\nother\"",
+            "control characters",
+        ),
+        (
+            "subdir-without-physical",
+            "      physicalSubdir: svc/api\n",
+            "",
+            "targetOptions.api.remote.subdir is set without physicalSubdir; restore physicalSubdir",
+        ),
+        (
+            "physical-without-subdir",
+            "      subdir: services/api\n",
+            "",
+            "targetOptions.api.remote.physicalSubdir is set without subdir; restore subdir",
+        ),
+        (
+            "subdir-on-file-url",
+            "source: git@example.invalid:org/monorepo.git",
+            "source: file:///srv/monorepo.git",
+            "requires a network Git URL",
+        ),
+        (
+            "subdir-on-url-with-user-info",
+            "source: git@example.invalid:org/monorepo.git",
+            "source: https://user:token@example.invalid/org/monorepo.git",
+            "must omit user information",
+        ),
+        (
+            "subdir-on-absolute-ssh-source",
+            "source: git@example.invalid:org/monorepo.git",
+            "source: /srv/monorepo",
+            "only targets cloned from a Git URL on an SSH provider",
+        ),
+        (
+            "subdir-on-local-target",
+            "api:\n    targets:\n      remote:\n",
+            "api:\n    targets:\n      local:\n",
+            "only targets cloned from a Git URL on an SSH provider",
+        ),
+    ] {
+        let yaml = if name == "subdir-on-local-target" {
+            SUBDIR
+                .replace(from, to)
+                .replace("    remote:\n      checkout: api-remote\n", "    local:\n")
+        } else {
+            SUBDIR.replace(from, to)
+        };
+        let error = format!("{:#}", parse_error(name, &yaml)?);
+        assert!(error.contains(message), "{name}: {error}");
+        assert!(!error.contains("delete"), "{name}: {error}");
+        assert!(!error.contains("token"), "{name}: {error}");
+    }
+    let compose = SUBDIR.replace(
+        "      subdir: services/api\n",
+        "      subdir: services/api\n      compose:\n        project: sshpod-0123456789abcdef0123456789abcdef\n        file: /compose.yaml\n        fingerprint: compose-v2:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n",
+    );
+    let error = parse_error("subdir-with-compose", &compose)?;
+    assert!(
+        format!("{error:#}").contains("both a workspace subdirectory and Compose state"),
+        "{error:#}"
+    );
+    let inline = SUBDIR.replace(
+        "        source: git@example.invalid:org/monorepo.git\n",
+        "        source: git@example.invalid:org/monorepo.git\n        subdir: services/api\n",
+    );
+    parse_error("inline-subdir", &inline)?;
     Ok(())
 }

@@ -98,8 +98,20 @@ fn provider_mutation_retries_after_the_lifecycle_lock_is_released() -> Result<()
 #[test]
 fn rebuild_recovery_removes_the_container_selected_by_the_commit_point() -> Result<()> {
     let f = Fixture::new()?;
+    let marker = f.0.join("initialize-ran");
+    fs::write(
+        f.0.join("project/.devcontainer.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "image":"base",
+            "privileged":true,
+            "initializeCommand":["touch", marker],
+        }))?,
+    )?;
     let settings = f.0.join("sshpod/config.yaml");
-    let original = fs::read_to_string(&settings)?;
+    let original = fs::read_to_string(&settings)?
+        .replace("type: local", "type: local\n    allow: [host-network]")
+        .replace("type: ssh", "type: ssh\n    allow: [selinux-label-disable]");
+    let initial: serde_json::Value = serde_saphyr::from_str(&original)?;
     let operations = f.0.join("recovery-operations");
     let replacement = "b".repeat(64);
     let token = "0123456789abcdef0123456789abcdef";
@@ -117,7 +129,8 @@ case "$1 ${2-}" in
     esac
     printf '[{"Id":"%s","State":{"Status":"%s"},"Config":{"Labels":{"sshpod.managed":"true","sshpod.workspace":"demo","sshpod.provider":"local","sshpod.rebuild":"%s"}}}]' "$id" "$state" "$token";;
 'container exists') exit 1;;
-'rm --force') [ "$3" = -- ]; printf 'rm %s\n' "$4" >> "$OPERATIONS";;
+'rm --force') [ "$3" = -- ]; printf 'rm --force %s\n' "$4" >> "$OPERATIONS";;
+'rm --') printf 'rm %s\n' "$3" >> "$OPERATIONS";;
 'rename --') printf 'rename %s %s\n' "$3" "$4" >> "$OPERATIONS";;
 *) exit 99;;
 esac
@@ -146,13 +159,69 @@ esac
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
+        // The stopped original is never removed by force.
         let expected = if committed {
             format!("rm {ID}\n")
         } else {
-            format!("rm {replacement}\nrename {ID} sshpod-demo-local\n")
+            format!("rm --force {replacement}\nrename {ID} sshpod-demo-local\n")
         };
         assert_eq!(fs::read_to_string(&operations)?, expected);
         assert!(!fs::read_to_string(&settings)?.contains("rebuild:"));
+        let recovered: serde_json::Value = serde_saphyr::from_str(&fs::read_to_string(&settings)?)?;
+        assert_eq!(recovered.get("providers"), initial.get("providers"));
+        assert!(!marker.exists());
     }
+    Ok(())
+}
+
+#[test]
+fn deleting_an_already_deleted_target_succeeds_without_runtime_commands() -> Result<()> {
+    let f = Fixture::new()?;
+    let podman = f.0.join("custom podman");
+    script(&podman, include_str!("../fixtures/podman-rebuild.sh"))?;
+    fs::write(
+        f.0.join("project/.devcontainer.json"),
+        r#"{"image":"alpine"}"#,
+    )?;
+    let run = |workspace: &str, action: &str| {
+        f.command("local")
+            .current_dir(f.0.join("project"))
+            .args([action, workspace, "--provider", "local"])
+            .output()
+    };
+    for workspace in ["demo", "other"] {
+        let output = run(workspace, "up")?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let output = run("demo", "delete")?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let settings = f.0.join("sshpod/config.yaml");
+    let deleted = fs::read_to_string(&settings)?;
+    let saved: serde_json::Value = serde_saphyr::from_str(&deleted)?;
+    assert!(saved.pointer("/workspaces/demo/targets/local").is_none());
+    assert!(saved.pointer("/workspaces/demo/targets/remote").is_some());
+    assert!(saved.pointer("/workspaces/other/targets/local").is_some());
+
+    // The retry must not reach the runtime at all.
+    script(&podman, "#!/bin/sh\nexit 99\n")?;
+    let retry = run("demo", "delete")?;
+    ensure!(
+        retry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&retry.stderr)
+    );
+    assert!(
+        String::from_utf8(retry.stdout)?
+            .contains("Deleted workspace \"demo\" on provider \"local\"")
+    );
+    assert_eq!(fs::read_to_string(&settings)?, deleted);
     Ok(())
 }

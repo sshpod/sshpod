@@ -7,6 +7,9 @@ use serde_json::json;
 
 use super::{Fixture, fixture_git, script};
 
+#[path = "pull/policy.rs"]
+mod policy;
+
 const URL: &str = "git@example.invalid:org/demo.git";
 
 struct PullFixture {
@@ -69,7 +72,7 @@ impl PullFixture {
             &podman,
             &format!(r#"{prefix}
 'exec --workdir')
- [ "$3" = "$CHECKOUT" ] && [ "$4" = --user ] && [ "$5" = developer ] && [ "$6" = --env ] && [ "$7" = 'MODE=hi there' ] && [ "$8" = "$CID" ] || exit 93
+ [ "$3" = "$CHECKOUT" ] && [ "$4" = --user ] && [ "$5" = developer ] && [ "$6" = --env-file ] && [ "$(cat "$7")" = 'MODE=hi there' ] && [ "$8" = "$CID" ] || exit 93
  cd "$3" || exit 94
  shift 8
  exec "$@";;

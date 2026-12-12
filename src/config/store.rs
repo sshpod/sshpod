@@ -1,5 +1,6 @@
 //! Discover, lock, and atomically update the YAML configuration file.
-//! Mutating commands hold the lock across each lifecycle transaction.
+//! Every write is a short commit: take the configuration lock, load the file
+//! fresh, apply one operation's patch, validate, and replace it atomically.
 
 use std::{
     env,
@@ -12,7 +13,10 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
-use super::model::Config;
+use super::{
+    lock::{self, Access, LockGuard},
+    model::Config,
+};
 
 const CONFIG_DIRECTORY: &str = "sshpod";
 const CONFIG_FILENAME: &str = "config.yaml";
@@ -46,32 +50,61 @@ impl Store {
         &self.path
     }
 
-    /// Serialize read/modify/write operations, including lifecycle checkpoints.
-    /// The OS releases this advisory lock if an operation is interrupted.
-    pub(crate) fn lock(&self) -> Result<fs::File> {
+    fn directory(&self) -> Result<&Path> {
         let parent = self.path.parent().context("config path has no parent")?;
         let new = !parent.exists();
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "failed to create configuration directory {}",
+                parent.display()
+            )
+        })?;
         set_private_directory_permissions(parent, new)?;
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(parent.join("config.lock"))
-            .context("open sshpod configuration lock")?;
-        file.try_lock().context(
-            "another sshpod operation holds the configuration lock; retry after it finishes",
-        )?;
-        Ok(file)
+        Ok(parent)
     }
 
+    /// Exclude every other operation on one workspace target; fails fast.
+    pub(crate) fn lock_target(&self, workspace: &str, provider: &str) -> Result<LockGuard> {
+        lock::target(self.directory()?, workspace, provider)
+    }
+
+    /// Keep a provider registered while one of its targets is in use.
+    pub(crate) fn lock_provider_shared(&self, provider: &str) -> Result<LockGuard> {
+        lock::provider(self.directory()?, provider, Access::Shared)
+    }
+
+    /// Exclude every operation on a provider's targets; fails fast.
+    pub(crate) fn lock_provider_exclusive(&self, provider: &str) -> Result<LockGuard> {
+        lock::provider(self.directory()?, provider, Access::Exclusive)
+    }
+
+    /// Read the configuration without a lock. Saves replace the file
+    /// atomically, so this always sees one complete commit.
     pub(crate) fn load(&self) -> Result<Config> {
         Config::load_from(&self.path)
     }
 
-    pub(crate) fn save(&self, config: &Config) -> Result<()> {
+    /// Read the configuration after any in-flight commit finishes.
+    pub(crate) fn load_locked(&self) -> Result<Config> {
+        let _lock = lock::configuration(self.directory()?)?;
+        self.load()
+    }
+
+    /// The only production write path. The configuration lock is held only
+    /// while the fresh file is patched and replaced, never across prompts,
+    /// Git, builds, hooks, or runtime commands.
+    pub(crate) fn commit<T>(&self, change: impl FnOnce(&mut Config) -> Result<T>) -> Result<T> {
+        let _lock = lock::configuration(self.directory()?)?;
+        let mut config = self.load()?;
+        let before = config.clone();
+        let value = change(&mut config)?;
+        if config != before {
+            self.save(&config)?;
+        }
+        Ok(value)
+    }
+
+    pub(super) fn save(&self, config: &Config) -> Result<()> {
         config.save_to(&self.path)
     }
 }
@@ -105,6 +138,8 @@ impl Config {
             &contents,
             serde_saphyr::options! {
                 strict_booleans: true,
+                // Source excerpts would undo approval-entry redaction.
+                with_snippet: false,
             },
         )
         .with_context(|| format!("failed to parse sshpod config {}", path.display()))?;

@@ -1,0 +1,5 @@
+{
+  "image": "base",
+  "securityOpt": ["label=disable", "no-new-privileges"],
+  "runArgs": ["--security-opt=no-new-privileges=false"]
+}

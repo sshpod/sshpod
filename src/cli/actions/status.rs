@@ -22,6 +22,42 @@ pub fn execute(workspace: &str, provider: Option<&str>) -> Result<()> {
     let mut out = stdout.lock();
     let setup = setup_hint(workspace, &status);
     let source = super::list::display_source(&status.source);
+    let security = match &status.security_options {
+        None => "unavailable".to_owned(),
+        Some(options) if options.is_empty() => "none".to_owned(),
+        Some(options) => options.join(", "),
+    };
+    let capabilities = match &status.observed_capability_additions {
+        None => "unavailable".to_owned(),
+        Some(capabilities) if capabilities.is_empty() => "none".to_owned(),
+        Some(capabilities) => capabilities.join(", "),
+    };
+    let raw_run_args = match &status.recorded_raw_run_args {
+        None => "unavailable".to_owned(),
+        Some(options) if options.is_empty() => "none (recorded at creation)".to_owned(),
+        Some(options) => format!(
+            "{} (recorded at creation; effects not fully observed)",
+            options.join(", ")
+        ),
+    };
+    let list = |values: Option<Vec<String>>| match values {
+        None => "unavailable".to_owned(),
+        Some(values) if values.is_empty() => "none".to_owned(),
+        Some(values) => values.join(", "),
+    };
+    let requested = list(status.ports.requested.clone());
+    let published = list(
+        status
+            .ports
+            .published
+            .as_ref()
+            .map(|bindings| bindings.iter().map(ToString::to_string).collect()),
+    );
+    let mapping = &status.identity.mapping;
+    let recorded = mapping
+        .recorded
+        .as_ref()
+        .map(crate::identity::Mapping::description);
     let started = status.started_at.map(|time| time.to_string());
     let uptime = status.uptime_seconds.map(format_uptime);
     let health = (status.observed == ObservedState::Running).then_some(
@@ -31,13 +67,61 @@ pub fn execute(workspace: &str, provider: Option<&str>) -> Result<()> {
             .unwrap_or("no health status reported"),
     );
     let rows = status_rows(workspace, &status, &source)
+        .chain([
+            ("User mapping", recorded.as_deref().unwrap_or("unavailable")),
+            (
+                "Observed user namespace",
+                mapping.observed.as_deref().unwrap_or("unavailable"),
+            ),
+        ])
+        .chain((mapping.mismatch == Some(true)).then_some((
+            "User mapping mismatch",
+            "observed namespace differs from creation record",
+        )))
+        .chain(std::iter::once((
+            "Recorded raw run args",
+            raw_run_args.as_str(),
+        )))
+        .chain(std::iter::once(("Security options", security.as_str())))
+        .chain(std::iter::once((
+            "Network mode",
+            status.network_mode.unwrap_or("unavailable"),
+        )))
+        .chain(std::iter::once((
+            "Observed capability additions",
+            capabilities.as_str(),
+        )))
+        .chain([
+            ("Requested ports", requested.as_str()),
+            ("Published ports", published.as_str()),
+        ])
         .chain(started.as_deref().map(|value| ("Started at", value)))
         .chain(uptime.as_deref().map(|value| ("Uptime", value)))
         .chain(health.map(|value| ("Health", value)))
         .chain(setup.as_deref().map(|value| ("Setup", value)));
-    if let Some(presentation) = Presentation::for_stdout(&stdout) {
+    write_rows(&mut out, rows, Presentation::for_stdout(&stdout))?;
+    Ok(())
+}
+
+fn write_rows<'a>(
+    out: &mut impl Write,
+    rows: impl Iterator<Item = (&'static str, &'a str)>,
+    presentation: Option<Presentation>,
+) -> io::Result<()> {
+    let rows = rows.map(|(field, value)| {
+        let mut text = String::with_capacity(value.len());
+        for ch in value.chars() {
+            if ch.is_ascii_graphic() {
+                text.push(ch);
+            } else {
+                text.extend(ch.escape_debug());
+            }
+        }
+        (field, text)
+    });
+    if let Some(presentation) = presentation {
         let cells: Vec<_> = rows.map(|(field, value)| table_row(field, value)).collect();
-        table::write(&mut out, ["Field", "Value"], &cells, presentation)?;
+        table::write(out, ["Field", "Value"], &cells, presentation)?;
     } else {
         for (field, value) in rows {
             writeln!(out, "{field}: {value}")?;
@@ -71,12 +155,13 @@ fn setup_hint(workspace: &str, status: &Status) -> Option<String> {
     }
 }
 
-fn table_row<'a>(field: &'a str, value: &'a str) -> [Cell<'a>; 2] {
+fn table_row(field: &'static str, value: String) -> [Cell<'static>; 2] {
+    let running = value == "running";
     let cell = Cell::new(value);
-    let cell = match (field, value) {
-        ("State", "running") => cell.styled(OPTION_STYLE),
-        ("State", _) => cell.styled(AnsiColor::Red.on_default()),
-        ("Setup" | "Pending hook", _) => cell.keep_end().styled(AnsiColor::Yellow.on_default()),
+    let cell = match field {
+        "State" if running => cell.styled(OPTION_STYLE),
+        "State" => cell.styled(AnsiColor::Red.on_default()),
+        "Setup" | "Pending hook" => cell.keep_end().styled(AnsiColor::Yellow.on_default()),
         _ => cell.keep_end(),
     };
     [Cell::new(field), cell]
@@ -93,9 +178,45 @@ fn status_rows<'a>(
         ("Container", status.container.as_str()),
         ("State", status.state.as_str()),
         ("Source", source),
+        (
+            "Remote user",
+            status
+                .identity
+                .user
+                .as_deref()
+                .unwrap_or(if status.identity.source.is_some() {
+                    "container default"
+                } else {
+                    "unavailable"
+                }),
+        ),
+        (
+            "Remote user source",
+            status.identity.source.unwrap_or("unavailable"),
+        ),
+        (
+            "Image metadata",
+            match status.identity.metadata {
+                Some("legacy") => "legacy (rebuild to record image metadata)",
+                Some(value) => value,
+                None => "unavailable",
+            },
+        ),
     ]
     .into_iter()
+    .chain(
+        status
+            .subdir_error
+            .as_deref()
+            .map(|error| ("Subdirectory verification", error)),
+    )
     .chain(status.git_ref.as_deref().map(|value| ("Git ref", value)))
+    .chain(
+        status
+            .subdir
+            .as_deref()
+            .map(|value| ("Subdirectory", value)),
+    )
     .chain(
         status
             .pending_hook
@@ -111,7 +232,37 @@ fn status_rows<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{AnsiColor, OPTION_STYLE, Presentation, table, table_row};
+    use super::{AnsiColor, OPTION_STYLE, Presentation, table, table_row, write_rows};
+
+    #[test]
+    fn remote_user_stays_on_one_row_in_both_presentations() -> anyhow::Result<()> {
+        for presentation in [
+            None,
+            Some(Presentation {
+                columns: 100,
+                color: false,
+            }),
+        ] {
+            let mut out = Vec::new();
+            write_rows(
+                &mut out,
+                std::iter::once(("Remote user", "dev\n\r\x1b\u{202e}\u{200b}end")),
+                presentation,
+            )?;
+            let output = String::from_utf8(out)?;
+            let expected = r"dev\n\r\u{1b}\u{202e}\u{200b}end";
+            if presentation.is_some() {
+                assert_eq!(output.lines().count(), 3); // heading, separator, data
+                assert_eq!(
+                    output.lines().last(),
+                    Some(format!("Remote user | {expected}").as_str())
+                );
+            } else {
+                assert_eq!(output, format!("Remote user: {expected}\n"));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn colors_runtime_state_and_pending_setup_in_the_table() -> anyhow::Result<()> {
@@ -125,7 +276,7 @@ mod tests {
                 AnsiColor::Yellow.on_default(),
             ),
         ] {
-            let rows = [table_row(field, value)];
+            let rows = [table_row(field, value.into())];
             for color in [true, false] {
                 let mut output = Vec::new();
                 table::write(

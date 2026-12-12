@@ -2,10 +2,11 @@
 
 use super::{
     error::{ValidationErrors, ValidationIssue, json_pointer_escape},
+    host_requirements::{ByteSize, RawGpuRequirement, count},
     model::{NormalizedDevContainer, ParsedDevContainer, ShutdownAction},
-    mount::RawMount,
+    mount::{MountType, RawMount},
     normalization::normalize,
-    port::{AutoForwardAction, normalize_forward_port},
+    port::{AppPort, AutoForwardAction, normalize_forward_port},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,6 +32,7 @@ impl ParsedDevContainer {
         validate_ports(document, &mut issues);
         validate_host_requirements(document, &mut issues);
         validate_secrets(document, &mut issues);
+        validate_environment(document, &mut issues);
         validate_mounts(document, &mut issues);
 
         let has_image = document.image.is_some();
@@ -105,6 +107,15 @@ fn validate_source(
                     issues,
                     "/workspaceFolder",
                     "Compose configurations require `workspaceFolder`",
+                );
+            }
+            // The schema allows an empty array, but Compose has nothing to merge.
+            if matches!(&document.docker_compose_file, Some(super::model::OneOrMany::Many(files)) if files.is_empty())
+            {
+                issue(
+                    issues,
+                    "/dockerComposeFile",
+                    "`dockerComposeFile` must list at least one file",
                 );
             }
             for (present, path, message) in [
@@ -214,7 +225,23 @@ fn validate_closed_objects(
     }
     for (index, mount) in document.mounts.iter().enumerate() {
         if let RawMount::Object(mount) = mount {
-            add_extra_issues(issues, &format!("/mounts/{index}"), &mount.extra);
+            for property in mount.extra.keys() {
+                // Only mount objects recognize this sshpod schema extension.
+                // Value and mount-kind errors are reported once by validate_mounts.
+                if property == "readonly" {
+                    continue;
+                }
+                let message = if property.eq_ignore_ascii_case("readonly") {
+                    r#"the sshpod extension is spelled lowercase `readonly`; use a bind object such as {"type":"bind","source":"/host/path","target":"/data","readonly":true}"#
+                } else {
+                    "property is not defined by the Dev Container schema; sshpod supports only `readonly` on bind object mounts"
+                };
+                issue(
+                    issues,
+                    format!("/mounts/{index}/{}", json_pointer_escape(property)),
+                    message,
+                );
+            }
         }
     }
     if let Some(attributes) = &document.other_ports_attributes {
@@ -222,7 +249,7 @@ fn validate_closed_objects(
     }
     if let Some(requirements) = &document.host_requirements {
         add_extra_issues(issues, "/hostRequirements", &requirements.extra);
-        if let Some(super::model::GpuRequirement::Detailed(gpu)) = &requirements.gpu {
+        if let Some(RawGpuRequirement::Detailed(gpu)) = &requirements.gpu {
             add_extra_issues(issues, "/hostRequirements/gpu", &gpu.extra);
         }
     }
@@ -239,6 +266,23 @@ fn validate_ports(document: &super::model::RawDevContainer, issues: &mut Vec<Val
     for (index, port) in document.forward_ports.iter().enumerate() {
         if let Err(message) = normalize_forward_port(port) {
             issue(issues, format!("/forwardPorts/{index}"), message);
+        }
+    }
+    // The schema types appPort numbers as integers; 8080.5 and
+    // 80.000000000000001 are invalid JSON for it, decided on the literal
+    // when it was parsed, while an integral 8080.0 is left to the runtime
+    // grammar.
+    if let Some(ports) = &document.app_port {
+        for (index, port) in ports.as_slice().iter().enumerate() {
+            if let AppPort::Number(number) = port
+                && !number.is_integral()
+            {
+                issue(
+                    issues,
+                    super::app_port::entry_path(ports, index),
+                    "port number must be an integer",
+                );
+            }
         }
     }
     for key in document.ports_attributes.keys() {
@@ -271,44 +315,36 @@ fn validate_host_requirements(
     let Some(requirements) = &document.host_requirements else {
         return;
     };
-    if requirements.cpus == Some(0) {
-        issue(issues, "/hostRequirements/cpus", "must be at least 1");
+    let mut check_count = |path: &str, value: Option<u64>| {
+        if let Some(Err(message)) = value.map(count) {
+            issue(issues, path, message);
+        }
+    };
+    check_count("/hostRequirements/cpus", requirements.cpus);
+    if let Some(RawGpuRequirement::Detailed(gpu)) = &requirements.gpu {
+        check_count("/hostRequirements/gpu/cores", gpu.cores);
     }
+    let gpu_memory = match &requirements.gpu {
+        Some(RawGpuRequirement::Detailed(gpu)) => gpu.memory.as_deref(),
+        _ => None,
+    };
     for (path, value) in [
         ("/hostRequirements/memory", requirements.memory.as_deref()),
         ("/hostRequirements/storage", requirements.storage.as_deref()),
+        ("/hostRequirements/gpu/memory", gpu_memory),
     ] {
-        if value.is_some_and(|value| !valid_size(value)) {
-            issue(
-                issues,
-                path,
-                "must be decimal bytes or use a lowercase tb, gb, mb, or kb suffix",
-            );
+        if let Some(Err(error)) = value.map(ByteSize::parse) {
+            issue(issues, path, error.to_string());
         }
     }
-    match &requirements.gpu {
-        Some(super::model::GpuRequirement::Name(value)) if value != "optional" => issue(
+    if let Some(RawGpuRequirement::Name(value)) = &requirements.gpu
+        && value != "optional"
+    {
+        issue(
             issues,
             "/hostRequirements/gpu",
             "string GPU requirement must be `optional`",
-        ),
-        Some(super::model::GpuRequirement::Detailed(gpu)) => {
-            if gpu.cores == Some(0) {
-                issue(issues, "/hostRequirements/gpu/cores", "must be at least 1");
-            }
-            if gpu
-                .memory
-                .as_deref()
-                .is_some_and(|value| !valid_size(value))
-            {
-                issue(
-                    issues,
-                    "/hostRequirements/gpu/memory",
-                    "must be decimal bytes or use a lowercase tb, gb, mb, or kb suffix",
-                );
-            }
-        }
-        _ => {}
+        );
     }
 }
 
@@ -322,6 +358,47 @@ fn validate_secrets(document: &super::model::RawDevContainer, issues: &mut Vec<V
             );
         }
     }
+}
+
+/// Podman reads these names from a private environment file. `*` would let a
+/// trailing wildcard import provider variables, and a leading `#` would turn
+/// the line into a comment. Messages never include values.
+fn validate_environment(
+    document: &super::model::RawDevContainer,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let mut check = |property: &str, name: &str, value: Option<&str>| {
+        if !valid_container_variable_name(name) {
+            issue(
+                issues,
+                format!("/{property}"),
+                format!(
+                    "invalid variable name \"{}\": names must be non-empty, must not contain '=', '*', whitespace, NUL, or control characters, and must not start with '#'",
+                    name.escape_default()
+                ),
+            );
+        } else if value.is_some_and(|value| value.contains('\0')) {
+            issue(
+                issues,
+                format!("/{property}/{}", json_pointer_escape(name)),
+                "value must not contain NUL",
+            );
+        }
+    };
+    for (name, value) in &document.container_env {
+        check("containerEnv", name, Some(value));
+    }
+    for (name, value) in &document.remote_env {
+        check("remoteEnv", name, value.as_deref());
+    }
+}
+
+fn valid_container_variable_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('#')
+        && !name
+            .chars()
+            .any(|c| matches!(c, '=' | '*') || c.is_whitespace() || c.is_control())
 }
 
 fn validate_mounts(document: &super::model::RawDevContainer, issues: &mut Vec<ValidationIssue>) {
@@ -343,6 +420,24 @@ fn validate_mounts(document: &super::model::RawDevContainer, issues: &mut Vec<Va
                 "object mount requires `target`",
             );
         }
+        if let Some(readonly) = mount.extra.get("readonly") {
+            let message = if mount.duplicate_readonly {
+                Some("`readonly` must appear only once")
+            } else if mount.kind == Some(MountType::Volume) {
+                Some(
+                    r#"`readonly` is supported only on bind object mounts; omit it or use a string mount such as "type=volume,source=cache,target=/data,readonly""#,
+                )
+            } else if !readonly.is_boolean() {
+                Some(
+                    r#"`readonly` must be a boolean; use true or false, or a string mount such as "type=bind,source=/host/path,target=/data,readonly""#,
+                )
+            } else {
+                None
+            };
+            if let Some(message) = message {
+                issue(issues, format!("/mounts/{index}/readonly"), message);
+            }
+        }
     }
 }
 
@@ -358,11 +453,6 @@ fn add_extra_issues(
             "property is not defined by the current Dev Container schema",
         );
     }
-}
-
-fn valid_size(value: &str) -> bool {
-    let digit_count = value.bytes().take_while(u8::is_ascii_digit).count();
-    digit_count > 0 && matches!(&value[digit_count..], "" | "tb" | "gb" | "mb" | "kb")
 }
 
 fn valid_environment_name(value: &str) -> bool {

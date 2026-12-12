@@ -2,19 +2,19 @@
 
 use std::{fs, process::Output};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
 use super::{Fixture, script};
 
-const CONFIG: &str = r#"{
+pub(super) const CONFIG: &str = r#"{
   "dockerComposeFile": "../compose.yaml", "service": "app", "runServices": ["db"],
-  "workspaceFolder": "/works", "containerEnv": {"COST": "$42"},
+  "workspaceFolder": "/works", "containerEnv": {"COST": "$42"}, "waitFor": "onCreateCommand",
   "postCreateCommand": "echo create >> trace", "postStartCommand": "echo start >> trace"
 }"#;
 const SERVICES: &str = "services:\n  app: {image: alpine}\n  db: {image: alpine}\n";
 
-fn fixture() -> Result<Fixture> {
+pub(super) fn fixture() -> Result<Fixture> {
     let f = Fixture::new()?;
     script(
         &f.0.join("custom podman"),
@@ -25,14 +25,35 @@ fn fixture() -> Result<Fixture> {
     fs::write(f.0.join("project/.devcontainer/devcontainer.json"), CONFIG)?;
     fs::write(f.0.join("project/compose.yaml"), SERVICES)?;
     // Model the Linux provider utility even when a macOS host runs the test.
+    // Options other than `--` are rejected, as a minimal realpath would.
+    // A test can override a path's result with a sourced hook.
     script(
         &f.0.join("realpath"),
-        "#!/bin/sh\n[ \"$1\" = -- ] || exit 1\nif [ -d \"$2\" ]; then cd \"$2\" && pwd -P; else cd \"$(dirname \"$2\")\" && printf '%s/%s\\n' \"$(pwd -P)\" \"$(basename \"$2\")\"; fi\n",
+        r#"#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = -- ] || exit 96
+path=$2
+if [ -f "$HOME/realpath-hook" ]; then . "$HOME/realpath-hook"; fi
+[ -e "$path" ] || exit 1
+while [ -L "$path" ]; do
+    target=$(readlink -- "$path")
+    case "$target" in /*) path=$target ;; *) path=$(dirname -- "$path")/$target ;; esac
+done
+if [ -d "$path" ]; then
+    cd -- "$path" && pwd -P
+else
+    cd -- "$(dirname -- "$path")" && printf '%s/%s\n' "$(pwd -P)" "$(basename -- "$path")"
+fi
+"#,
     )?;
     Ok(f)
 }
 
-fn workspace_command(f: &Fixture, target: &str, command: &str, args: &[&str]) -> Result<Output> {
+pub(super) fn workspace_command(
+    f: &Fixture,
+    target: &str,
+    command: &str,
+    args: &[&str],
+) -> Result<Output> {
     Ok(f.command(target)
         .current_dir(f.0.join("project"))
         .args([command, "demo", "--provider", target])
@@ -40,7 +61,137 @@ fn workspace_command(f: &Fixture, target: &str, command: &str, args: &[&str]) ->
         .output()?)
 }
 
-fn succeeded(output: Output) -> Result<String> {
+#[test]
+fn opting_out_suppresses_the_compose_mapping_notice_in_check_and_up() -> Result<()> {
+    let f = fixture()?;
+    let mut config: serde_json::Map<String, Value> = serde_json::from_str(CONFIG)?;
+    config.insert("updateRemoteUserUID".into(), Value::Bool(false));
+    fs::write(
+        f.0.join("project/.devcontainer/devcontainer.json"),
+        serde_json::to_vec(&config)?,
+    )?;
+    let check = f
+        .command("local")
+        .current_dir(f.0.join("project"))
+        .arg("check")
+        .output()?;
+    let report = String::from_utf8_lossy(&check.stdout);
+    for line in [
+        "Accepted: waitFor=onCreateCommand; sshpod waits through postStartCommand",
+        "Image metadata is not applied to Compose workspaces.",
+    ] {
+        assert!(report.lines().any(|row| row == line), "{report}");
+    }
+    let up = workspace_command(&f, "local", "up", &[])?;
+    for output in [check, up] {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        for stream in [stderr, String::from_utf8_lossy(&output.stdout)] {
+            assert!(!stream.contains("automatic user mapping"), "{stream}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn host_requirements_warn_once_per_compose_project() -> Result<()> {
+    let f = fixture()?;
+    let mut config: serde_json::Map<String, Value> = serde_json::from_str(CONFIG)?;
+    config.insert(
+        "hostRequirements".into(),
+        serde_json::json!({"cpus": 4_294_967_295_u32, "gpu": true}),
+    );
+    fs::write(
+        f.0.join("project/.devcontainer/devcontainer.json"),
+        serde_json::to_vec(&config)?,
+    )?;
+    let output = workspace_command(&f, "local", "up", &[])?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    for warning in [
+        "hostRequirements.cpus requires 4294967295",
+        "sshpod does not configure GPU access",
+    ] {
+        assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
+    }
+    Ok(())
+}
+
+#[test]
+fn compose_named_network_keeps_ssh_relay_access() -> Result<()> {
+    for provider in ["local", "remote"] {
+        let f = fixture()?;
+        succeeded(workspace_command(&f, provider, "up", &[])?)?;
+        script(
+            &f.0.join("socat"),
+            "#!/bin/sh\nprintf 'SSH-2.0-Fixture\\r\\n'\n",
+        )?;
+        let output = succeeded(workspace_command(&f, provider, "ssh-config", &["--check"])?)?;
+        assert!(output.contains("ProxyCommand"));
+    }
+    Ok(())
+}
+
+#[test]
+fn compose_ignores_even_a_matching_image_metadata_record() -> Result<()> {
+    let f = fixture()?;
+    succeeded(workspace_command(&f, "local", "up", &[])?)?;
+    succeeded(workspace_command(&f, "local", "exec", &["--", "true"])?)?;
+    let argv = fs::read_to_string(f.0.join("compose-exec-args"))?;
+    assert!(!argv.lines().any(|arg| arg == "--user"), "{argv}");
+    let status: Value = serde_json::from_str(&succeeded(workspace_command(
+        &f,
+        "local",
+        "status",
+        &["--output", "json"],
+    )?)?)?;
+    assert_eq!(
+        status.get("image_metadata").and_then(Value::as_str),
+        Some("unavailable")
+    );
+    assert_eq!(status.get("remote_user"), Some(&Value::Null));
+    assert_eq!(
+        status.get("remote_user_source").and_then(Value::as_str),
+        Some("default")
+    );
+    Ok(())
+}
+
+#[test]
+fn compose_observed_host_network_blocks_forward_and_checked_ssh_configuration() -> Result<()> {
+    for provider in ["local", "remote"] {
+        let f = fixture()?;
+        succeeded(workspace_command(&f, provider, "up", &[])?)?;
+        let podman = f.0.join("custom podman");
+        script(
+            &podman,
+            &fs::read_to_string(&podman)?
+                .replace("compose_project_default", "host")
+                .replace(
+                    "    'exec '*)",
+                    "    'exec '*)\n        echo exec >> \"$HOME/relay-executions\"",
+                ),
+        )?;
+        for (action, args) in [
+            ("forward", &["8080:8080"][..]),
+            ("ssh-config", &["--check"][..]),
+        ] {
+            let output = workspace_command(&f, provider, action, args)?;
+            assert!(!output.status.success());
+            assert_eq!(output.stdout, [] as [u8; 0]);
+            let error = String::from_utf8(output.stderr)?;
+            assert!(
+                error.contains("cannot relay ports for host-network"),
+                "{error}"
+            );
+            assert!(!error.contains("SSH identification line"), "{error}");
+            assert!(!f.0.join("relay-executions").exists());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn succeeded(output: Output) -> Result<String> {
     ensure!(
         output.status.success(),
         "{}",
@@ -53,9 +204,20 @@ fn succeeded(output: Output) -> Result<String> {
 fn starts_stops_and_deletes_the_stack_on_both_providers() -> Result<()> {
     for target in ["local", "remote"] {
         let f = fixture()?;
-        assert!(
-            succeeded(workspace_command(&f, target, "up", &[])?)?.contains("created and started")
+        let up = workspace_command(&f, target, "up", &[])?;
+        assert_eq!(
+            String::from_utf8_lossy(&up.stderr)
+                .matches("automatic user mapping is not applied to Compose workspaces yet")
+                .count(),
+            1
         );
+        assert_eq!(
+            String::from_utf8_lossy(&up.stderr)
+                .matches("Image metadata is not applied to Compose workspaces.")
+                .count(),
+            1
+        );
+        assert!(succeeded(up)?.contains("created and started"));
         let contents: Value = serde_json::from_slice(&fs::read(f.0.join("compose-override"))?)?;
         let check = |pointer, expected: &str| {
             assert_eq!(
@@ -66,7 +228,7 @@ fn starts_stops_and_deletes_the_stack_on_both_providers() -> Result<()> {
         check("/services/app/working_dir", "/works");
         check(
             "/services/app/container_name",
-            &format!("sshpod-demo-{target}"),
+            super::hashed_demo_name(target),
         );
         check("/services/app/environment/COST", "$$42");
         check("/services/app/environment/SSHPOD_WORKSPACE_ID", "demo");
@@ -254,6 +416,10 @@ fn selects_a_profiled_primary_with_the_default_services() -> Result<()> {
             "app: {image: alpine, profiles: [dev]}",
         ),
     )?;
+    fs::write(
+        f.0.join("compose-model"),
+        r#"{"services":{"app":{"image":"alpine","profiles":["dev"]},"db":{"image":"alpine"}}}"#,
+    )?;
     succeeded(workspace_command(&f, "local", "up", &[])?)?;
     assert_eq!(
         fs::read_to_string(f.0.join("compose-events"))?,
@@ -289,5 +455,169 @@ fn retains_compose_namespace_if_a_symlinked_checkout_is_removed_before_delete() 
     fs::rename(saved, &project)?;
     succeeded(workspace_command(&f, "local", "up", &[])?)?;
     assert_eq!(fs::read_to_string(f.0.join("compose-project"))?, original);
+    Ok(())
+}
+
+pub(super) fn compose_fingerprint(config: &str) -> Option<&str> {
+    config
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("fingerprint: "))
+}
+
+fn service_name(f: &Fixture) -> Result<String> {
+    let contents: Value = serde_json::from_slice(&fs::read(f.0.join("compose-override"))?)?;
+    contents
+        .pointer("/services/app/container_name")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow::anyhow!("missing workspace service name"))
+}
+
+#[test]
+fn legacy_compose_binding_keeps_its_name_and_fingerprint() -> Result<()> {
+    let f = fixture()?;
+    let settings = f.0.join("sshpod/config.yaml");
+    let recorded = "      containerName: sshpod-demo-local\n";
+    fs::write(
+        &settings,
+        format!(
+            "{}targetOptions:\n  demo:\n    local:\n{recorded}",
+            fs::read_to_string(&settings)?
+        ),
+    )?;
+    succeeded(workspace_command(&f, "local", "up", &[])?)?;
+    let saved = fs::read_to_string(&settings)?;
+    let fingerprint = compose_fingerprint(&saved).map(str::to_owned);
+    ensure!(
+        fingerprint.is_some(),
+        "missing Compose fingerprint: {saved}"
+    );
+    // An earlier release saved the Compose state without the name.
+    let legacy = saved.replace(recorded, "");
+    ensure!(legacy != saved, "missing recorded name: {saved}");
+
+    for remove_service in [false, true] {
+        fs::write(&settings, &legacy)?;
+        if remove_service {
+            fs::remove_file(f.0.join("compose-state"))?;
+        }
+        succeeded(workspace_command(&f, "local", "up", &[])?)?;
+        assert_eq!(service_name(&f)?, "sshpod-demo-local");
+        let resumed = fs::read_to_string(&settings)?;
+        assert_eq!(compose_fingerprint(&resumed), fingerprint.as_deref());
+        assert!(resumed.contains(recorded), "{resumed}");
+    }
+
+    fs::write(&settings, &legacy)?;
+    let events = fs::read_to_string(f.0.join("compose-events"))?;
+    let output = f
+        .command("local")
+        .env("COMPOSE_OWNER", "other")
+        .current_dir(f.0.join("project"))
+        .args(["up", "demo", "--provider", "local"])
+        .output()?;
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr)?;
+    assert!(
+        error.contains("is held by a container that does not belong to workspace"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(f.0.join("compose-events"))?, events);
+    assert_eq!(fs::read_to_string(&settings)?, legacy);
+    Ok(())
+}
+
+#[test]
+fn new_compose_binding_uses_and_records_the_hashed_name() -> Result<()> {
+    let f = fixture()?;
+    let settings = f.0.join("sshpod/config.yaml");
+    let original = fs::read_to_string(&settings)?;
+    let providers = original
+        .split("workspaces:")
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("missing fixture providers"))?;
+    fs::write(&settings, providers)?;
+    succeeded(workspace_command(&f, "local", "up", &[])?)?;
+    assert_eq!(service_name(&f)?, super::DEMO_LOCAL);
+    let saved = fs::read_to_string(&settings)?;
+    assert!(
+        saved.contains(&format!("containerName: {}\n", super::DEMO_LOCAL)),
+        "{saved}"
+    );
+    succeeded(workspace_command(&f, "local", "down", &[])?)?;
+    succeeded(workspace_command(&f, "local", "delete", &[])?)?;
+    Ok(())
+}
+
+/// sshpod never maps a Compose service's user, so even a mapping label that
+/// matches the service's fingerprint cannot name a recovery session's user.
+#[test]
+fn compose_recovery_is_refused_whatever_the_mapping_label_says() -> Result<()> {
+    for target in ["local", "remote"] {
+        let f = fixture()?;
+        succeeded(workspace_command(&f, target, "up", &[])?)?;
+        let services = fs::read_to_string(f.0.join("compose-override"))?;
+        let (_, rest) = services
+            .split_once(r#""sshpod.fingerprint":""#)
+            .context("missing fingerprint label")?;
+        let fingerprint = rest.split('"').next().context("unterminated label")?;
+        let label = format!(
+            r#","sshpod.user-mapping":"v1:{fingerprint}:auto:1001:1002:0:0:remoteUser=dev""#
+        );
+        fs::write(
+            f.0.join("project/.devcontainer/devcontainer.json"),
+            "{\"dockerComposeFile\": SENTINEL",
+        )?;
+        let executed = fs::read_to_string(f.0.join("compose-exec-args")).unwrap_or_default();
+        let output = f
+            .command(target)
+            .current_dir(f.0.join("project"))
+            .env("COMPOSE_LABELS", label)
+            .args([
+                "exec",
+                "demo",
+                "--provider",
+                target,
+                "--recover",
+                "--",
+                "true",
+            ])
+            .output()?;
+        assert!(!output.status.success(), "{target}");
+        let stderr = String::from_utf8(output.stderr)?;
+        assert!(
+            stderr.contains("cannot recover: the session user of this container is unknown"),
+            "{target}: {stderr}"
+        );
+        assert!(!stderr.contains("SENTINEL"), "{target}: {stderr}");
+        assert_eq!(
+            fs::read_to_string(f.0.join("compose-exec-args")).unwrap_or_default(),
+            executed,
+            "{target}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn deleting_an_already_deleted_stack_keeps_its_retained_namespace() -> Result<()> {
+    let f = fixture()?;
+    succeeded(workspace_command(&f, "local", "up", &[])?)?;
+    succeeded(workspace_command(&f, "local", "delete", &[])?)?;
+    let settings = f.0.join("sshpod/config.yaml");
+    let deleted = fs::read_to_string(&settings)?;
+    let saved: Value = serde_saphyr::from_str(&deleted)?;
+    assert!(saved.pointer("/workspaces/demo/targets/local").is_none());
+    assert!(saved.pointer("/workspaces/demo/targets/remote").is_some());
+    let retained = saved
+        .get("retainedComposeProjects")
+        .and_then(Value::as_object)
+        .map_or(0, serde_json::Map::len);
+    assert_eq!(retained, 1);
+
+    // The retry must not reach the runtime at all.
+    script(&f.0.join("custom podman"), "#!/bin/sh\nexit 99\n")?;
+    succeeded(workspace_command(&f, "local", "delete", &[])?)?;
+    assert_eq!(fs::read_to_string(&settings)?, deleted);
     Ok(())
 }

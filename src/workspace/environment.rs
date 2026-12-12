@@ -1,22 +1,32 @@
-use super::sanitize;
+use super::default_mount::DefaultMountSource;
 use crate::{
     devcontainer::{self, Mount, NormalizedDevContainer},
+    naming::sanitize,
     podman,
     provider::Executor,
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{collections::BTreeMap, path::Path};
+
+/// Variables sshpod sets in every workspace container.
+pub(super) const WORKSPACE_MARKERS: [&str; 4] = [
+    "SSHPOD",
+    "SSHPOD_WORKSPACE_ID",
+    "SSHPOD_WORKSPACE_UID",
+    "REMOTE_CONTAINERS",
+];
 
 pub(super) fn add_workspace_markers(
     environment: &mut BTreeMap<String, String>,
     workspace: &str,
     uid: &str,
 ) {
+    let [sshpod, id, workspace_uid, remote_containers] = WORKSPACE_MARKERS;
     environment.extend([
-        ("SSHPOD".into(), "true".into()),
-        ("SSHPOD_WORKSPACE_ID".into(), workspace.into()),
-        ("SSHPOD_WORKSPACE_UID".into(), uid.into()),
-        ("REMOTE_CONTAINERS".into(), "true".into()),
+        (sshpod.into(), "true".into()),
+        (id.into(), workspace.into()),
+        (workspace_uid.into(), uid.into()),
+        (remote_containers.into(), "true".into()),
     ]);
 }
 
@@ -57,6 +67,7 @@ pub(super) fn resolved_mounts(
     source: &str,
     workspace_folder: &str,
     workspace: &str,
+    default_source: Option<&DefaultMountSource>,
 ) -> Result<Vec<String>> {
     ensure!(
         !source.contains(','),
@@ -74,7 +85,9 @@ pub(super) fn resolved_mounts(
     let workspace_mount = if let Some(mount) = &config.workspace.mount {
         resolve(mount)?
     } else {
-        format!("type=bind,source={source},target={workspace_folder}")
+        default_source
+            .context("default workspace source missing from plan")?
+            .mount(workspace_folder)?
     };
     let mut mounts = vec![workspace_mount];
     for mount in &config.workspace.mounts {
@@ -84,6 +97,7 @@ pub(super) fn resolved_mounts(
                 kind,
                 source,
                 target,
+                read_only,
             } => {
                 // Object fields are literal data. Never let a field add Podman mount options.
                 let field = |s: &str| -> Result<String> {
@@ -106,15 +120,18 @@ pub(super) fn resolved_mounts(
                             Path::new(&path).is_absolute(),
                             "object bind mount source must be absolute"
                         );
-                        format!("type=bind,source={path},target={target}")
+                        let access = if *read_only { ",readonly" } else { "" };
+                        format!("type=bind,source={path},target={target}{access}")
                     }
                     (devcontainer::MountType::Bind, None) => {
                         bail!("object bind mount requires source")
                     }
                     (devcontainer::MountType::Volume, Some(name)) => {
+                        ensure!(!read_only, "internal error: read-only object volume mount");
                         format!("type=volume,source={name},target={target}")
                     }
                     (devcontainer::MountType::Volume, None) => {
+                        ensure!(!read_only, "internal error: read-only object volume mount");
                         format!("type=volume,target={target}")
                     }
                 }
@@ -206,6 +223,211 @@ mod tests {
     };
 
     #[test]
+    fn renders_readonly_bind_modes_after_variable_resolution() -> Result<()> {
+        let executor = Executor::new(
+            "local",
+            &Provider::Local {
+                podman: "unused".into(),
+            },
+        );
+        for (source, resolved) in [
+            (
+                "${localWorkspaceFolder}/key with spaces;$x",
+                "/src/key with spaces;$x",
+            ),
+            (
+                "${localEnv:SSHPOD_TEST_UNSET_VARIABLE:/fallback}/key",
+                "/fallback/key",
+            ),
+        ] {
+            for (readonly, expected) in [
+                (
+                    Some(true),
+                    format!("type=bind,source={resolved},target=/workspace/key,readonly"),
+                ),
+                (
+                    Some(false),
+                    format!("type=bind,source={resolved},target=/workspace/key"),
+                ),
+                (
+                    None,
+                    format!("type=bind,source={resolved},target=/workspace/key"),
+                ),
+            ] {
+                let mut mount = serde_json::json!({
+                    "type":"bind", "source":source, "target":"${containerWorkspaceFolder}/key"
+                });
+                if let Some(value) = readonly {
+                    mount
+                        .as_object_mut()
+                        .context("mount must be an object")?
+                        .insert("readonly".into(), value.into());
+                }
+                let document = serde_json::json!({
+                    "image":"base", "workspaceMount":"type=bind,source=/src,target=/workspace",
+                    "mounts":[mount]
+                });
+                let config = parse_bytes(
+                    ConfigOrigin::from_path("devcontainer.json".into(), None),
+                    &serde_json::to_vec(&document)?,
+                )?
+                .validate()?;
+                assert_eq!(
+                    resolved_mounts(&executor, &config, "/src", "/workspace", "project", None)?,
+                    [
+                        "type=bind,source=/src,target=/workspace".to_owned(),
+                        expected
+                    ]
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn readonly_binds_retain_field_and_absolute_path_checks() -> Result<()> {
+        let executor = Executor::new(
+            "local",
+            &Provider::Local {
+                podman: "unused".into(),
+            },
+        );
+        for property in ["source", "target"] {
+            for (value, message) in [
+                (
+                    "/path,readonly=false",
+                    "invalid object mount field: empty value or unsupported CSV character",
+                ),
+                (
+                    "/quote\"",
+                    "invalid object mount field: empty value or unsupported CSV character",
+                ),
+                (
+                    "/line\nnext",
+                    "invalid object mount field: empty value or unsupported CSV character",
+                ),
+                (
+                    "/line\rnext",
+                    "invalid object mount field: empty value or unsupported CSV character",
+                ),
+                (
+                    "/nul\0",
+                    "invalid object mount field: empty value or unsupported CSV character",
+                ),
+                (
+                    "",
+                    "invalid object mount field: empty value or unsupported CSV character",
+                ),
+                (
+                    "relative",
+                    if property == "source" {
+                        "object bind mount source must be absolute"
+                    } else {
+                        "object mount target must be absolute"
+                    },
+                ),
+                (
+                    "${localWorkspaceFolder}",
+                    "invalid object mount field: empty value or unsupported CSV character",
+                ),
+            ] {
+                let document = serde_json::json!({
+                    "image":"base", "workspaceMount":"type=bind,source=/src,target=/workspace",
+                    "mounts":[{
+                        "type":"bind",
+                        "source":if property == "source" { value } else { "/host/path" },
+                        "target":if property == "target" { value } else { "/data" },
+                        "readonly":true
+                    }]
+                });
+                let config = parse_bytes(
+                    ConfigOrigin::from_path("devcontainer.json".into(), None),
+                    &serde_json::to_vec(&document)?,
+                )?
+                .validate()?;
+                let error = resolved_mounts(
+                    &executor,
+                    &config,
+                    "/quote\"",
+                    "/workspace",
+                    "project",
+                    None,
+                )
+                .err()
+                .context("invalid object field must fail")?;
+                assert_eq!(error.to_string(), message, "{property}: {value:?}");
+            }
+        }
+        let config = parse_bytes(
+            ConfigOrigin::from_path("devcontainer.json".into(), None),
+            br#"{"image":"base","workspaceMount":"type=bind,source=/src,target=/workspace",
+                "mounts":[{"type":"bind","target":"/data","readonly":true}]}"#,
+        )?
+        .validate()?;
+        assert_eq!(
+            resolved_mounts(&executor, &config, "/src", "/workspace", "project", None)
+                .err()
+                .context("bind source is required")?
+                .to_string(),
+            "object bind mount requires source"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn library_readonly_volumes_fail_after_field_validation() -> Result<()> {
+        let executor = Executor::new(
+            "local",
+            &Provider::Local {
+                podman: "unused".into(),
+            },
+        );
+        let mut config = parse_bytes(
+            ConfigOrigin::from_path("devcontainer.json".into(), None),
+            br#"{"image":"base","workspaceMount":"type=bind,source=/src,target=/workspace"}"#,
+        )?
+        .validate()?;
+        for source in [Some("cache"), None] {
+            for (target, message) in [
+                ("/data", "internal error: read-only object volume mount"),
+                ("relative", "object mount target must be absolute"),
+                (
+                    "/data,readonly=false",
+                    "invalid object mount field: empty value or unsupported CSV character",
+                ),
+            ] {
+                config.workspace.mounts = vec![Mount::Object {
+                    kind: devcontainer::MountType::Volume,
+                    source: source.map(str::to_owned),
+                    target: target.into(),
+                    read_only: true,
+                }];
+                assert_eq!(
+                    resolved_mounts(&executor, &config, "/src", "/workspace", "project", None)
+                        .err()
+                        .context("invalid library mount must fail")?
+                        .to_string(),
+                    message
+                );
+            }
+        }
+        config.workspace.mounts = vec![Mount::Object {
+            kind: devcontainer::MountType::Volume,
+            source: Some("cache,readonly=false".into()),
+            target: "/data".into(),
+            read_only: true,
+        }];
+        assert_eq!(
+            resolved_mounts(&executor, &config, "/src", "/workspace", "project", None)
+                .err()
+                .context("source validation precedes the internal error")?
+                .to_string(),
+            "invalid object mount field: empty value or unsupported CSV character"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn renders_named_and_anonymous_volumes_and_rejects_extra_mount_options() -> Result<()> {
         let e = Executor::new(
             "local",
@@ -214,7 +436,8 @@ mod tests {
             },
         );
         let mounts = |target: &str| -> Result<Vec<String>> {
-            let document = serde_json::json!({"image":"base","mounts":[
+            let document = serde_json::json!({"image":"base",
+                "workspaceMount":"type=bind,source=/src,target=/workspace","mounts":[
                 {"type":"volume","source":"cache","target":target},
                 {"type":"volume","target":"/anonymous"}
             ]});
@@ -223,7 +446,7 @@ mod tests {
                 &serde_json::to_vec(&document)?,
             )?
             .validate()?;
-            resolved_mounts(&e, &config, "/src", "/workspace", "project")
+            resolved_mounts(&e, &config, "/src", "/workspace", "project", None)
         };
         assert_eq!(
             mounts("/cache")?,
@@ -243,6 +466,115 @@ mod tests {
             assert!(mounts(path).is_err(), "{path:?}");
         }
         assert!(mounts("relative").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn default_workspace_mount_uses_shared_relabel() -> Result<()> {
+        let temp = std::process::Command::new("mktemp").arg("-d").output()?;
+        ensure!(temp.status.success(), "mktemp failed");
+        let source =
+            std::path::PathBuf::from(String::from_utf8(temp.stdout)?.trim()).canonicalize()?;
+        let executor = Executor::new(
+            "local",
+            &Provider::Local {
+                podman: "unused".into(),
+            },
+        );
+        let config = parse_bytes(
+            ConfigOrigin::from_path("devcontainer.json".into(), None),
+            br#"{"image":"base"}"#,
+        )?
+        .validate()?;
+        assert_eq!(
+            resolved_mounts(
+                &executor,
+                &config,
+                &source.to_string_lossy(),
+                "/workspace",
+                "project",
+                Some(&DefaultMountSource::validate(
+                    &executor,
+                    &source.to_string_lossy()
+                )?)
+            )?,
+            [format!(
+                "type=bind,source={},target=/workspace,relabel=shared",
+                source.display()
+            )]
+        );
+        std::fs::remove_dir(&source)?;
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_mounts_keep_their_options() -> Result<()> {
+        let executor = Executor::new(
+            "local",
+            &Provider::Local {
+                podman: "unused".into(),
+            },
+        );
+        for option in [
+            "",
+            ",z",
+            ",Z",
+            ",relabel=shared",
+            ",relabel=private",
+            ",readonly",
+        ] {
+            let workspace_mount =
+                format!("type=bind,source=${{localWorkspaceFolder}},target=/workspace{option}");
+            let additional = "type=bind,source=/etc,target=/additional,Z";
+            let document = serde_json::json!({
+                "image":"base", "workspaceMount":workspace_mount, "mounts":[additional]
+            });
+            let config = parse_bytes(
+                ConfigOrigin::from_path("devcontainer.json".into(), None),
+                &serde_json::to_vec(&document)?,
+            )?
+            .validate()?;
+            // Even protected or nonexistent sources bypass automatic relabel policy.
+            for source in ["/", "/missing/checkout"] {
+                assert_eq!(
+                    resolved_mounts(&executor, &config, source, "/workspace", "project", None)?,
+                    [
+                        format!("type=bind,source={source},target=/workspace{option}"),
+                        additional.to_owned()
+                    ]
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_workspace_mount_rejects_commas_in_workspace_source() -> Result<()> {
+        let executor = Executor::new(
+            "local",
+            &Provider::Local {
+                podman: "unused".into(),
+            },
+        );
+        let config = parse_bytes(
+            ConfigOrigin::from_path("devcontainer.json".into(), None),
+            br#"{"image":"base","workspaceMount":"type=bind,source=${localWorkspaceFolder},target=/workspace"}"#,
+        )?
+        .validate()?;
+        let Err(error) = resolved_mounts(
+            &executor,
+            &config,
+            "/checkout,extra",
+            "/workspace",
+            "project",
+            None,
+        ) else {
+            anyhow::bail!("workspace source containing a comma must be rejected");
+        };
+        assert_eq!(
+            error.to_string(),
+            "workspace source paths containing commas are not supported yet"
+        );
         Ok(())
     }
 }

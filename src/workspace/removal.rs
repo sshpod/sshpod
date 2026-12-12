@@ -1,41 +1,84 @@
-use anyhow::{Context, Result};
+use anyhow::{Result, ensure};
 
-use super::{container_name, resolve_configured_target};
+use super::{TargetGuards, container};
 use crate::{
-    config::Store,
-    podman,
+    config::{ComposeRetention, Store},
+    podman::{self, ContainerLookup},
+    progress::{self, Level},
     provider::{Executor, validate_name},
 };
 
 pub(crate) fn delete(store: &Store, workspace: &str, provider: Option<&str>) -> Result<String> {
     validate_name(workspace, "workspace")?;
-    let _lock = store.lock()?;
-    let mut config = store.load()?;
-    let target = resolve_configured_target(&config, workspace, provider)?;
+    let (_guards, config, target) = match provider {
+        // An explicitly named target may already be absent after an
+        // interrupted delete, so a retry succeeds without runtime commands.
+        // Without a provider, an absent or ambiguous target stays an error.
+        Some(provider) => {
+            // Check first so a mistyped name leaves no lock file behind.
+            ensure!(
+                store.load()?.providers.contains_key(provider),
+                "provider {provider:?} does not exist"
+            );
+            let guards = TargetGuards::acquire(store, workspace, provider)?;
+            let config = store.load_locked()?;
+            let configured = config
+                .workspaces
+                .get(workspace)
+                .is_some_and(|binding| binding.targets.contains_key(provider));
+            if !configured {
+                return Ok(provider.to_owned());
+            }
+            let target = super::resolve_configured_target(&config, workspace, Some(provider))?;
+            (guards, config, target)
+        }
+        None => super::guard_target(store, workspace, None)?,
+    };
     let executor = Executor::new(&target.provider_name, &target.provider);
     super::rebuild::require_idle(&config, workspace, &target.provider_name)?;
-    let name = container_name(workspace, &target.provider_name);
     executor.progress(format_args!("Checking the workspace container"));
+    let names = target.name_record();
+    // Deletion is the remedy for two targets that record one container name
+    // or checkout leaf. The occupant may then belong to the other target, or
+    // to nobody, and must survive: no runtime resource is removed and only
+    // this binding is forgotten. Deletion never removes a checkout, so a
+    // shared one needs no special case.
+    let sharer = config.recorded_name_sharer(workspace, &target.provider_name);
+    let (current, kept) = match (sharer, names.recorded) {
+        (Some(sharer), Some(name)) => match podman::lookup_container(&executor, name, workspace)? {
+            ContainerLookup::Owned(container) => (Some(*container), false),
+            ContainerLookup::Absent => (None, false),
+            ContainerLookup::Foreign => {
+                progress::emit(
+                    Level::Notice,
+                    format_args!(
+                        "[{}] Container {name:?} belongs to workspace {:?} on provider {:?} and was kept",
+                        target.provider_name, sharer.workspace, sharer.provider
+                    ),
+                );
+                (None, true)
+            }
+        },
+        _ => (
+            container::resolve(&executor, workspace, names)?.current,
+            false,
+        ),
+    };
+    let mut retention = None;
     if let Some(state) = super::compose_state(&config, workspace, &target.provider_name) {
-        super::compose::delete(&executor, workspace, state)?;
-        let key = super::compose::retention_key(workspace, &target, state)?;
-        config
-            .retained_compose_projects
-            .insert(key, state.project.clone());
-    } else if let Some(container) = podman::managed_container(&executor, &name, workspace)? {
+        if !kept {
+            super::compose::delete(&executor, current.as_ref(), state)?;
+        }
+        retention = Some(ComposeRetention {
+            key: super::compose::retention_key(workspace, &target, state)?,
+            project: state.project.clone(),
+        });
+    } else if let Some(container) = current {
         executor.progress(format_args!("Removing the container"));
         podman::remove(&executor, &container.id)?;
     }
     executor.progress(format_args!("Removing the workspace binding"));
     // Removing the binding last lets a retry finish after a failed config save.
-    let entry = config
-        .workspaces
-        .get_mut(workspace)
-        .context("workspace disappeared")?;
-    entry.targets.remove(&target.provider_name);
-    if entry.targets.is_empty() {
-        config.workspaces.remove(workspace);
-    }
-    store.save(&config)?;
+    store.commit_removal(workspace, &target.provider_name, retention)?;
     Ok(target.provider_name)
 }

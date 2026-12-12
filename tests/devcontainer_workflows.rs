@@ -92,12 +92,23 @@ impl Project {
         checked(&mut self.cli("up", &[]))
     }
 
-    fn container_id(&self) -> Result<String> {
+    /// Look containers up by their exact labels: new bindings record a
+    /// hashed name rather than the legacy one.
+    fn containers(&self, workspace: &str) -> Result<String> {
         checked(
             Command::new(self.root.join("bin/podman"))
-                .args(["container", "inspect", "--format", "{{.Id}}"])
-                .arg(format!("sshpod-{}-local", self.name)),
+                .args(["ps", "--all", "--no-trunc", "--format", "{{.ID}}"])
+                .args(["--filter", "label=sshpod.managed=true"])
+                .arg("--filter")
+                .arg(format!("label=sshpod.workspace={workspace}"))
+                .args(["--filter", "label=sshpod.provider=local"]),
         )
+    }
+
+    fn container_id(&self) -> Result<String> {
+        let ids = self.containers(&self.name)?;
+        ensure!(ids.lines().count() == 1, "expected one container: {ids:?}");
+        Ok(ids.trim_end().to_owned())
     }
 
     fn host_config_unchanged(&self) -> Result<()> {
@@ -113,7 +124,14 @@ impl Project {
 #[ignore = "use just test-integration for an isolated Podman store and network access"]
 fn generated_ubuntu_template_starts() -> Result<()> {
     let p = Project::new("ubuntu")?;
-    p.up()?;
+    let start = p.cli("up", &[]).output()?;
+    let stderr = String::from_utf8(start.stderr)?;
+    ensure!(start.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Applied from image metadata: remoteUser=vscode"),
+        "{stderr}"
+    );
+    assert_eq!(p.exec(&["id", "-un"])?, "vscode\n");
     assert_eq!(
         p.exec(&[
             "sh",
@@ -128,6 +146,7 @@ fn generated_ubuntu_template_starts() -> Result<()> {
 #[test]
 #[ignore = "use just test-integration for an isolated Podman store and network access"]
 fn orders_hooks_and_preserves_a_named_volume_across_restarts() -> Result<()> {
+    // This fixture also writes a freshly mounted, root-owned named volume.
     let p = Project::new("lifecycle")?;
     let trace = p.dir.join("hook-trace");
     let initialize = format!("initializeCommand {}\n", p.dir.canonicalize()?.display());
@@ -204,9 +223,10 @@ fn builds_and_resumes_the_generated_rust_template() -> Result<()> {
     let stderr = String::from_utf8(start.stderr)?;
     ensure!(start.status.success(), "{stderr}");
     assert!(
-        stderr.contains("warn [image-metadata]") && stderr.contains("remoteUser"),
+        stderr.contains("Applied from image metadata: remoteUser=vscode"),
         "{stderr}"
     );
+    assert_eq!(p.exec(&["id", "-un"])?, "vscode\n");
     let id = p.container_id()?;
     assert!(checked(&mut p.cli("status", &[]))?.contains(".devcontainer/devcontainer.json"));
     assert_eq!(
@@ -327,6 +347,61 @@ fn dockerfile_builds_from_project_context_once_and_recovers_from_error() -> Resu
     assert_eq!(p.exec(&["hello-sshpod"])?, "Hello from the Dockerfile\n");
     assert_eq!(fs::read_to_string(p.root.join("builds"))?, "build\nbuild\n");
     p.host_config_unchanged()
+}
+
+#[test]
+#[ignore = "use just test-integration for rootless Podman"]
+fn maps_only_the_nonroot_session_to_the_checkout_owner() -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let p = Project::from_fixture("ownership", "ubuntu")?;
+    let podman = p.root.join("bin/podman");
+    if checked(Command::new(&podman).args(["info", "--format", "{{.Host.Security.Rootless}}"]))?
+        .trim()
+        != "true"
+    {
+        return Ok(());
+    }
+    let host_user = checked(Command::new("id").arg("-u"))?
+        .trim()
+        .parse::<u32>()?;
+    let host_group = checked(Command::new("id").arg("-g"))?
+        .trim()
+        .parse::<u32>()?;
+    // These accounts in the pinned Ubuntu image have equal UID and GID.
+    let (selector, number) = [("daemon", 1), ("bin", 2), ("sys", 3)]
+        .into_iter()
+        .find(|(_, id)| *id != host_user && *id != host_group)
+        .context("need an image account distinct from the host")?;
+    let path = p.dir.join(".devcontainer/devcontainer.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config
+        .as_object_mut()
+        .context("expected fixture object")?
+        .insert("remoteUser".into(), selector.into());
+    fs::write(path, serde_json::to_vec(&config)?)?;
+    p.up()?;
+    assert_eq!(
+        p.exec(&["sh", "-ec", "id -u; id -g"])?,
+        format!("{number}\n{number}\n")
+    );
+    let dir = p.dir.join("ownership");
+    fs::create_dir(&dir)?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o777))?;
+    p.exec(&["touch", "ownership/session"])?;
+    checked(Command::new(&podman).args([
+        "exec",
+        "--user",
+        "0:0",
+        "--workdir",
+        &format!("/workspaces/{}", p.name),
+        p.container_id()?.trim(),
+        "touch",
+        "ownership/root",
+    ]))?;
+    let session = fs::metadata(dir.join("session"))?;
+    assert_eq!((session.uid(), session.gid()), (host_user, host_group));
+    assert_ne!(fs::metadata(dir.join("root"))?.uid(), host_user);
+    Ok(())
 }
 
 #[test]
@@ -542,10 +617,10 @@ fn rebuild_qualifies_replacement_before_discarding_the_original() -> Result<()> 
     let config = p.dir.join(".devcontainer/devcontainer.json");
     let mut settings: serde_json::Value = serde_json::from_slice(&fs::read(&config)?)?;
     let mount = format!("type=volume,source={}-cache,target=/cache", p.name);
-    settings
-        .as_object_mut()
-        .context("expected object")?
-        .insert("mounts".into(), serde_json::json!([mount]));
+    let fields = settings.as_object_mut().context("expected object")?;
+    // The replacement must also be able to write the root-owned cache volume.
+    fields.insert("remoteUser".into(), "root".into());
+    fields.insert("mounts".into(), serde_json::json!([mount]));
     fs::write(&config, serde_json::to_vec(&settings)?)?;
     p.up()?;
     let old = p.container_id()?;
@@ -818,6 +893,27 @@ fn installs_ordered_features_and_tracks_local_inputs() -> Result<()> {
 }
 
 #[test]
+#[ignore = "use just test-integration with @devcontainers/cli on PATH"]
+fn applies_runtime_settings_a_local_feature_requests() -> Result<()> {
+    let p = Project::new("feature-runtime")?;
+    p.up()?;
+    let settings = checked(
+        Command::new(p.root.join("bin/podman"))
+            .args([
+                "container",
+                "inspect",
+                "--format",
+                "{{.HostConfig.Init}} {{.HostConfig.SecurityOpt}}",
+            ])
+            .arg(p.container_id()?),
+    )?;
+    assert!(settings.starts_with("true "), "{settings}");
+    assert!(settings.contains("no-new-privileges"), "{settings}");
+    assert!(p.up()?.contains("reused"));
+    p.host_config_unchanged()
+}
+
+#[test]
 #[ignore = "needs the upstream Dev Container CLI, Podman and a registry"]
 fn installs_ordered_features_on_a_dockerfile_with_a_frozen_lockfile() -> Result<()> {
     let p = Project::from_fixture("locked-features", "features")?;
@@ -863,16 +959,10 @@ fn installs_ordered_features_on_a_dockerfile_with_a_frozen_lockfile() -> Result<
     assert!(!output.status.success());
     assert!(
         String::from_utf8_lossy(&output.stderr)
-            .contains("unsupported runtime metadata property \"privileged\"")
+            .contains("Feature \"./check-color\": unsupported property \"privileged\"")
     );
+    assert_eq!(p.containers(&name)?, "");
     let podman = p.root.join("bin/podman");
-    assert_eq!(
-        Command::new(&podman)
-            .args(["container", "exists", &format!("sshpod-{name}-local")])
-            .status()?
-            .code(),
-        Some(1)
-    );
     assert_eq!(
         checked(Command::new(&podman).args([
             "images",

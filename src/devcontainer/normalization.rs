@@ -16,6 +16,76 @@ use super::{
     validation::SourceKind,
 };
 
+/// Merge creation options once before planning. Mutating runtime properties
+/// after runtime normalization bypasses conflict detection; callers must
+/// normalize again after changing them.
+pub(crate) fn normalize_runtime(
+    config: &NormalizedDevContainer,
+) -> Result<super::RuntimeOptionsTemplate, Vec<super::error::RuntimeOptionError>> {
+    let mut forbidden = Vec::new();
+    if config.runtime.privileged {
+        forbidden.push(super::error::RuntimeOptionError::property(
+            "/privileged".into(),
+            "true",
+            super::error::RuntimeErrorKind::Forbidden("privileged"),
+        ));
+    }
+    // Compose has no runArgs execution path. Workspace compatibility reports
+    // the blanket rejection without interpreting or resolving these elements.
+    let runtime = if matches!(config.source, ContainerSource::Compose(_)) {
+        for (index, capability) in config.runtime.cap_add.iter().enumerate() {
+            if let Some(setting) = super::capability::forbidden_capability(capability) {
+                forbidden.push(super::error::RuntimeOptionError::property(
+                    format!("/capAdd/{index}"),
+                    capability,
+                    super::error::RuntimeErrorKind::Forbidden(setting),
+                ));
+            }
+        }
+        Ok(super::RuntimeOptionsTemplate::default())
+    } else {
+        let property_init = (config.runtime.init || config.explicitly_set.contains("init"))
+            .then_some(config.runtime.init);
+        let template = super::RuntimeOptionsTemplate::parse(
+            &config.runtime.run_args,
+            property_init,
+            &config.runtime.security_opt,
+            &config.runtime.cap_add,
+        );
+        match (template, super::app_port::normalize(&config.ports.app)) {
+            (Ok(template), Ok(ports)) => Ok(template.with_published_ports(ports)),
+            (Ok(_), Err(errors)) | (Err(errors), Ok(_)) => Err(errors),
+            (Err(mut errors), Err(ports)) => {
+                errors.extend(ports);
+                Err(errors)
+            }
+        }
+    };
+    if let Ok(template) = &runtime
+        && template.network_mode().is_some()
+    {
+        for (conflict, path) in [
+            (!config.ports.forward.is_empty(), "/forwardPorts"),
+            (!template.published_ports().is_empty(), "/appPort"),
+        ] {
+            if conflict {
+                forbidden.push(super::error::RuntimeOptionError::whole_property(
+                    path.into(),
+                    super::error::RuntimeErrorKind::NetworkPorts,
+                ));
+            }
+        }
+    }
+    match runtime {
+        Ok(template) if forbidden.is_empty() => Ok(template),
+        Ok(_) => Err(forbidden),
+        Err(errors) => {
+            forbidden.extend(errors);
+            Err(forbidden)
+        }
+    }
+}
+
 pub(super) fn normalize(
     parsed: ParsedDevContainer,
     source_kind: SourceKind,
@@ -38,9 +108,7 @@ pub(super) fn normalize(
         .iter()
         .filter_map(|port| normalize_forward_port(port).ok())
         .collect();
-    let app = document
-        .app_port
-        .map_or_else(Vec::new, super::model::OneOrMany::into_vec);
+    let app = document.app_port.unwrap_or_default();
     let features = document
         .features
         .into_iter()
@@ -101,7 +169,9 @@ pub(super) fn normalize(
             declarations: features,
             override_install_order: document.override_feature_install_order,
         },
-        host_requirements: document.host_requirements,
+        host_requirements: document
+            .host_requirements
+            .map(super::host_requirements::normalize),
         metadata: MetadataConfig {
             schema: document.schema,
             name: document.name,
@@ -214,6 +284,12 @@ fn normalize_mount(mount: RawMount) -> Option<Mount> {
             kind: value.kind?,
             source: value.source,
             target: value.target?,
+            // Validation guarantees a boolean sshpod extension on bind objects.
+            // Preserve object fields and expressions until planning.
+            read_only: match value.extra.get("readonly") {
+                Some(readonly) => readonly.as_bool()?,
+                None => false,
+            },
         }),
     }
 }

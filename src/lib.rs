@@ -8,6 +8,9 @@
 pub mod cli;
 mod config;
 pub mod devcontainer;
+mod diagnostics;
+mod identity;
+mod naming;
 pub mod podman;
 mod progress;
 mod provider;

@@ -24,6 +24,7 @@ use std::{collections::BTreeMap, env, fmt, fs::File, io::Read, path::PathBuf};
 
 use anyhow::{Context, ensure};
 use clap::ArgMatches;
+use rustix::fs::{Mode, OFlags, open};
 
 const ENV_FILE_LIMIT: u64 = 64 * 1024;
 
@@ -65,12 +66,14 @@ impl Environment {
     fn read(&self) -> Result<BTreeMap<String, Option<String>>> {
         let mut values = BTreeMap::new();
         for path in &self.files {
-            ensure!(
-                std::fs::metadata(path)?.is_file(),
-                "environment file must be a regular file"
-            );
-            let file = File::open(path)
-                .with_context(|| format!("cannot open environment file {}", path.display()))?;
+            // A replaced FIFO must not block before descriptor validation.
+            let fd = open(
+                path,
+                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+            )
+            .with_context(|| format!("cannot open environment file {}", path.display()))?;
+            let file = File::from(fd);
             ensure!(
                 file.metadata()?.is_file(),
                 "environment file must be a regular file"
@@ -106,8 +109,12 @@ impl Environment {
                 insert(&mut values, name, value.to_owned())?;
             } else {
                 validate_env_name(assignment)?;
-                let value = env::var(assignment).with_context(|| {
-                    format!("client environment variable {assignment} is not available")
+                let value = env::var(assignment).map_err(|error| {
+                    let kind = match error {
+                        env::VarError::NotPresent => "is not available",
+                        env::VarError::NotUnicode(_) => "is not valid UTF-8",
+                    };
+                    anyhow::anyhow!("client environment variable {assignment} {kind}")
                 })?;
                 insert(&mut values, assignment, value)?;
             }
@@ -149,13 +156,70 @@ pub fn execute_with_environment(
     command: Option<&[String]>,
     environment: &Environment,
 ) -> Result<()> {
-    workspace::enter_with_environment(
-        &Store::discover()?,
+    enter(
         workspace,
         provider,
         command,
-        environment.read()?,
+        environment,
+        SessionEntry::Ordinary,
     )
+}
+
+/// How a session enters its workspace.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionEntry {
+    /// Enter the running container with its loaded configuration.
+    Ordinary,
+    /// Start or resume the configured target first (`ssh --start`).
+    Start,
+    /// Like `Ordinary`, except that a configuration that was read but does
+    /// not parse or validate opens a recovery session (`--recover`): the
+    /// container's recorded session user and workspace folder, the
+    /// environment overrides, and nothing else from the configuration.
+    Recover,
+}
+
+/// Enter a workspace as `entry` describes and run `command`, or without one
+/// the attach hook (except in a recovery session) and the preferred shell.
+///
+/// # Errors
+///
+/// Returns an error if an environment override cannot be read, the target
+/// cannot finish setup, the configuration fails to load (for `Recover`, in
+/// any way other than an invalid document, or when the container has no
+/// recorded session user or workspace folder), or the session cannot start.
+pub fn enter(
+    workspace: &str,
+    provider: Option<&str>,
+    command: Option<&[String]>,
+    environment: &Environment,
+    entry: SessionEntry,
+) -> Result<()> {
+    let store = Store::discover()?;
+    let overrides = environment.read()?;
+    match entry {
+        SessionEntry::Ordinary => {
+            workspace::enter_with_environment(&store, workspace, provider, command, overrides, None)
+        }
+        SessionEntry::Start => {
+            let (selected, result, started) =
+                workspace::resume_for_attach(&store, workspace, provider)?;
+            if let Some(result) = result.as_ref() {
+                super::up::emit_diagnostics(result);
+            }
+            workspace::enter_with_environment(
+                &store,
+                workspace,
+                Some(&selected),
+                command,
+                overrides,
+                Some(started),
+            )
+        }
+        SessionEntry::Recover => {
+            workspace::enter_recoverable(&store, workspace, provider, command, overrides)
+        }
+    }
 }
 
 /// Open an interactive shell, optionally starting its already configured target first.
@@ -169,11 +233,10 @@ pub fn open_shell(
     environment: &Environment,
     start: bool,
 ) -> Result<()> {
-    workspace::open_shell(
-        &Store::discover()?,
-        name,
-        provider,
-        environment.read()?,
-        start,
-    )
+    let entry = if start {
+        SessionEntry::Start
+    } else {
+        SessionEntry::Ordinary
+    };
+    enter(name, provider, None, environment, entry)
 }

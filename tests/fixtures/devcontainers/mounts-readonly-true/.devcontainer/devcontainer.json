@@ -1,0 +1,12 @@
+{
+  "image": "alpine",
+  "mounts": [
+    {
+      "type": "bind",
+      "source": "${localEnv:XDG_RUNTIME_DIR}/secrets/vault-key",
+      "target": "${containerWorkspaceFolder}/vault-key",
+      "readonly": true
+    },
+    "type=bind,source=${localEnv:XDG_RUNTIME_DIR}/secrets/vault-key,target=/run/secrets/vault-key,readonly"
+  ]
+}

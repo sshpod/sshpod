@@ -1,0 +1,5 @@
+{
+  "image": "base",
+  "init": false,
+  "runArgs": ["--init"]
+}

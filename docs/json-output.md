@@ -14,22 +14,131 @@ sshpod doctor --output json | jq -r '.podman_version'
 - `list` returns an array of workspaces with `workspace` and `targets`. Each
   target includes `provider`, `state`, `source`, and `setup_pending`.
 - `status` returns `workspace`, `provider`, `container`, `state`, `source`,
-  `devcontainer`, `git_ref`, `pending_hook`, `setup`, `started_at`,
-  `uptime_seconds`, and `health`. For running containers, `started_at` is an
-  RFC 3339 timestamp and uptime is an estimate based on the client's clock.
-  `health` is Podman's health-check status. The three fields use null for
-  stopped or unavailable observations. Setup is `complete`, `pending-hooks`,
-  or `interrupted-rebuild`. The Dev Container path, ref, and
+  `devcontainer`, `git_ref`, `subdir`, `subdir_error`, `pending_hook`, `setup`,
+  `security_options`, and
+  `observed_capability_additions`, `network_mode`, `recorded_raw_run_args`,
+  `requested_ports`, `published_ports`, `remote_user`, `remote_user_source`,
+  `image_metadata`, `user_mapping`, `started_at`, `uptime_seconds`, and `health`.
+  For running containers, `started_at` is an RFC 3339 timestamp, uptime is an
+  estimate based on the client clock, and `health` is Podman’s health-check
+  status. These three fields are null for stopped or unavailable observations.
+- `subdir_error` describes a saved subdirectory that cannot be verified, or,
+  when the container exists, a configuration that no longer resolves inside it,
+  while `state` still reports the container observation. It is `null` when
+  verification succeeds or the target has no subdirectory. An SSH transport
+  failure while inspecting the container or resolving its workspace root reports
+  `unreachable`. A later configuration read or load failure preserves the known
+  container state and leaves `requested_ports` null.
+- `user_mapping.recorded` is an object with `state`: `auto`, `explicit`,
+  `disabled`, `root`, or `rootful`. `auto` includes `session` and `process`
+  objects with numeric `uid` and `gid`, plus the creation-time `selector` and
+  its `origin` (`remoteUser`, `imageMetadata`, `containerUser`, or `imageUser`).
+  Absent, malformed, or fingerprint-mismatched records are `null`.
+  The bounded `sshpod.user-mapping` label embeds the creation fingerprint.
+  For automatic mapping it records both ID pairs and the selector with its
+  source, so resume can check identity without inspecting the image again.
+  `user_mapping.observed` reports `keep-id:uid=X,gid=Y` when Podman reports
+  both IDs as keep-id options or when `HostConfig.IDMappings` contains exactly
+  one `X:0:1` UID entry and one `Y:0:1` GID entry. A `private` mode without
+  a derivable pair is `unknown`. With no mappings, an empty mode is `default`;
+  unrecognized mode names are `other`. `mismatch` is true if the observation
+  contradicts the record, false if consistent, or null when not comparable
+  (including `unknown` or `keep-id` without IDs for an automatic record).
+  All three fields are null
+  for Compose, unreachable providers, and missing containers.
+- `remote_user` is the effective session user, or `null` when using the
+  container default or when unavailable. `remote_user_source` distinguishes
+  `project`, `image metadata`, `default`, and `automatic mapping` (recorded
+  numeric IDs; `null` when the identity is unavailable).
+  `image_metadata` is `recorded` even for an explicitly empty record, `legacy`
+  for standalone containers without a valid record (rebuild to capture image
+  defaults), or `unavailable` for missing, unreachable, or Compose containers.
+  Setup is `complete`,
+  `pending-hooks`, or `interrupted-rebuild`. The Dev Container path, ref, and
   hook can be null. When the SSH host is unreachable, the report still
   includes the saved target details.
+- `security_options` and `observed_capability_additions` are arrays of observed
+  identifiers, `[]` for successfully observed empty sets, or `null` when
+  inspection is unavailable, malformed, truncated, or the container is missing.
+  They come from one bounded inspection of the verified container, including
+  stopped containers, and never from current configuration or grants. An SSH
+  disconnect reports `state: "unreachable"` with all runtime observations null.
+  Security options use canonical tokens or `unexpected security option`;
+  capabilities use uppercase names without `CAP_` or `unexpected capability`.
+  Known forbidden capabilities remain visible as observations.
+  Podman compares capabilities against defaults to reconstruct additions, so
+  an explicit default addition such as `CHOWN` may be absent. Observed
+  capability additions cannot reconstruct every request or establish approval.
+- `network_mode` is an observed string or `null` when unavailable. Canonical
+  labels are `host`, `pasta`, `slirp4netns`, `bridge`, `private`, `none`, `pod`,
+  and `default`. Both `pod` and `pod:<id>` become `pod`.
+  Host is recognized regardless of case. Namespace-path joins
+  become `namespace path`, container joins become `another container`, and
+  other network names become `other network`. Raw paths, IDs, and network
+  names are never exposed. Missing, null, empty, or malformed values remain
+  unavailable. Observed runtime fields share one inspection with a 64 KiB
+  output bound; a malformed field leaves the other valid fields available.
+  Failed or truncated inspection leaves all fields null. Neither grants nor
+  current configuration supply observations or change creation fingerprints.
+- `recorded_raw_run_args` contains ordered option names recorded at creation,
+  such as `["--shm-size", "--ulimit"]`. Effects are not fully observed.
+  It comes from the versioned `sshpod.raw-run-args` label on the verified
+  container, including stopped containers, and never from current repository
+  configuration. New containers without raw options record `[]`; absent legacy
+  labels, malformed labels, unavailable inspection, and missing containers
+  produce `null`. Invalid raw metadata leaves valid sibling fields available.
+  Labels use `v1:<fingerprint>:<names>`. The fingerprint must match the
+  container's `sshpod.fingerprint` label in the same inspection; a missing or
+  mismatched fingerprint produces `null`. The names are comma-separated:
+  `--shm-size`, `--memory`,
+  `--memory-reservation`, `--cpus`, `--pids-limit`, `--ulimit`, or `--hostname`.
+  Names are case-sensitive, contain no values, and may occur once except
+  `--ulimit` may occur twice. The label is bounded to 256 bytes and eight
+  names; unknown names, versions, controls, or other malformed content make
+  this field `null`. Recorded metadata never authorizes creation or rebuild.
+- `requested_ports` lists the canonical `appPort` mappings of the loaded Dev
+  Container configuration, such as `["127.0.0.1:8080:8080/tcp"]`, `[]` when it
+  requests none, or `null` when the checkout or configuration cannot be loaded
+  or resolved, for Compose, and for unreachable providers. It is reported for
+  a target without a container when its checkout is readable. Status never
+  prompts to select a configuration; an ambiguous selection produces `null`.
+- `published_ports` is an array of the running container's effective host
+  bindings, each with `host_ip` (a canonical address, or `null` when Podman
+  binds every address), `host_port`, `container_port`, `protocol` (`tcp`,
+  `udp`, or `sctp`), and `scope` (`loopback`, `wildcard`, or `other`). It is
+  `[]` for an observed container without bindings and `null` when the
+  workspace uses Compose, the container is stopped, missing, or unreachable,
+  or when the observation fails,
+  times out, exceeds 64 KiB, or contains any malformed or duplicate key, a
+  root or binding that is not an object, or a malformed address or port.
+  Compose scope is not observed because stored loopback bindings can represent
+  wildcard listeners inside a Podman machine guest. It comes
+  from its own bounded inspection of the verified container ID, which also
+  reports whether the container is running, so a failure never affects the
+  other fields.
 - Both workspace commands use `running`, `stopped`, `not-created`,
   `unreachable`, or `error` for state.
 - `provider list` returns provider objects with `name`, `type`, `host`,
-  `podman`, and `default`. Local providers have a null host.
+  `podman`, `allow`, and `default`. Local providers have a null host.
+  `allow` lists canonical provider-wide runtime approval identifiers.
 - `doctor` returns the local executable's `podman_version`. With `--provider`,
-  it returns `provider` and `checks`. Each check has `check`, `status`, and
-  `detail`. Status is `pass`, `warn`, `skip`, or `fail`. Failed required checks
-  produce JSON and a nonzero exit status. Warnings are advisory.
+  it returns `provider`, `checks`, `facts`, and `runtime`. Each check has
+  `check`, `status` (`pass`, `warn`, `fail`, or `skip`), and `detail`. Failed
+  required checks produce JSON and a nonzero exit status; `warn` never does.
+  `facts` holds `cpus`, `memory_bytes`, and `available_storage_bytes`, each an
+  integer or `null` when unknown. Facts are inventory only and never affect
+  the exit status.
+- `runtime` holds `rootless` and `selinux_enabled` (booleans), `uid_mappings`
+  and `gid_mappings` (arrays of objects with integer `container_id`,
+  `host_id`, and `size`), and `selinux_mode` (`enforcing`, `permissive`, or
+  `disabled`). Each is `null` when unknown; mappings are also `null` when the
+  engine reports none, as rootful engines do, while `[]` means an observed
+  empty list. `selinux_mode` is `disabled` whenever the engine reports SELinux
+  disabled, local or remote. The provider's `/sys/fs/selinux/enforce` is read
+  whenever the engine's projection is captured, but its value is used only for
+  a local engine with SELinux enabled, so an enabled remote Podman engine
+  reports `null`. Values are
+  validated before they are reported; raw engine output is never copied.
 
 Git URL user information, query strings, and fragments are omitted from
 reported sources. Run `cargo test --locked --test workspace_session json::`

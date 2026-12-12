@@ -1,0 +1,9 @@
+{
+    "id": "runtime",
+    "version": "1.0.0",
+    "name": "Request runtime settings",
+    "init": true,
+    "securityOpt": [
+        "no-new-privileges"
+    ]
+}

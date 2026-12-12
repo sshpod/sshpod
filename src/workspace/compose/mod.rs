@@ -1,6 +1,9 @@
 //! Orchestrate a named Podman Compose project as a workspace target.
 
+mod document;
+mod files;
 mod plan;
+mod selection;
 
 use std::path::Path;
 
@@ -8,40 +11,40 @@ use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    config::{ComposeState, Config, Hook, Store},
+    config::{ComposeState, Config, Hook},
     devcontainer::ComposeConfig,
     podman,
     provider::{Executor, Provider},
 };
 
 use super::{
-    Project, ResolvedTarget, UpResult, container_name, lifecycle, logs, new_token,
+    Project, ResolvedTarget, UpResult, lifecycle, logs, new_token,
     startup::{self, Checkpoint, HookTarget},
 };
 use plan::ComposePlan;
 
 pub(super) fn start(
-    store: &Store,
-    settings: &mut Config,
+    checkpoint: &mut Checkpoint<'_>,
     executor: &Executor,
-    workspace: &str,
     project: &Project,
     compose: &ComposeConfig,
+    user_environment: &mut super::user_env::UserEnvCache,
 ) -> Result<UpResult> {
-    let provider = executor.provider_name();
-    let name = container_name(workspace, provider);
+    let (workspace, provider) = (checkpoint.workspace, checkpoint.provider);
+    // Both paths reach provider commands, so a local path that is not UTF-8
+    // fails here, before any hook or Compose call.
+    let (source, _) = (project.root()?, project.config_directory()?);
     let config = project.config();
-    let mut checkpoint = Checkpoint {
-        store,
-        config: settings,
-        workspace,
-        provider,
-    };
-    let current = podman::managed_container(executor, &name, workspace)?;
+    if config.environment.update_remote_user_uid != Some(false) {
+        executor.progress(format_args!("{}", super::mapping::COMPOSE_NOTICE));
+    }
+    // The unconditional checkpoint below persists a newly recorded name.
+    let (super::container::TargetContainer { name, current, .. }, _) =
+        checkpoint.resolve_container(executor)?;
     let binding = checkpoint.target()?;
     let saved = binding.compose.clone();
     let source_key = match project {
-        Project::Local { root, .. } => project_key(workspace, provider, &root.to_string_lossy())?,
+        Project::Local { .. } => project_key(workspace, provider, source)?,
         Project::Remote { .. } => project_key(workspace, provider, &binding.source)?,
     };
     let namespace = project_namespace(
@@ -50,15 +53,16 @@ pub(super) fn start(
         saved.as_ref(),
         current.as_ref(),
     )?;
-    lifecycle::run_host(
-        executor,
-        &project.root(),
-        config.lifecycle.initialize.as_ref(),
-    )?;
-    let plan = ComposePlan::resolve(executor, project, workspace, compose, &namespace)?;
+    lifecycle::run_host(executor, source, config.lifecycle.initialize.as_ref())?;
+    let plan = ComposePlan::resolve(executor, project, workspace, compose, &namespace, &name)?;
     let state = ComposeState {
         project: namespace,
-        file: plan.file,
+        // Saved for drift and display only: execution always uses the fresh plan.
+        file: plan
+            .files
+            .first()
+            .cloned()
+            .context("Compose plan has no file")?,
         fingerprint: plan.fingerprint,
         source_key: Some(source_key),
     };
@@ -85,15 +89,15 @@ pub(super) fn start(
     target.devcontainer = Some(project.config_path().to_owned());
     target.compose = Some(state.clone());
     checkpoint.save(next)?;
-    let dotfiles = checkpoint
-        .config
-        .target_dotfiles(workspace, provider)
-        .cloned();
+    let dotfiles = checkpoint.dotfiles();
 
     executor.progress(format_args!("Starting the Compose services"));
-    runtime_project(&state)
-        .start(executor, &plan.services, &plan.override_file)
-        .inspect_err(|_| logs::record_failure("Podman could not start the Compose services"))?;
+    podman::ComposeProject {
+        name: &state.project,
+        files: &plan.files,
+    }
+    .start(executor, &plan.services, &plan.override_file)
+    .inspect_err(|_| logs::record_failure("Podman could not start the Compose services"))?;
     let current = podman::managed_container(executor, &name, workspace)?
         .context("Compose did not create the selected workspace service")?;
     verify_project(Some(&current), &state)?;
@@ -106,20 +110,36 @@ pub(super) fn start(
         project,
         HookTarget {
             id: &current.id,
+            user: config.environment.remote_user.as_deref(),
             workspace,
             folder: &plan.folder,
             dotfiles: dotfiles.as_ref(),
         },
         next,
+        user_environment,
         |following| checkpoint.save(following),
     )?;
+    executor.progress(format_args!(
+        "Image metadata is not applied to Compose workspaces."
+    ));
     Ok(UpResult {
         workspace: workspace.to_owned(),
         provider: provider.to_owned(),
         container: name,
         operation,
-        diagnostics: startup::diagnostics(config, current.has_devcontainer_metadata),
+        diagnostics: config.diagnostics.clone(),
         legacy: false,
+    })
+}
+
+/// The entry limit. `check` and the runtime support check share it, so both
+/// report it before initializeCommand runs.
+pub(super) fn file_count_problem(count: usize) -> Option<String> {
+    (count > files::MAX_FILES).then(|| {
+        format!(
+            "dockerComposeFile lists {count} files; sshpod accepts at most {}",
+            files::MAX_FILES
+        )
     })
 }
 
@@ -189,25 +209,24 @@ fn project_key(workspace: &str, provider: &str, source: &str) -> Result<String> 
     super::plan::hex_digest("", &Sha256::digest(input))
 }
 
-pub(super) fn stop(executor: &Executor, workspace: &str, state: &ComposeState) -> Result<()> {
-    verify_target(executor, workspace, state)?;
+pub(super) fn stop(
+    executor: &Executor,
+    current: Option<&podman::ManagedContainer>,
+    state: &ComposeState,
+) -> Result<()> {
+    verify_project(current, state)?;
     executor.progress(format_args!("Stopping the Compose services"));
     podman::stop_project(executor, &state.project)
 }
 
-pub(super) fn delete(executor: &Executor, workspace: &str, state: &ComposeState) -> Result<()> {
-    verify_target(executor, workspace, state)?;
+pub(super) fn delete(
+    executor: &Executor,
+    current: Option<&podman::ManagedContainer>,
+    state: &ComposeState,
+) -> Result<()> {
+    verify_project(current, state)?;
     executor.progress(format_args!("Removing the Compose services"));
     podman::remove_project(executor, &state.project)
-}
-
-fn verify_target(executor: &Executor, workspace: &str, state: &ComposeState) -> Result<()> {
-    let current = podman::managed_container(
-        executor,
-        &container_name(workspace, executor.provider_name()),
-        workspace,
-    )?;
-    verify_project(current.as_ref(), state)
 }
 
 fn verify_project(current: Option<&podman::ManagedContainer>, state: &ComposeState) -> Result<()> {
@@ -218,11 +237,4 @@ fn verify_project(current: Option<&podman::ManagedContainer>, state: &ComposeSta
         "workspace service does not match the saved Compose project; existing containers preserved"
     );
     Ok(())
-}
-
-fn runtime_project(state: &ComposeState) -> podman::ComposeProject<'_> {
-    podman::ComposeProject {
-        name: &state.project,
-        file: &state.file,
-    }
 }

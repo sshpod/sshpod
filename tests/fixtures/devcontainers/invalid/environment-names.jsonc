@@ -1,0 +1,21 @@
+// Names Podman's environment file would reinterpret, and values with NUL.
+{
+  "image": "base",
+  "containerEnv": {
+    "": "empty-name",
+    "#COMMENT": "comment-secret",
+    "*": "wildcard-secret",
+    "A B": "space-secret",
+    "A*": "suffix-secret",
+    "A=B": "assignment-secret",
+    "GOOD": "kept",
+    "NUL\u0000": "nul-name-secret",
+    "VALUE": "nul\u0000secret"
+  },
+  "remoteEnv": {
+    "R*": null,
+    "RV": "nul\u0000secret",
+    "TAB\tNAME": "tab-secret",
+    "UNSET": null
+  }
+}

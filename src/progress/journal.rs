@@ -56,8 +56,12 @@ pub(crate) fn record_progress(level: Level, message: fmt::Arguments<'_>) {
 }
 
 impl Timeline {
-    pub(crate) fn write_to(self, out: &mut impl Write) -> io::Result<()> {
-        for line in self.lines {
+    pub(crate) fn notice(&mut self, message: &str) {
+        self.push(format!("[{:.0}] notice {message}\n", Timestamp::now()));
+    }
+
+    pub(crate) fn write_to(&self, out: &mut impl Write) -> io::Result<()> {
+        for line in &self.lines {
             out.write_all(line.as_bytes())?;
         }
         Ok(())

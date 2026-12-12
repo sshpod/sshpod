@@ -34,6 +34,15 @@ pub(crate) fn run_host(
     Ok(())
 }
 
+/// Whether running `command` starts any process. An empty parallel object
+/// (`{}`) starts none, so it needs no environment.
+pub(crate) fn launches_command(command: &LifecycleCommand) -> bool {
+    match command {
+        LifecycleCommand::Shell(_) | LifecycleCommand::Exec(_) => true,
+        LifecycleCommand::Parallel(commands) => !commands.is_empty(),
+    }
+}
+
 pub(crate) fn run_container(
     executor: &Executor,
     container: &str,

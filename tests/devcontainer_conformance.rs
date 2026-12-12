@@ -136,6 +136,9 @@ fn every_checked_in_semantic_invalid_fixture_is_rejected_by_both_validators()
         "conflicting-sources.jsonc",
         "invalid-port.jsonc",
         "invalid-mount.jsonc",
+        "mount-readonly-nonboolean.jsonc",
+        "mount-readonly-volume-true.jsonc",
+        "mount-readonly-volume-false.jsonc",
     ] {
         let contents = std::fs::read_to_string(root.join(name))?;
         let document = parse_to_serde_value::<Value>(&contents, &JSONC_OPTIONS)?;
@@ -342,6 +345,18 @@ fn ports_mounts_and_host_requirements_match_the_schema() -> Result<(), Box<dyn s
             "app-port-object",
             image_with("appPort", json!({"port": 8080})),
         ),
+        Case::invalid("app-port-null", image_with("appPort", Value::Null)),
+        Case::invalid("app-port-null-item", image_with("appPort", json!([null]))),
+        Case::invalid("app-port-fraction", image_with("appPort", json!(8080.5))),
+        Case::invalid(
+            "app-port-fraction-item",
+            image_with("appPort", json!([80, 8080.5])),
+        ),
+        // The schema allows these; the runtime grammar reports them unsupported.
+        Case::valid(
+            "app-port-schema-only-values",
+            image_with("appPort", json!([-1, 0, 65536, "80", "80/udp", "a:b:c"])),
+        ),
         Case::valid(
             "mount-string",
             image_with("mounts", json!(["anything accepted by Docker later"])),
@@ -373,7 +388,7 @@ fn ports_mounts_and_host_requirements_match_the_schema() -> Result<(), Box<dyn s
             "mount-extra",
             image_with(
                 "mounts",
-                json!([{"type": "bind", "target": "/data", "readonly": true}]),
+                json!([{"type": "bind", "target": "/data", "unexpected": true}]),
             ),
         ),
         Case::valid(
@@ -417,6 +432,15 @@ fn ports_mounts_and_host_requirements_match_the_schema() -> Result<(), Box<dyn s
         Case::invalid(
             "gpu-zero-cores",
             image_with("hostRequirements", json!({"gpu": {"cores": 0}})),
+        ),
+        Case::invalid("host-null", image_with("hostRequirements", json!(null))),
+        Case::invalid(
+            "host-cpus-null",
+            image_with("hostRequirements", json!({"cpus": null})),
+        ),
+        Case::invalid(
+            "gpu-memory-null",
+            image_with("hostRequirements", json!({"gpu": {"memory": null}})),
         ),
         Case::invalid(
             "host-extra",
@@ -533,6 +557,10 @@ fn remaining_types_and_closed_objects_match_the_schema() -> Result<(), Box<dyn s
         "userEnvProbe-invalid",
         image_with("userEnvProbe", json!("shell")),
     ));
+    cases.push(Case::invalid(
+        "userEnvProbe-null",
+        image_with("userEnvProbe", Value::Null),
+    ));
     assert_cases(cases)
 }
 
@@ -611,6 +639,36 @@ fn port_attribute_enum_and_closed_object_matrix_matches_the_schema()
         ),
     ]);
     assert_cases(cases)
+}
+
+#[test]
+fn documented_sshpod_extension_divergences_are_deliberate_and_tested()
+-> Result<(), Box<dyn std::error::Error>> {
+    let validator = validator()?;
+    for name in ["mounts-readonly-true", "mounts-readonly-false"] {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/devcontainers")
+            .join(name)
+            .join(".devcontainer/devcontainer.json");
+        let contents = std::fs::read_to_string(&path)?;
+        let document = parse_to_serde_value::<Value>(&contents, &JSONC_OPTIONS)?;
+        assert!(!validator.is_valid(&document), "schema accepted {name}");
+        let normalized =
+            parse_bytes(ConfigOrigin::from_path(path, None), contents.as_bytes())?.validate()?;
+        assert!(normalized.diagnostics.is_empty(), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn documented_sshpod_restrictions_of_the_schema_are_deliberate_and_tested()
+-> Result<(), Box<dyn std::error::Error>> {
+    // The schema allows an empty `dockerComposeFile` list, but Compose has no
+    // file to merge, so sshpod rejects it as malformed during validation.
+    let document = json!({"dockerComposeFile": [], "service": "app", "workspaceFolder": "/work"});
+    assert!(validator()?.is_valid(&document));
+    assert!(!parser_accepts("empty-compose-file-list", &document)?);
+    Ok(())
 }
 
 #[test]

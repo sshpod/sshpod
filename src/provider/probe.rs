@@ -1,6 +1,7 @@
 //! Bound read-only subprocess probes, including failed remote connections.
 
 use std::{
+    fmt,
     io::{self, Read},
     os::{fd::OwnedFd, unix::process::CommandExt},
     process::{Child, Command, ExitStatus, Stdio},
@@ -8,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     process::{Pid, Signal, kill_process_group},
@@ -16,53 +17,217 @@ use rustix::{
 
 const OUTPUT_LIMIT: usize = 4096;
 
-pub(crate) enum ProbeOutput {
-    Completed(ExitStatus, String),
-    Matched,
-    TimedOut(String),
+/// The process group a probe's child runs in.
+#[derive(Clone, Copy)]
+pub(super) enum ProcessGroup {
+    /// A new group, killed as a whole when the probe ends early, so a
+    /// descendant that holds an output pipe open cannot outlive the probe.
+    Isolated,
+    /// The caller's group. A child that may prompt on the controlling
+    /// terminal, such as SSH asking for a password or key passphrase, must
+    /// stay in the terminal's foreground group, or the prompt stops it with
+    /// `SIGTTIN` until the deadline. Only the child itself is killed when
+    /// the probe ends early.
+    Inherited,
 }
 
+/// What a probe does once stdout passes its limit.
+#[derive(Clone, Copy)]
+pub(super) enum Overflow {
+    /// Kill the probe and return the retained prefix as [`ProbeOutput::Exceeded`].
+    Stop,
+    /// Keep reading without retaining anything so the exit status stays known,
+    /// then fail with [`OutputLimitExceeded`].
+    Drain,
+}
+
+/// What a probe does with its child's stderr.
+#[derive(Clone, Copy)]
+pub(super) enum Stderr {
+    /// Keep a bounded prefix for diagnostics.
+    Collect,
+    /// Send it to `/dev/null`; nothing is read or kept.
+    Discard,
+}
+
+impl Stderr {
+    /// The reader to collect from, if any, and the child's stderr.
+    fn open(self) -> Result<(Option<io::PipeReader>, Stdio)> {
+        Ok(match self {
+            Self::Collect => {
+                let (reader, writer) = io::pipe().context("open probe diagnostic pipe")?;
+                (Some(reader), Stdio::from(OwnedFd::from(writer)))
+            }
+            Self::Discard => (None, Stdio::null()),
+        })
+    }
+}
+
+/// How a probe handles the child's output streams.
+#[derive(Clone, Copy)]
+pub(super) struct Streams {
+    overflow: Overflow,
+    stderr: Stderr,
+}
+
+impl Streams {
+    pub(super) const fn new(overflow: Overflow) -> Self {
+        Self {
+            overflow,
+            stderr: Stderr::Collect,
+        }
+    }
+
+    /// For a command whose stderr may hold secrets.
+    pub(super) const fn discarding_stderr(self) -> Self {
+        Self {
+            stderr: Stderr::Discard,
+            ..self
+        }
+    }
+}
+
+pub(crate) enum ProbeOutput<T = String> {
+    Completed(ExitStatus, T, String),
+    /// Stdout passed the limit; the retained prefix is kept and the probe killed.
+    Exceeded(T),
+    Matched,
+    TimedOut(T, String),
+}
+
+/// A probe whose stdout exceeded its limit. Excess output is drained without
+/// being retained, so the exit status stays known: an SSH disconnect (255)
+/// after a flood of output must still read as a disconnect.
+#[derive(Debug)]
+pub(crate) struct OutputLimitExceeded {
+    operation: String,
+    /// `None` when the deadline passed before the process exited.
+    status: Option<ExitStatus>,
+}
+
+impl OutputLimitExceeded {
+    pub(crate) const fn status(&self) -> Option<ExitStatus> {
+        self.status
+    }
+}
+
+impl fmt::Display for OutputLimitExceeded {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "{} returned too much output", self.operation)
+    }
+}
+
+impl std::error::Error for OutputLimitExceeded {}
+
 pub(crate) fn run(
-    mut command: Command,
+    command: Command,
     timeout: Duration,
     accept: impl Fn(&[u8]) -> bool,
 ) -> Result<ProbeOutput> {
-    let (mut reader, writer) = io::pipe().context("open probe output pipe")?;
+    Ok(
+        match run_binary(
+            command,
+            ProcessGroup::Isolated,
+            Streams::new(Overflow::Stop),
+            timeout,
+            OUTPUT_LIMIT,
+            "diagnostic probe",
+            accept,
+        )? {
+            ProbeOutput::Matched => ProbeOutput::Matched,
+            ProbeOutput::Exceeded(bytes) => {
+                ProbeOutput::Exceeded(String::from_utf8_lossy(&bytes).into_owned())
+            }
+            ProbeOutput::TimedOut(bytes, stderr) => {
+                ProbeOutput::TimedOut(String::from_utf8_lossy(&bytes).into_owned(), stderr)
+            }
+            ProbeOutput::Completed(status, bytes, stderr) => {
+                ProbeOutput::Completed(status, String::from_utf8_lossy(&bytes).into_owned(), stderr)
+            }
+        },
+    )
+}
+
+pub(super) fn run_binary(
+    mut command: Command,
+    group: ProcessGroup,
+    streams: Streams,
+    timeout: Duration,
+    limit: usize,
+    operation: &str,
+    accept: impl Fn(&[u8]) -> bool,
+) -> Result<ProbeOutput<Vec<u8>>> {
+    let overflow = streams.overflow;
+    let (stdout, stdout_writer) = io::pipe().context("open probe output pipe")?;
+    let (stderr, stderr_target) = streams.stderr.open()?;
+    if matches!(group, ProcessGroup::Isolated) {
+        command.process_group(0);
+    }
     let child = command
-        .process_group(0)
-        .stdout(OwnedFd::from(writer))
+        .stdout(OwnedFd::from(stdout_writer))
+        .stderr(stderr_target)
         .spawn()
-        .context("start diagnostic probe")?;
+        .with_context(|| format!("start {operation}"))?;
     drop(command);
-    let mut child = Reap(Some(child));
+    let mut child = Reap(Some(child), group);
     let deadline = Instant::now() + timeout;
     let mut output = Vec::new();
+    let mut diagnostics = Vec::new();
+    let mut exceeded = false;
+    let mut readers = [Some(stdout), stderr];
     let mut buffer = [0; 512];
-    loop {
+    while readers.iter().any(Option::is_some) {
         let Some(remaining) = time_left(deadline) else {
-            return Ok(timed_out(&output));
+            return timed_out(output, &diagnostics, exceeded, operation);
         };
         let wait = Timespec::try_from(remaining).context("convert probe timeout")?;
-        match poll(&mut [PollFd::new(&reader, PollFlags::IN)], Some(&wait)) {
+        let mut polls = readers
+            .iter()
+            .flatten()
+            .map(|reader| PollFd::new(reader, PollFlags::IN))
+            .collect::<Vec<_>>();
+        match poll(&mut polls, Some(&wait)) {
             Ok(0) | Err(rustix::io::Errno::INTR) => continue,
             Ok(_) => {}
             Err(error) => return Err(error).context("wait for diagnostic probe output"),
         }
-        match reader.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(count) => {
-                output
-                    .extend_from_slice(buffer.get(..count).context("invalid probe output length")?);
-                ensure!(
-                    output.len() <= OUTPUT_LIMIT,
-                    "diagnostic probe returned too much output"
-                );
-                if accept(&output) {
-                    return Ok(ProbeOutput::Matched);
-                }
+        let mut events = polls.into_iter();
+        let ready = readers.each_ref().map(|reader| {
+            reader.is_some() && events.next().is_some_and(|poll| !poll.revents().is_empty())
+        });
+        for ((reader, ready), (bytes, truncate)) in readers
+            .iter_mut()
+            .zip(ready)
+            .zip([(&mut output, false), (&mut diagnostics, true)])
+        {
+            if !ready {
+                continue;
             }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error).context("read diagnostic probe output"),
+            match reader
+                .as_mut()
+                .context("missing probe stream")?
+                .read(&mut buffer)
+            {
+                Ok(0) => *reader = None,
+                Ok(count) => {
+                    let chunk = buffer.get(..count).context("invalid probe output length")?;
+                    if truncate {
+                        // Drain stderr after its retained prefix fills so diagnostics
+                        // cannot block an otherwise healthy probe.
+                        bytes.extend(chunk.iter().take(OUTPUT_LIMIT - bytes.len()));
+                    } else if !exceeded {
+                        exceeded = retain(bytes, chunk, limit, overflow);
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error).context("read diagnostic probe output"),
+            }
+        }
+        if exceeded && matches!(overflow, Overflow::Stop) {
+            return Ok(ProbeOutput::Exceeded(output));
+        }
+        if !exceeded && accept(&output) {
+            return Ok(ProbeOutput::Matched);
         }
     }
     loop {
@@ -73,16 +238,57 @@ pub(crate) fn run(
             .try_wait()?
         {
             child.0 = None;
+            if exceeded {
+                return Err(OutputLimitExceeded {
+                    operation: operation.to_owned(),
+                    status: Some(status),
+                }
+                .into());
+            }
             return Ok(ProbeOutput::Completed(
                 status,
-                String::from_utf8_lossy(&output).into_owned(),
+                output,
+                String::from_utf8_lossy(&diagnostics).into_owned(),
             ));
         }
         let Some(remaining) = time_left(deadline) else {
-            return Ok(timed_out(&output));
+            return timed_out(output, &diagnostics, exceeded, operation);
         };
         thread::sleep(Duration::from_millis(10).min(remaining));
     }
+}
+
+/// Keep stdout up to `limit` and report whether it was passed. Past it, `Stop`
+/// keeps the prefix and `Drain` keeps nothing.
+fn retain(output: &mut Vec<u8>, chunk: &[u8], limit: usize, overflow: Overflow) -> bool {
+    output.extend_from_slice(chunk);
+    if output.len() <= limit {
+        return false;
+    }
+    match overflow {
+        Overflow::Stop => output.truncate(limit),
+        Overflow::Drain => *output = Vec::new(),
+    }
+    true
+}
+
+fn timed_out(
+    output: Vec<u8>,
+    diagnostics: &[u8],
+    exceeded: bool,
+    operation: &str,
+) -> Result<ProbeOutput<Vec<u8>>> {
+    if exceeded {
+        return Err(OutputLimitExceeded {
+            operation: operation.to_owned(),
+            status: None,
+        }
+        .into());
+    }
+    Ok(ProbeOutput::TimedOut(
+        output,
+        String::from_utf8_lossy(diagnostics).into_owned(),
+    ))
 }
 
 fn time_left(deadline: Instant) -> Option<Duration> {
@@ -91,18 +297,17 @@ fn time_left(deadline: Instant) -> Option<Duration> {
         .filter(|remaining| !remaining.is_zero())
 }
 
-fn timed_out(output: &[u8]) -> ProbeOutput {
-    ProbeOutput::TimedOut(String::from_utf8_lossy(output).into_owned())
-}
-
-struct Reap(Option<Child>);
+struct Reap(Option<Child>, ProcessGroup);
 
 impl Drop for Reap {
     fn drop(&mut self) {
         if let Some(child) = &mut self.0 {
-            // The child owns a new process group. Kill it before reaping the
-            // leader so its ID cannot be reused while it still identifies this group.
-            if let Some(group) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
+            // An isolated child owns a new process group. Kill it before reaping
+            // the leader so its ID cannot be reused while it still identifies
+            // this group. An inherited group is the caller's own.
+            if matches!(self.1, ProcessGroup::Isolated)
+                && let Some(group) = i32::try_from(child.id()).ok().and_then(Pid::from_raw)
+            {
                 let _ = kill_process_group(group, Signal::KILL);
             }
             let _ = child.kill();
@@ -114,25 +319,196 @@ impl Drop for Reap {
 pub(crate) fn client_command(executable: &std::path::Path, args: &[&str]) -> Command {
     let mut command = Command::new(executable);
     // Hold stdin open while waiting for the SSH identification line.
-    command
-        .args(args)
-        .stdin(Stdio::piped())
-        .stderr(Stdio::inherit());
+    command.args(args).stdin(Stdio::piped());
     command
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{process::Command, time::Duration};
+    use std::{cell::Cell, process::Command, time::Duration};
 
-    use super::{ProbeOutput, run};
+    use anyhow::Context;
+    use rustix::process::{Pid, getpgid, getpgrp, test_kill_process};
+
+    use super::{
+        OUTPUT_LIMIT, OutputLimitExceeded, Overflow, ProbeOutput, ProcessGroup, Streams, run,
+        run_binary,
+    };
+
+    /// A shell that prints its process ID and then waits.
+    fn reporting_child() -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "echo $$; exec sleep 30"]);
+        command
+    }
+
+    fn reported_pid(output: &[u8]) -> Option<Pid> {
+        std::str::from_utf8(output)
+            .ok()?
+            .strip_suffix('\n')?
+            .parse()
+            .ok()
+            .and_then(Pid::from_raw)
+    }
+
+    #[test]
+    fn only_inherited_probes_join_the_callers_process_group() -> anyhow::Result<()> {
+        for (group, isolated) in [
+            (ProcessGroup::Isolated, true),
+            (ProcessGroup::Inherited, false),
+        ] {
+            let observed = Cell::new(None);
+            let result = run_binary(
+                reporting_child(),
+                group,
+                Streams::new(Overflow::Stop),
+                Duration::from_secs(5),
+                64,
+                "probe",
+                |output| {
+                    let Some(pid) = reported_pid(output) else {
+                        return false;
+                    };
+                    observed.set(Some((pid, getpgid(Some(pid)).ok())));
+                    true
+                },
+            )?;
+            assert!(matches!(result, ProbeOutput::Matched));
+            let (pid, child_group) = observed.get().context("child reported its ID")?;
+            let expected = if isolated { pid } else { getpgrp() };
+            assert_eq!(child_group, Some(expected), "isolated: {isolated}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_inherited_probe_that_times_out_is_killed_and_reaped() -> anyhow::Result<()> {
+        let observed = Cell::new(None);
+        let result = run_binary(
+            reporting_child(),
+            ProcessGroup::Inherited,
+            Streams::new(Overflow::Stop),
+            Duration::from_millis(300),
+            64,
+            "probe",
+            |output| {
+                observed.set(reported_pid(output));
+                false
+            },
+        )?;
+        assert!(matches!(result, ProbeOutput::TimedOut(..)));
+        let pid = observed.get().context("child reported its ID")?;
+        // A killed child that was not reaped would remain as a zombie.
+        assert_eq!(test_kill_process(pid), Err(rustix::io::Errno::SRCH));
+        Ok(())
+    }
 
     #[test]
     fn keeps_completed_probe_output_when_a_descendant_stalls() -> anyhow::Result<()> {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "printf 'connected\n'; sleep 30 & wait"]);
         let result = run(command, Duration::from_millis(250), |_| false)?;
-        assert!(matches!(result, ProbeOutput::TimedOut(ref output) if output == "connected\n"));
+        assert!(matches!(result, ProbeOutput::TimedOut(ref output, _) if output == "connected\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn captures_diagnostics_without_accepting_a_banner_on_stderr() -> anyhow::Result<()> {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf 'SSH-2.0-stderr\\n' >&2; exit 1"]);
+        let result = run(command, Duration::from_secs(1), |bytes| {
+            bytes.starts_with(b"SSH-2.0-")
+        })?;
+        assert!(matches!(
+            result,
+            ProbeOutput::Completed(status, stdout, stderr)
+                if !status.success() && stdout.is_empty() && stderr == "SSH-2.0-stderr\n"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn retains_diagnostic_prefix_and_drains_after_stdout_closes() -> anyhow::Result<()> {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "exec 1>&-; printf 'Error: first\\n' >&2; printf '%65536s' '' >&2",
+        ]);
+        let result = run(command, Duration::from_secs(1), |_| false)?;
+        let expected = format!("Error: first\n{}", " ".repeat(OUTPUT_LIMIT - 13));
+        assert!(matches!(
+            result,
+            ProbeOutput::Completed(status, stdout, stderr)
+                if status.success() && stdout.is_empty() && stderr == expected
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_discarding_probe_sends_stderr_to_dev_null_and_keeps_none() -> anyhow::Result<()> {
+        for (streams, target, kept) in [
+            (Streams::new(Overflow::Stop), "pipe", "CANARY\n"),
+            (Streams::new(Overflow::Stop).discarding_stderr(), "null", ""),
+        ] {
+            let mut command = Command::new("/bin/sh");
+            command.args([
+                "-c",
+                "if [ /dev/stderr -ef /dev/null ]; then printf null; else printf pipe; fi; echo CANARY >&2",
+            ]);
+            let result = run_binary(
+                command,
+                ProcessGroup::Isolated,
+                streams,
+                Duration::from_secs(5),
+                64,
+                "probe",
+                |_| false,
+            )?;
+            assert!(
+                matches!(
+                    result,
+                    ProbeOutput::Completed(status, ref stdout, ref stderr)
+                        if status.success() && stdout == target.as_bytes() && stderr == kept
+                ),
+                "{target}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stops_at_excess_stdout_and_keeps_the_prefix() -> anyhow::Result<()> {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "while :; do printf 'probe output\\n'; done"]);
+        let result = run(command, Duration::from_secs(1), |_| false)?;
+        assert!(matches!(
+            result,
+            ProbeOutput::Exceeded(ref output)
+                if output.len() == OUTPUT_LIMIT && output.starts_with("probe output\n")
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn excess_stdout_is_drained_so_the_exit_status_is_kept() -> anyhow::Result<()> {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf '%8192s' ''; exit 7"]);
+        let error = run_binary(
+            command,
+            ProcessGroup::Isolated,
+            Streams::new(Overflow::Drain),
+            Duration::from_secs(5),
+            64,
+            "probe",
+            |_| false,
+        )
+        .err()
+        .context("expected stdout size limit")?;
+        let exceeded = error
+            .downcast_ref::<OutputLimitExceeded>()
+            .context("typed limit error")?;
+        assert_eq!(exceeded.status().and_then(|status| status.code()), Some(7));
+        assert_eq!(error.to_string(), "probe returned too much output");
         Ok(())
     }
 }

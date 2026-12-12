@@ -1,27 +1,30 @@
-//! Validate the provider-side Compose file and prepare the workspace service override.
+//! Plan a Compose workspace: its files, merged model, services, and override.
 
-use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
+use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    devcontainer::{ComposeConfig, Variables},
+    devcontainer::{ComposeConfig, LifecycleConfig, Variables},
     podman::ComposeProject,
-    provider::{Executor, Provider},
+    provider::Executor,
 };
 
-use super::super::{
-    Project, container_name, environment::add_workspace_markers, join_path, plan::hex_digest,
-    resolved_container_environment, substituted_workspace_folder,
+use super::{
+    super::{
+        Project, environment::add_workspace_markers, plan::hex_digest,
+        resolved_container_environment, substituted_workspace_folder,
+    },
+    files::ComposeFiles,
+    selection,
 };
-
-const MAX_COMPOSE_BYTES: usize = 1024 * 1024;
 
 pub(super) struct ComposePlan {
-    pub(super) file: String,
+    /// Canonical repository files in merge order.
+    pub(super) files: Vec<String>,
     pub(super) folder: String,
     pub(super) fingerprint: String,
     pub(super) override_file: Vec<u8>,
@@ -39,6 +42,14 @@ struct WorkspaceService {
     user: Option<String>,
 }
 
+/// Inputs shared by every fingerprint version.
+struct Inputs<'a> {
+    resolved: [u8; 32],
+    service_name: &'a str,
+    service: &'a WorkspaceService,
+    lifecycle: &'a LifecycleConfig,
+}
+
 impl ComposePlan {
     pub(super) fn resolve(
         executor: &Executor,
@@ -46,45 +57,60 @@ impl ComposePlan {
         workspace: &str,
         compose: &ComposeConfig,
         namespace: &str,
+        container_name: &str,
     ) -> Result<Self> {
-        let [relative] = compose.files.as_slice() else {
-            anyhow::bail!("sshpod supports one dockerComposeFile per workspace");
-        };
-        let source = project.root();
-        let file = compose_file(executor, &source, &project.config_directory(), relative)?;
-        let contents = read_compose(executor, &file)?;
-        let services = selected_services(&contents, compose)?;
-        let resolved = ComposeProject {
+        selection::validate_names(compose)?;
+        let source = project.root()?;
+        let files = ComposeFiles::read(
+            executor,
+            source,
+            project.config_directory()?,
+            &compose.files,
+        )?;
+        let paths = files.paths();
+        // The generated override is not part of the model: it could define a
+        // missing workspace service, and its label depends on this result.
+        let model = ComposeProject {
             name: namespace,
-            file: &file,
+            files: &paths,
         }
-        .model_digest(executor)?;
-        let folder = substituted_workspace_folder(executor, project.config(), &source, workspace)?;
+        .model(executor)?;
+        let services = selection::select(&model, compose)?;
+        let folder = substituted_workspace_folder(executor, project.config(), source, workspace)?;
         if let Some(reason) = super::super::environment::workspace_folder_problem(&folder, true) {
             anyhow::bail!("{reason}");
         }
-        let mut service = workspace_service(executor, project, workspace, &source, &folder)?;
-        let lifecycle = &project.config().lifecycle;
-        let input = serde_json::to_vec(&(
-            &contents,
-            resolved,
-            &compose.service,
-            &service,
-            &services,
-            [
-                &lifecycle.on_create,
-                &lifecycle.update_content,
-                &lifecycle.post_create,
-            ],
-        ))?;
-        let fingerprint = hex_digest("compose-v2:", &Sha256::digest(input))?;
+        let mut service = workspace_service(
+            executor,
+            project,
+            workspace,
+            source,
+            &folder,
+            container_name,
+        )?;
+        let inputs = Inputs {
+            resolved: model.digest,
+            service_name: &compose.service,
+            service: &service,
+            lifecycle: &project.config().lifecycle,
+        };
+        let fingerprint = match files.single() {
+            // Earlier releases read the services from the file, not the merged
+            // model, so an unchanged workspace keeps that reading.
+            Some((contents, declared)) => fingerprint(
+                contents,
+                &selection::legacy_services(declared, compose),
+                &inputs,
+            )?,
+            None => fingerprint_v3(&files.fingerprint_entries()?, &services, &inputs)?,
+        };
         service
             .labels
             .insert("sshpod.fingerprint", fingerprint.clone());
         let override_file =
             serde_json::to_vec(&json!({"services": {(&compose.service): service}}))?;
         Ok(Self {
-            file,
+            files: paths,
             folder,
             fingerprint,
             override_file,
@@ -93,12 +119,58 @@ impl ComposePlan {
     }
 }
 
+/// The single-file Compose fingerprint. A legacy binding's service carries its
+/// legacy container name, so it keeps the fingerprint an earlier release
+/// recorded. Its serialization must not change.
+fn fingerprint(contents: &str, services: &[String], inputs: &Inputs<'_>) -> Result<String> {
+    let input = serde_json::to_vec(&(
+        contents,
+        inputs.resolved,
+        inputs.service_name,
+        inputs.service,
+        services,
+        lifecycle_inputs(inputs.lifecycle),
+    ))?;
+    hex_digest("compose-v2:", &Sha256::digest(input))
+}
+
+/// The fingerprint for more than one entry. Every occurrence contributes its
+/// position, checkout-relative path, and content digest, so adding, removing,
+/// reordering, duplicating, or editing a file is drift even when Compose
+/// merges to the same model.
+fn fingerprint_v3(
+    entries: &[(usize, &str, [u8; 32])],
+    services: &[String],
+    inputs: &Inputs<'_>,
+) -> Result<String> {
+    let input = serde_json::to_vec(&(
+        entries,
+        inputs.resolved,
+        inputs.service_name,
+        inputs.service,
+        services,
+        lifecycle_inputs(inputs.lifecycle),
+    ))?;
+    hex_digest("compose-v3:", &Sha256::digest(input))
+}
+
+fn lifecycle_inputs(
+    lifecycle: &LifecycleConfig,
+) -> [&Option<crate::devcontainer::LifecycleCommand>; 3] {
+    [
+        &lifecycle.on_create,
+        &lifecycle.update_content,
+        &lifecycle.post_create,
+    ]
+}
+
 fn workspace_service(
     executor: &Executor,
     project: &Project,
     workspace: &str,
     source: &str,
     folder: &str,
+    container_name: &str,
 ) -> Result<WorkspaceService> {
     let config = project.config();
     let provider = executor.provider_name();
@@ -120,7 +192,7 @@ fn workspace_service(
         *value = literal(value);
     }
     Ok(WorkspaceService {
-        container_name: container_name(workspace, provider),
+        container_name: container_name.to_owned(),
         working_dir: literal(folder),
         environment,
         volumes: [json!({
@@ -143,147 +215,260 @@ fn literal(value: &str) -> String {
     value.replace('$', "$$")
 }
 
-fn compose_file(
-    executor: &Executor,
-    root: &str,
-    directory: &str,
-    relative: &str,
-) -> Result<String> {
-    let file = canonical(executor, &join_path(directory, relative))?;
-    let root = canonical(executor, root)?;
-    ensure!(
-        Path::new(&file).starts_with(&root) && file != root,
-        "dockerComposeFile must resolve to a file within the workspace checkout"
-    );
-    Ok(file)
-}
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
 
-fn canonical(executor: &Executor, path: &str) -> Result<String> {
-    let path = match executor.provider() {
-        Provider::Local { .. } => {
-            let path = std::fs::canonicalize(path).context("resolve Compose path")?;
-            path.into_os_string()
-                .into_string()
-                .map_err(|_| anyhow::anyhow!("Compose path is not UTF-8"))?
-        }
-        Provider::Ssh { .. } => {
-            let output = executor.run_status("realpath", &["--".into(), path.into()])?;
-            ensure!(
-                output.status.success(),
-                "could not resolve Compose path on provider {:?}",
-                executor.provider_name()
-            );
-            output
-                .stdout
-                .strip_suffix('\n')
-                .unwrap_or(&output.stdout)
-                .to_owned()
-        }
+    use super::{super::document, *};
+    use crate::{
+        devcontainer::{ConfigOrigin, ContainerSource, parse_bytes},
+        podman::ComposeModel,
     };
-    ensure!(
-        Path::new(&path).is_absolute() && !path.chars().any(char::is_control),
-        "invalid Compose path"
-    );
-    Ok(path)
-}
 
-fn read_compose(executor: &Executor, path: &str) -> Result<String> {
-    let limit = MAX_COMPOSE_BYTES + 1;
-    let contents = match executor.provider() {
-        Provider::Local { .. } => {
-            ensure!(
-                Path::new(path).is_file(),
-                "dockerComposeFile must be a regular file"
-            );
-            let mut contents = String::new();
-            File::open(path)?
-                .take(limit as u64)
-                .read_to_string(&mut contents)?;
-            contents
+    fn demo_service(container_name: String) -> WorkspaceService {
+        WorkspaceService {
+            container_name,
+            working_dir: "/works".into(),
+            environment: BTreeMap::from([
+                ("COST".to_owned(), "$$42".to_owned()),
+                ("SSHPOD_WORKSPACE_ID".to_owned(), "demo".to_owned()),
+            ]),
+            volumes: [json!({"type": "bind", "source": "/home/user/project", "target": "/works"})],
+            labels: BTreeMap::from([
+                ("sshpod.managed", "true".into()),
+                ("sshpod.workspace", "demo".into()),
+                ("sshpod.provider", "local".into()),
+                ("sshpod.folder", "/works".into()),
+            ]),
+            user: None,
         }
-        Provider::Ssh { .. } => {
-            let file = executor.run_status("test", &["-f".into(), path.into()])?;
-            ensure!(
-                file.status.success(),
-                "dockerComposeFile must be a regular file"
-            );
-            let result = executor.run_status(
-                "head",
-                &["-c".into(), limit.to_string(), "--".into(), path.into()],
-            )?;
-            ensure!(
-                result.status.success(),
-                "could not read dockerComposeFile on provider {:?}",
-                executor.provider_name()
-            );
-            result.stdout
-        }
-    };
-    ensure!(
-        contents.len() <= MAX_COMPOSE_BYTES,
-        "dockerComposeFile exceeds the 1 MiB limit"
-    );
-    Ok(contents)
-}
-
-fn selected_services(contents: &str, compose: &ComposeConfig) -> Result<Vec<String>> {
-    let doc = serde_saphyr::from_str::<Value>(contents)
-        .map_err(|_| anyhow::anyhow!("dockerComposeFile must be a valid YAML mapping"))?;
-    ensure!(
-        doc.get("include").is_none(),
-        "Compose include is not supported"
-    );
-    let declared = doc
-        .get("services")
-        .and_then(Value::as_object)
-        .context("dockerComposeFile has no services mapping")?;
-    for service in declared.values() {
-        ensure!(
-            service.get("container_name").is_none() && service.get("extends").is_none(),
-            "Compose container_name and extends are not supported"
-        );
     }
-    let validate = |service: &str| {
-        ensure!(
-            !service.starts_with('-')
-                && service
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-                && declared.contains_key(service),
-            "invalid or undefined Compose service {service:?}"
+
+    fn inputs<'a>(
+        resolved: [u8; 32],
+        service: &'a WorkspaceService,
+        lifecycle: &'a LifecycleConfig,
+    ) -> Inputs<'a> {
+        Inputs {
+            resolved,
+            service_name: "app",
+            service,
+            lifecycle,
+        }
+    }
+
+    #[test]
+    fn legacy_container_name_keeps_the_fingerprint_of_earlier_releases() -> Result<()> {
+        let service = demo_service(crate::naming::legacy_container_name("demo", "local"));
+        let lifecycle = LifecycleConfig::default();
+        let services = ["app".to_owned(), "db".to_owned()];
+        let fingerprint = fingerprint(
+            "services:\n  app: {image: alpine}\n  db: {image: alpine}\n",
+            &services,
+            &inputs([7; 32], &service, &lifecycle),
+        )?;
+        // Computed by the release before unambiguous names from these inputs.
+        assert_eq!(
+            fingerprint,
+            "compose-v2:7d4572083d64de999ca983f9c8f90132dafe73973a677082c32acecdee2ba20e"
         );
         Ok(())
-    };
-    validate(&compose.service)?;
-    let default_services;
-    let services = if let Some(services) = &compose.run_services {
-        services
-    } else if has_profiles(declared.get(&compose.service)) {
-        // An explicit service target enables its profile while still starting
-        // the services Compose would select by default.
-        default_services = declared
-            .iter()
-            .filter(|(_, service)| !has_profiles(Some(service)))
-            .map(|(name, _)| name.clone())
-            .collect();
-        &default_services
-    } else {
-        return Ok(Vec::new());
-    };
-    let mut selected = Vec::with_capacity(services.len() + 1);
-    selected.push(compose.service.clone());
-    for service in services {
-        validate(service)?;
-        if !selected.contains(service) {
-            selected.push(service.clone());
+    }
+
+    const PROFILED: &str = "services:\n  app:\n    image: alpine\n    profiles: [dev]\n  worker:\n    image: alpine\n  db:\n    image: postgres\n  cache:\n    image: redis\n";
+    /// Backend output for `PROFILED`, byte for byte, including the final newline.
+    const PROFILED_MODEL: &str = r#"{
+  "name": "sshpod-0123456789abcdef0123456789abcdef",
+  "services": {
+    "app": {
+      "command": null,
+      "entrypoint": null,
+      "image": "alpine",
+      "networks": {
+        "default": null
+      },
+      "profiles": [
+        "dev"
+      ]
+    },
+    "cache": {
+      "command": null,
+      "entrypoint": null,
+      "image": "redis",
+      "networks": {
+        "default": null
+      }
+    },
+    "db": {
+      "command": null,
+      "entrypoint": null,
+      "image": "postgres",
+      "networks": {
+        "default": null
+      }
+    },
+    "worker": {
+      "command": null,
+      "entrypoint": null,
+      "image": "alpine",
+      "networks": {
+        "default": null
+      }
+    }
+  },
+  "networks": {
+    "default": {
+      "name": "sshpod-0123456789abcdef0123456789abcdef_default"
+    }
+  }
+}
+"#;
+
+    fn profiled_selection() -> Result<(ComposeModel, Vec<String>)> {
+        let model = ComposeModel::parse(PROFILED_MODEL.as_bytes())?;
+        let compose = ComposeConfig {
+            files: vec!["compose.yaml".into()],
+            service: "app".into(),
+            run_services: None,
+        };
+        let services = selection::select(&model, &compose)?;
+        let declared =
+            document::validate(PROFILED).map_err(|problem| anyhow::anyhow!("{problem}"))?;
+        assert_eq!(selection::legacy_services(&declared, &compose), services);
+        Ok((model, services))
+    }
+
+    #[test]
+    fn single_file_fingerprint_matches_the_release_before_multiple_files() -> Result<()> {
+        let (model, services) = profiled_selection()?;
+        assert_eq!(services, ["app", "cache", "db", "worker"]);
+        let service = demo_service(crate::naming::hashed_container_name("demo", "local")?);
+        let lifecycle = LifecycleConfig::default();
+        // Computed before multiple files were supported, from the same file,
+        // the same model bytes, and that release's service selection.
+        assert_eq!(
+            fingerprint(
+                PROFILED,
+                &services,
+                &inputs(model.digest, &service, &lifecycle)
+            )?,
+            "compose-v2:3199a6ff15cebb5d8b6196eb08231b6057c7ad6710d6c8566e8c5feae51e6b30"
+        );
+        Ok(())
+    }
+
+    const RESET: &str = "services:\n  app:\n    image: alpine\n    profiles: !reset [dev]\n  db:\n    image: postgres\n";
+    /// Backend output for `RESET`: Compose drops the value tagged `!reset`.
+    const RESET_MODEL: &str = r#"{
+  "name": "sshpod-0123456789abcdef0123456789abcdef",
+  "services": {
+    "app": {
+      "command": null,
+      "entrypoint": null,
+      "image": "alpine",
+      "networks": {
+        "default": null
+      }
+    },
+    "db": {
+      "command": null,
+      "entrypoint": null,
+      "image": "postgres",
+      "networks": {
+        "default": null
+      }
+    }
+  },
+  "networks": {
+    "default": {
+      "name": "sshpod-0123456789abcdef0123456789abcdef_default"
+    }
+  }
+}
+"#;
+
+    fn compose_config(devcontainer: &str) -> Result<ComposeConfig> {
+        let origin = ConfigOrigin::from_path(PathBuf::from("devcontainer.json"), None);
+        match parse_bytes(origin, devcontainer.as_bytes())?
+            .validate()?
+            .source
+        {
+            ContainerSource::Compose(compose) => Ok(compose),
+            _ => anyhow::bail!("not a Compose configuration"),
         }
     }
-    Ok(selected)
-}
 
-fn has_profiles(service: Option<&Value>) -> bool {
-    service
-        .and_then(|value| value.get("profiles"))
-        .and_then(Value::as_array)
-        .is_some_and(|profiles| !profiles.is_empty())
+    #[test]
+    fn unchanged_single_file_keeps_the_fingerprint_of_a_pre_change_binding() -> Result<()> {
+        let model = ComposeModel::parse(RESET_MODEL.as_bytes())?;
+        let declared = document::validate(RESET).map_err(|problem| anyhow::anyhow!("{problem}"))?;
+        let service = demo_service(crate::naming::hashed_container_name("demo", "local")?);
+        let lifecycle = LifecycleConfig::default();
+        for files in [r#""compose.yaml""#, r#"["compose.yaml"]"#] {
+            let compose = compose_config(&format!(
+                r#"{{"dockerComposeFile":{files},"service":"app","workspaceFolder":"/works"}}"#
+            ))?;
+            // Compose starts its defaults, but the binding recorded the file's reading.
+            assert_eq!(selection::select(&model, &compose)?, [] as [&str; 0]);
+            let services = selection::legacy_services(&declared, &compose);
+            assert_eq!(services, ["app", "db"]);
+            // Computed by the release before multiple files, from the same file,
+            // model bytes, and workspace service.
+            assert_eq!(
+                fingerprint(
+                    RESET,
+                    &services,
+                    &inputs(model.digest, &service, &lifecycle)
+                )?,
+                "compose-v2:f5ecf8534d8e03b6ee6ca22a0fedb7e2639ae5e43b392a581da91b0d214c0cad",
+                "{files}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn multiple_file_fingerprint_covers_every_occurrence() -> Result<()> {
+        let (model, services) = profiled_selection()?;
+        let service = demo_service(crate::naming::hashed_container_name("demo", "local")?);
+        let lifecycle = LifecycleConfig::default();
+        let inputs = inputs(model.digest, &service, &lifecycle);
+        let base: [u8; 32] = Sha256::digest(PROFILED).into();
+        let dev: [u8; 32] = Sha256::digest("services:\n  app: {environment: {MODE: dev}}\n").into();
+        let entries = [
+            (0, "compose.yaml", base),
+            (1, ".devcontainer/compose.dev.yml", dev),
+        ];
+        let fingerprint = fingerprint_v3(&entries, &services, &inputs)?;
+        assert_eq!(
+            fingerprint,
+            "compose-v3:0a6cfd20219435d2cbd08e12d424699988a94a22a756d88afc0f329fb90189d4"
+        );
+        let edited: [u8; 32] = Sha256::digest("services: {}\n").into();
+        for changed in [
+            vec![
+                (0, ".devcontainer/compose.dev.yml", dev),
+                (1, "compose.yaml", base),
+            ],
+            vec![(0, "compose.yaml", base)],
+            vec![
+                (0, "compose.yaml", base),
+                (1, ".devcontainer/compose.dev.yml", dev),
+                (2, ".devcontainer/compose.dev.yml", dev),
+            ],
+            vec![
+                (0, "compose.yaml", base),
+                (1, ".devcontainer/compose.dev.yml", edited),
+            ],
+            vec![(0, "compose.yaml", base), (1, "compose.dev.yml", dev)],
+        ] {
+            // The merged model digest is unchanged in every case.
+            assert_ne!(
+                fingerprint_v3(&changed, &services, &inputs)?,
+                fingerprint,
+                "{changed:?}"
+            );
+        }
+        Ok(())
+    }
 }

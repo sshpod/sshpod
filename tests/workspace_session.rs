@@ -4,11 +4,37 @@ mod attach_start;
 #[path = "workspace_session/preflight.rs"]
 mod preflight;
 
+#[path = "workspace_session/host_requirements.rs"]
+mod host_requirements;
+
 #[path = "workspace_session/compose.rs"]
 mod compose;
 
+#[path = "workspace_session/compose_files.rs"]
+mod compose_files;
+
+#[path = "workspace_session/compose_backend.rs"]
+mod compose_backend;
+
+#[path = "workspace_session/compose_inputs.rs"]
+mod compose_inputs;
+
 #[path = "workspace_session/session_env.rs"]
 mod session_env;
+
+#[path = "workspace_session/private_env.rs"]
+mod private_env;
+
+#[path = "workspace_session/user_env_probe.rs"]
+mod user_env_probe;
+
+#[path = "workspace_session/provider_environment.rs"]
+mod provider_environment;
+
+#[path = "workspace_session/image_metadata.rs"]
+mod image_metadata;
+#[path = "workspace_session/user_mapping.rs"]
+mod user_mapping;
 
 #[path = "workspace_session/ssh_config.rs"]
 mod ssh_config;
@@ -22,17 +48,52 @@ mod pull;
 #[path = "workspace_session/source.rs"]
 mod source;
 
+#[path = "workspace_session/submodules.rs"]
+mod submodules;
+
+#[path = "workspace_session/subdir.rs"]
+mod subdir;
+
+#[path = "workspace_session/naming.rs"]
+mod naming;
+
+#[path = "workspace_session/checkout_naming.rs"]
+mod checkout_naming;
+
+#[path = "workspace_session/checkout_rivals.rs"]
+mod checkout_rivals;
+
+#[path = "workspace_session/default_mount.rs"]
+mod default_mount;
+
+#[path = "workspace_session/readonly_mount.rs"]
+mod readonly_mount;
+
+#[path = "workspace_session/runtime_options.rs"]
+mod runtime_options;
+
 #[path = "workspace_session/json.rs"]
 mod json;
 
 #[path = "workspace_session/recovery.rs"]
 mod recovery;
 
+#[path = "workspace_session/config_recovery.rs"]
+mod config_recovery;
+
+#[path = "workspace_session/override_command.rs"]
+mod override_command;
+
+#[path = "workspace_session/concurrency.rs"]
+mod concurrency;
+
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
+    net::{SocketAddr, TcpStream},
     os::unix::fs::{PermissionsExt, symlink},
+    os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::mpsc,
@@ -41,6 +102,18 @@ use std::{
 };
 
 const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+/// Names the `demo` targets use when they have no legacy container.
+const DEMO_LOCAL: &str = "sshpod-demo-local.b8dff01dc8048b386b299c74";
+const DEMO_REMOTE: &str = "sshpod-demo-remote.94d851341f16c36d0a0b3988";
+const DEMO_REMOTE_CHECKOUT: &str = "demo-remote.94d851341f16c36d0a0b3988";
+
+fn hashed_demo_name(target: &str) -> &'static str {
+    if target == "local" {
+        DEMO_LOCAL
+    } else {
+        DEMO_REMOTE
+    }
+}
 const GIT: &str = "[user]\n\tsigningkey = ssh-ed25519 fixture-public\n[gpg \"ssh\"]\n\tprogram = /usr/bin/ssh-keygen\n\tallowedSignersFile = ~/.config/git/signers\n";
 
 struct Fixture(PathBuf);
@@ -54,6 +127,25 @@ fn script(path: &Path, contents: &str) -> Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     Ok(())
 }
+
+/// The readiness projection of a rootless engine, as Podman 5.4 prints it.
+const ROOTLESS_INFO: &str = r#"[true,false,false,[{"container_id":0,"host_id":1000,"size":1},{"container_id":1,"host_id":100000,"size":65536}],[{"container_id":0,"host_id":1000,"size":1},{"container_id":1,"host_id":100000,"size":65536}]]"#;
+
+/// The readiness projection template, verified against a live Podman 5.4.
+const RUNTIME_FORMAT: &str = "[{{json .Host.Security.Rootless}},{{json .Host.Security.SELinuxEnabled}},{{json .Host.ServiceIsRemote}},{{json .Host.IDMappings.UIDMap}},{{json .Host.IDMappings.GIDMap}}]";
+
+/// Replace the fake Podman with one that logs each call to `podman-calls`,
+/// prints `info` for exactly the readiness projection template, rejects any
+/// other template as Podman does, and accepts the `accepted` case pattern of
+/// first arguments.
+fn projecting_podman(f: &Fixture, info: &str, accepted: &str) -> Result<()> {
+    script(
+        &f.0.join("custom podman"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/podman-calls\"\ncase \"$1\" in\ninfo) [ \"$#\" = 1 ] && exit 0\n[ \"$#\" = 3 ] && [ \"$2\" = --format ] && [ \"$3\" = '{RUNTIME_FORMAT}' ] || exit 125\nprintf '%s\\n' '{info}'; exit 0 ;;\n{accepted}) exit 0 ;;\nesac\nexit 1\n"
+        ),
+    )
+}
 impl Fixture {
     fn new() -> Result<Self> {
         let out = Command::new("mktemp").args(["-d"]).output()?;
@@ -62,7 +154,15 @@ impl Fixture {
         let dir = &f.0;
         fs::create_dir_all(dir.join("sshpod"))?;
         fs::create_dir(dir.join("project"))?;
+        fs::write(
+            dir.join("mapping-probe.sh"),
+            include_str!("fixtures/mapping-probe.sh"),
+        )?;
         fs::write(dir.join(".gitconfig"), GIT)?;
+        script(
+            &dir.join("session-shell"),
+            include_str!("fixtures/session-shell.sh"),
+        )?;
         fs::write(
             dir.join("project/.devcontainer.json"),
             r#"{"image":"alpine","workspaceFolder":"/work tree","remoteUser":"developer","remoteEnv":{"MODE":"hi there"}}"#,
@@ -70,24 +170,49 @@ impl Fixture {
         script(
             &dir.join("ssh"),
             r#"#!/bin/sh
+while [ "$1" = -o ]; do shift 2; done
 [ "$1" = "-i" ] && [ "$2" = "identity file" ] || exit 98
 shift 2
 while [ "${1#-o}" != "$1" ]; do shift; done
-[ "$1" = "-T" ] && [ "$2" = "--" ] && [ "$3" = "my-alias" ] || exit 98
-exec /bin/sh -c "$4"
+set -- -i "identity file" "$@"
+[ "$3" = "-T" ] && [ "$4" = "--" ] && [ "$5" = "my-alias" ] || exit 98
+exec /bin/sh -c "$6"
 "#,
         )?;
         script(
             &dir.join("custom podman"),
             r#"#!/bin/sh
+case " $* " in *' sshpod-user-env-probe '*)
+    echo probe >> "$HOME/user-env-probes"
+    printf '%s\n' "$@" > "$HOME/user-env-probe-args"
+    if [ -f "$HOME/user-env-probe" ]; then exec /bin/sh "$HOME/user-env-probe"; fi
+    printf 'SSHPOD_USER_ENV_BEGIN\000SSHPOD_USER_ENV_END\000'
+    exit 0 ;;
+esac
 case "$1 $2" in
 '--version ') echo 'podman version fixture';;
 'container exists') [ "$STATE" != missing ];;
 'container inspect') [ "$STATE" != missing ] || exit 125
+ case "$4" in *NetworkMode*)
+ [ "$5" = "$CID" ] || exit 97
+ echo observed >> "$HOME/network-inspections"
+ if [ "${RUNTIME_RESULT:-}" = failure ]; then exit 125; fi
+ if [ "${RUNTIME_RESULT:-}" = disconnected ]; then exit 255; fi
+ if [ -n "${RUNTIME_RESULT:-}" ]; then printf '%s' "$RUNTIME_RESULT"
+ else printf '{"NetworkMode":"bridge"}'; fi
+ exit 0;;
+ esac
  printf '[{"Id":"%s","State":{"Status":"%s"},"Config":{"Labels":{"sshpod.managed":"%s","sshpod.workspace":"demo","sshpod.provider":"%s"}}}]' "$CID" "$STATE" "$MANAGED" "$TARGET";;
 'exec -i')
+ echo exec >> "$HOME/relay-executions"
  shift 2
- [ "$1" = --workdir ] && [ "$2" = "/work tree" ] && [ "$3" = --user ] && [ "$4" = developer ] && [ "$5" = --env ] && [ "$6" = 'MODE=hi there' ] && [ "$7" = "$CID" ] || exit 93
+ [ "$1" = --workdir ] && [ "$2" = "/work tree" ] && [ "$3" = --user ] && [ "$4" = developer ] || exit 93
+ case "$TARGET:$5" in
+ local:--env-file) [ "$(cat "$6")" = 'MODE=hi there' ];;
+ remote:--env) [ "$6" = 'MODE=hi there' ];;
+ *) false;;
+ esac || exit 93
+ [ "$7" = "$CID" ] || exit 93
  shift 7
  exec "$@";;
 *) exit 99;;
@@ -115,12 +240,35 @@ esac
         script(
             &self.0.join("realpath"),
             r#"#!/bin/sh
+if [ "$#" -eq 4 ] && [ "$1" = -e ] && [ "$2" = -z ] && [ "$3" = -- ]; then
+    file=$4
+    while [ -L "$file" ]; do
+        target=$(readlink "$file") || exit
+        case "$target" in /*) file=$target ;; *) file=${file%/*}/$target ;; esac
+    done
+    [ -f "$file" ] || exit 1
+    cd -P -- "${file%/*}" || exit
+    printf '%s/%s\0' "$PWD" "${file##*/}"
+    exit 0
+fi
 [ "$#" -eq 3 ] && [ "$1" = -m ] && [ "$2" = -- ] || exit 96
 if [ -L "$3" ]; then
     readlink "$3"
 else
     printf '%s\n' "$3"
 fi
+"#,
+        )?;
+        // Linux names an open descriptor's file under /proc; clients without
+        // /proc ask lsof for the same name.
+        script(
+            &self.0.join("readlink"),
+            r#"#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = /proc/self/fd/3 ] && [ ! -e /proc/self/fd ]; then
+    lsof -a -p "$$" -d 3 -Fn | sed -n 's/^n//p'
+    exit 0
+fi
+exec /usr/bin/readlink "$@"
 "#,
         )?;
         self.configure_linux_move()?;
@@ -132,9 +280,14 @@ fi
     }
 
     fn configure_linux_move(&self) -> Result<()> {
+        // GNU help text lets SSH readiness pass `mv -nT` on every client.
         script(
             &self.0.join("mv"),
             r#"#!/bin/sh
+if [ "$1" = --help ]; then
+    printf '%s\n' '  -n, --no-clobber' '  -T, --no-target-directory'
+    exit 0
+fi
 if [ "$1" = -- ]; then exec /bin/mv "$2" "$3"; fi
 [ "$#" -eq 4 ] && [ "$1" = -nT ] && [ "$2" = -- ] || exit 96
 [ ! -e "$4" ] && [ ! -L "$4" ] || exit 0
@@ -145,8 +298,21 @@ exec /bin/mv "$3" "$4"
     fn command(&self, target: &str) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_sshpod"));
         c.env("HOME", &self.0)
+            .env("MAPPING_FIXTURE", self.0.join("mapping-probe.sh"))
+            .env_remove("MAPPING_USER")
+            .env_remove("CU")
+            .env_remove("SSHPOD_TEST_SHORT_ACCOUNT_PROBE_TIMEOUT")
+            .env_remove("SSHPOD_TEST_SHORT_USER_ENV_PROBE_TIMEOUT")
+            .env_remove("SSHPOD_TEST_SHORT_PODMAN_TIMEOUT")
+            .env_remove("SSHPOD_TEST_SHORT_COMPOSE_TIMEOUT")
             .env_remove("SSHPOD_LOG_LEVEL")
+            // A developer's startup file must not reach fixture shells.
+            .env_remove("ENV")
             .env("XDG_CONFIG_HOME", &self.0)
+            // Sessions never start a real interactive shell or read the
+            // terminal, which would stop a test run started from one.
+            .env("SHELL", self.0.join("session-shell"))
+            .stdin(Stdio::null())
             .env("PATH", format!("{}:/usr/bin:/bin", self.0.display()))
             .env("CID", ID)
             .env("STATE", "running")
@@ -293,12 +459,14 @@ fn bootstraps_ssh_workspace_from_an_explicit_git_url() -> Result<()> {
         assert!(!result.status.success());
         assert!(String::from_utf8(result.stderr)?.contains(message));
     }
-    let checkout = f.0.join(".local/share/sshpod/workspaces/demo-remote");
+    let checkout =
+        f.0.join(".local/share/sshpod/workspaces")
+            .join(DEMO_REMOTE_CHECKOUT);
     fs::create_dir_all(checkout.parent().context("missing checkout parent")?)?;
     symlink(&project, &checkout)?;
     let result = up("remote", url).output()?;
     assert!(!result.status.success());
-    assert!(String::from_utf8(result.stderr)?.contains("checkout path traverses a symbolic link"));
+    assert!(String::from_utf8(result.stderr)?.contains("remote checkout is a symbolic link"));
     fs::remove_file(&checkout)?;
 
     let result = up("remote", url).output()?;
@@ -331,7 +499,7 @@ fn bootstraps_ssh_workspace_from_an_explicit_git_url() -> Result<()> {
 #[test]
 fn streams_binary_io_and_preserves_status_and_arguments_on_both_transports() -> Result<()> {
     let f = Fixture::new()?;
-    let arg = "two words ' quote \" $HOME ; * a{b,c} \nλ";
+    let arg = "two words ' quote \" $HOME $(printf INJECTED) ; * a{b,c} \nλ";
     for target in ["local", "remote"] {
         let mut child = f
             .command(target)
@@ -501,15 +669,13 @@ fn sets_workspace_identity_in_the_container_on_both_providers() -> Result<()> {
             String::from_utf8_lossy(&result.stderr)
         );
         let arguments = fs::read_to_string(f.0.join("create-args"))?;
+        assert!(!arguments.lines().any(|arg| arg == "--env"), "{provider}");
+        let file = fs::read_to_string(f.0.join("create-env"))?;
         let value = |name: &str| -> Result<&str> {
-            let mut entries =
-                arguments
-                    .lines()
-                    .zip(arguments.lines().skip(1))
-                    .filter_map(|(flag, arg)| {
-                        let (key, value) = arg.split_once('=')?;
-                        (flag == "--env" && key == name).then_some(value)
-                    });
+            let mut entries = file.lines().filter_map(|line| {
+                let (key, value) = line.split_once('=')?;
+                (key == name).then_some(value)
+            });
             let value = entries
                 .next()
                 .with_context(|| format!("missing {name} for {provider}"))?;
@@ -626,7 +792,7 @@ fn streams_provisioning_output_while_the_hook_is_running() -> Result<()> {
     let stdout = String::from_utf8(output.stdout)?;
     assert_eq!(
         stdout,
-        "Workspace \"demo\" created and started on provider \"local\" (sshpod-demo-local)\n"
+        format!("Workspace \"demo\" created and started on provider \"local\" ({DEMO_LOCAL})\n")
     );
     Ok(())
 }
@@ -663,8 +829,10 @@ fn resumes_failed_hooks_and_detects_creation_drift_before_restart() -> Result<()
         include_str!("fixtures/podman-lifecycle.sh"),
     )?;
     let path = f.0.join("project/.devcontainer.json");
+    // A waitFor stage that precedes the failing hook does not hide the failure.
     let spec = serde_json::json!({"image":"alpine","onCreateCommand":"echo once >> hooks",
-        "postCreateCommand":"test -f ready", "postStartCommand":"echo start >> hooks"});
+        "postCreateCommand":"test -f ready", "postStartCommand":"echo start >> hooks",
+        "waitFor":"onCreateCommand"});
     fs::write(&path, serde_json::to_vec(&spec)?)?;
     let up = || {
         f.command("local")
@@ -703,6 +871,69 @@ fn resumes_failed_hooks_and_detects_creation_drift_before_restart() -> Result<()
         "once\nstart\nstart\n"
     );
     assert_eq!(fs::read(f.0.join(".gitconfig"))?, GIT.as_bytes());
+    Ok(())
+}
+
+#[test]
+fn changing_only_wait_for_reuses_the_container_without_rerunning_hooks() -> Result<()> {
+    let base = serde_json::json!({"image":"alpine","onCreateCommand":"echo create >> hooks",
+        "postStartCommand":"echo start >> hooks"});
+    for (before, after) in [
+        (Some("onCreateCommand"), Some("postStartCommand")),
+        (None, Some("initializeCommand")),
+        (Some("postCreateCommand"), None),
+    ] {
+        let f = Fixture::new()?;
+        script(
+            &f.0.join("custom podman"),
+            include_str!("fixtures/podman-lifecycle.sh"),
+        )?;
+        let path = f.0.join("project/.devcontainer.json");
+        let write = |wait_for: Option<&str>| -> Result<()> {
+            let mut spec = base.clone();
+            if let Some(value) = wait_for {
+                spec.as_object_mut()
+                    .context("expected object")?
+                    .insert("waitFor".into(), value.into());
+            }
+            fs::write(&path, serde_json::to_vec(&spec)?)?;
+            Ok(())
+        };
+        let run = |action: &str| {
+            f.command("local")
+                .args([action, "demo", "--provider", "local"])
+                .output()
+        };
+        write(before)?;
+        let created = run("up")?;
+        ensure!(
+            created.status.success(),
+            "{}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+        write(after)?;
+        // Both the running and the restarted container are reused without drift.
+        for (restart, status) in [(false, "reused"), (true, "started")] {
+            if restart {
+                ensure!(run("down")?.status.success(), "{before:?} -> {after:?}");
+            }
+            let reused = run("up")?;
+            let stdout = String::from_utf8(reused.stdout)?;
+            let stderr = String::from_utf8(reused.stderr)?;
+            ensure!(reused.status.success(), "{before:?} -> {after:?}: {stderr}");
+            assert!(!stderr.contains("configuration drift"), "{stderr}");
+            assert!(
+                stdout.contains(&format!("\"demo\" {status} on provider")),
+                "{stdout}"
+            );
+        }
+        // Only the restart reruns postStartCommand; the creation hook never reruns.
+        assert_eq!(
+            fs::read_to_string(f.0.join("hooks"))?,
+            "create\nstart\nstart\n",
+            "{before:?} -> {after:?}"
+        );
+    }
     Ok(())
 }
 
@@ -755,6 +986,42 @@ fn refuses_to_rebuild_a_foreign_container() -> Result<()> {
     assert!(String::from_utf8(result.stderr)?.contains("unmanaged"));
     assert_eq!(fs::read(path)?, before);
     Ok(())
+}
+
+/// Exercise the actual connection command, not just the pre-bind relay probe.
+/// The relay's `socat` must answer with the fixture banner.
+fn connect_forward(cmd: &mut Command) -> Result<()> {
+    connect_configured_forward(cmd.arg("0:8080"))
+}
+
+fn connect_configured_forward(cmd: &mut Command) -> Result<()> {
+    let (reader, writer) = UnixStream::pair()?;
+    let timeout = Duration::from_secs(10);
+    reader.set_read_timeout(Some(timeout))?;
+    let mut child = cmd.stderr(OwnedFd::from(writer)).spawn()?;
+    let result = (|| -> Result<()> {
+        let mut reader = BufReader::new(reader);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            ensure!(
+                reader.read_line(&mut line)? != 0,
+                "forward exited before binding"
+            );
+            if let Some(target) = line.strip_prefix("Forwarding tcp://") {
+                let (addr, _) = target.split_once(" -> ").context("forward address")?;
+                let socket = TcpStream::connect_timeout(&addr.parse::<SocketAddr>()?, timeout)?;
+                socket.set_read_timeout(Some(timeout))?;
+                line.clear();
+                BufReader::new(socket).read_line(&mut line)?;
+                ensure!(line == "SSH-2.0-Fixture\r\n", "forwarded banner: {line:?}");
+                return Ok(());
+            }
+        }
+    })();
+    child.kill()?;
+    child.wait()?;
+    result
 }
 
 fn fixture_git(directory: &Path, args: &[&str]) -> Result<String> {

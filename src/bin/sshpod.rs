@@ -5,20 +5,22 @@ fn main() -> Result<()> {
     let action = cli::start()?;
 
     match action {
-        Action::List => cli::actions::list::execute(),
-        Action::Json(inspection) => cli::actions::json::execute(&inspection),
         Action::Up {
             workspace,
             provider,
             devcontainer,
             repo,
             git_ref,
-        } => cli::actions::up::execute_with_ref(
+            subdir,
+            allow,
+        } => cli::actions::up::execute_with_subdir(
             &workspace,
             provider.as_deref(),
             devcontainer.as_deref(),
             repo.as_deref(),
             git_ref.as_deref(),
+            subdir.as_deref(),
+            &allow,
         ),
         Action::Delete {
             workspace,
@@ -31,7 +33,8 @@ fn main() -> Result<()> {
         Action::Rebuild {
             workspace,
             provider,
-        } => cli::actions::rebuild::execute(&workspace, provider.as_deref()),
+            allow,
+        } => cli::actions::rebuild::execute_with_allow(&workspace, provider.as_deref(), &allow),
         Action::Down {
             workspace,
             provider,
@@ -41,19 +44,21 @@ fn main() -> Result<()> {
             provider,
             command,
             environment,
-        } => cli::actions::session::execute_with_environment(
+            entry,
+        } => cli::actions::session::enter(
             &workspace,
             provider.as_deref(),
             Some(&command),
             &environment,
+            entry,
         ),
         Action::Shell {
             workspace,
             provider,
             environment,
-            start,
+            entry,
         } => {
-            cli::actions::session::open_shell(&workspace, provider.as_deref(), &environment, start)
+            cli::actions::session::enter(&workspace, provider.as_deref(), None, &environment, entry)
         }
         Action::SshConfig {
             workspace,
@@ -76,17 +81,6 @@ fn main() -> Result<()> {
             port,
             check,
         } => cli::actions::ssh_config::proxy_checked(&workspace, provider.as_deref(), port, check),
-        Action::Status {
-            workspace,
-            provider,
-        } => cli::actions::status::execute(&workspace, provider.as_deref()),
-        Action::Customizations {
-            workspace,
-            provider,
-            tool,
-        } => {
-            cli::actions::customizations::execute(&workspace, provider.as_deref(), tool.as_deref())
-        }
         Action::Forward {
             workspace,
             provider,
@@ -98,6 +92,25 @@ fn main() -> Result<()> {
             mapping.as_deref(),
             close_wait,
         ),
+        action => inspection_action(action),
+    }
+}
+
+fn inspection_action(action: Action) -> Result<()> {
+    match action {
+        Action::List => cli::actions::list::execute(),
+        Action::Json(inspection) => cli::actions::json::execute(&inspection),
+        Action::Status {
+            workspace,
+            provider,
+        } => cli::actions::status::execute(&workspace, provider.as_deref()),
+        Action::Customizations {
+            workspace,
+            provider,
+            tool,
+        } => {
+            cli::actions::customizations::execute(&workspace, provider.as_deref(), tool.as_deref())
+        }
         action => provider_action(action),
     }
 }

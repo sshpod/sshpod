@@ -98,6 +98,11 @@ fn prints_structured_inspection_results_and_redacts_repository_credentials() -> 
     );
 
     let status = read(&["status", "demo", "--provider", "local"])?;
+    assert_eq!(status.get("security_options"), Some(&Value::Null));
+    assert_eq!(
+        status.get("observed_capability_additions"),
+        Some(&Value::Null)
+    );
     assert_eq!(
         status.get("setup").context("missing setup state")?,
         "pending-hooks"

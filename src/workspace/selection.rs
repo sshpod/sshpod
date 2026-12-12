@@ -2,6 +2,7 @@ use std::io::{self, IsTerminal, Write};
 
 use anyhow::{Context, Result, bail, ensure};
 
+use super::project::bounded_quote;
 use crate::devcontainer::{PRIMARY_CONFIG, ROOT_CONFIG};
 
 #[derive(Clone, Copy, Debug)]
@@ -15,11 +16,20 @@ pub(crate) struct ConfigChoice {
     pub(crate) path: String,
 }
 
+/// Whether an ambiguous configuration choice may be asked on the terminal.
+/// Observation commands never wait for input.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Prompt {
+    Terminal,
+    Never,
+}
+
 pub(crate) fn choose_config(
     source: &str,
     candidates: &[String],
     requested: Option<&str>,
     persisted: Option<&str>,
+    prompt: Prompt,
 ) -> Result<ConfigChoice> {
     if requested.is_some()
         || persisted.is_some()
@@ -27,6 +37,7 @@ pub(crate) fn choose_config(
         || candidates
             .first()
             .is_some_and(|path| is_standard_path(path))
+        || prompt == Prompt::Never
         || !io::stdin().is_terminal()
     {
         return select_config(
@@ -41,10 +52,11 @@ pub(crate) fn choose_config(
     let mut stderr = io::stderr().lock();
     writeln!(
         stderr,
-        "Multiple Dev Container configurations found in {source:?}:\n"
+        "Multiple Dev Container configurations found in {}:\n",
+        bounded_quote(source)
     )?;
     for (index, path) in candidates.iter().enumerate() {
-        writeln!(stderr, "  {}. {path}", index + 1)?;
+        write_candidate(&mut stderr, index, path)?;
     }
     write!(stderr, "\nSelect configuration [1/{}]: ", candidates.len())?;
     stderr.flush()?;
@@ -68,7 +80,8 @@ pub(crate) fn select_config(
 ) -> Result<ConfigChoice> {
     ensure!(
         !candidates.is_empty(),
-        "no Dev Container configuration found in workspace source {source:?}"
+        "no Dev Container configuration found in workspace source {}",
+        bounded_quote(source)
     );
     if let Some(requested) = requested {
         let path = candidates
@@ -91,8 +104,9 @@ pub(crate) fn select_config(
     }
     match selection {
         Selection::NonInteractive => bail!(
-            "multiple Dev Container configurations found in {source:?}; use --config <path> to select one (available: {})",
-            candidates.join(", ")
+            "multiple Dev Container configurations found in {}; use --config <path> to select one (available: {})",
+            bounded_quote(source),
+            display_candidates(candidates)
         ),
         Selection::Index(index) => {
             ensure!(
@@ -117,9 +131,23 @@ fn is_standard_path(path: &str) -> bool {
 
 fn selection_error(kind: &str, path: &str, source: &str, candidates: &[String]) -> String {
     format!(
-        "{kind} Dev Container configuration {path:?} was not found in workspace source {source:?}; use --config <path> to select one (available: {})",
-        candidates.join(", ")
+        "{kind} Dev Container configuration {} was not found in workspace source {}; use --config <path> to select one (available: {})",
+        bounded_quote(path),
+        bounded_quote(source),
+        display_candidates(candidates)
     )
+}
+
+fn write_candidate(out: &mut impl Write, index: usize, path: &str) -> io::Result<()> {
+    writeln!(out, "  {}. {}", index + 1, bounded_quote(path))
+}
+
+fn display_candidates(candidates: &[String]) -> String {
+    candidates
+        .iter()
+        .map(|path| bounded_quote(path))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub(crate) fn choose_provider(
@@ -195,6 +223,41 @@ pub(crate) fn select_provider(
 #[cfg(test)]
 mod tests {
     use super::{Selection, select_config, select_provider};
+
+    #[test]
+    fn candidate_names_are_escaped_in_both_selection_modes() -> anyhow::Result<()> {
+        let path = format!(
+            ".devcontainer/new\n\x1b[2J{}/devcontainer.json",
+            "🦀".repeat(100)
+        );
+        let configs = vec![path, ".devcontainer/two/devcontainer.json".into()];
+        let mut prompt = Vec::new();
+        super::write_candidate(
+            &mut prompt,
+            0,
+            configs
+                .first()
+                .ok_or_else(|| anyhow::anyhow!("candidate"))?,
+        )?;
+        let prompt = String::from_utf8(prompt)?;
+        let error = select_config(
+            "/workspace",
+            &configs,
+            None,
+            None,
+            Selection::NonInteractive,
+        )
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("expected ambiguity"))?
+        .to_string();
+        for display in [&prompt, &error] {
+            assert!(!display.contains('\x1b'));
+            assert!(display.contains("new\\n\\u{1b}"));
+            assert!(display.contains("\"..."));
+        }
+        assert_eq!(prompt.lines().count(), 1);
+        Ok(())
+    }
 
     fn candidates() -> Vec<String> {
         vec!["local".to_owned(), "sandbox".to_owned()]

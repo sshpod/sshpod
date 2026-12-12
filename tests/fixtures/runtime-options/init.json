@@ -1,0 +1,5 @@
+{
+  "image": "base",
+  "init": true,
+  "runArgs": ["--userns", "keep-id", "--init"]
+}

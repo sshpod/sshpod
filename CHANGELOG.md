@@ -4,6 +4,466 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
+## [Unreleased]
+
+- Add `up --subdir <path>` to use a subdirectory of a new SSH Git checkout
+  as the workspace root for discovery, `${localWorkspaceFolder}`,
+  `initializeCommand`, and the default mount. The value must be a literal
+  relative path without empty, `.`, `..`, or `.git` components, and is
+  validated again when the configuration loads, together with a network Git
+  source. Each resolution is one provider call, made when a command reads the
+  project and again after `initializeCommand` and before a container is
+  created; it refuses a checkout replaced by a link, requires each directory
+  reached to stay strictly inside the physical checkout and outside `.git`,
+  and refuses a subdirectory whose internal links now lead somewhere other
+  than the directory recorded at creation. The selected configuration must
+  resolve inside the subdirectory: sshpod verifies and reads the open file in
+  one call on a Linux provider, so links to siblings are refused by design.
+  The subdirectory is fixed per target; a new target is saved only after its
+  configuration, image inputs, and runtime settings were checked, and adopts
+  an existing managed container only when it was created for the same
+  subdirectory and configuration. Compose under a subdirectory, local
+  providers, and absolute remote sources are rejected. `status` shows the
+  subdirectory and `check` with an SSH provider shows the `--subdir` value.
+  sshpod 0.3.0 rejects the file; sshpod 0.2.0 ignores `targetOptions` and
+  drops it on its next save.
+
+- Apply Feature `init`, `capAdd` and `securityOpt` requests in image and
+  Dockerfile workspaces on local and SSH providers. Settings are attributed
+  from the built image's `devcontainer.metadata` label, which must begin with
+  the base image's own entries followed by one entry per declared Feature;
+  any other layout, repeated keys, or labels over 64 KiB or 128 entries fail
+  closed. Requests merge with the project's by the specification's rules:
+  `init` is a logical OR, so a project `"init": false` no longer cancels a
+  Feature's `true`, and capabilities and security options are canonical
+  unions. After the Feature build and before any user-mapping probe,
+  checkpoint, rebuild journal or container change, the merged request is
+  authorized against the command's original grants; a Feature never grants
+  approval or selects raw `runArgs`. Feature installers have run by then.
+  `up` and `rebuild` name each requesting Feature. `privileged: true`,
+  `mounts`, `entrypoint`, lifecycle hooks and other runtime properties fail
+  with `Feature "<id>": unsupported property "<name>"`, and Features added
+  through `dependsOn` are refused. A local Feature's staged
+  `devcontainer-feature.json` is read as JSONC before the build and its
+  unsupported runtime properties, including `waitFor` and `initializeCommand`
+  that the builder omits from the label, fail the same way, as do undeclared
+  `dependsOn` entries, before the builder runs; unknown keys such as
+  `$schema` are ignored. Properties the builder omits from an OCI Feature's
+  label are not applied. Fingerprints keep using inputs only, so existing
+  Feature containers resume without a rebuild; the Feature settings applied
+  at creation are recorded in a container label and reported as in effect on
+  resume.
+  `check` applies the same classification and reference rules to local
+  Feature manifests, reports the settings they request, refuses dependencies
+  the project does not declare, and names OCI Features as unresolved.
+
+- Breaking library API: `Action::Exec` and `Action::Shell` now carry
+  `SessionEntry`; library callers constructing or matching these variants must
+  update their code.
+
+- Add `--recover` to `sshpod exec` and `sshpod ssh` for entering a running
+  container whose Dev Container configuration no longer parses or validates.
+  The session runs in the recorded workspace folder as the session user that
+  automatic user mapping recorded. It skips `remoteUser`, `remoteEnv`,
+  `userEnvProbe`, and `postAttachCommand`, and keeps `--env` and `--env-file`
+  overrides. sshpod prints one escaped notice, shown at every log level, that
+  names the configuration path, the kind of failure, and the parse position
+  or the first rejected schema property, never parser text, values, or
+  repository-chosen keys. Recovery is refused when no session user or valid
+  workspace folder is recorded, and always for Compose workspaces. Missing,
+  unreadable, oversized, or ambiguous configurations, provider variable
+  failures, and transport failures stay errors, and without the flag nothing
+  changes. A failed load is kept in `sshpod logs`. `--recover` cannot be
+  combined with `ssh --start`. Both providers now read the configuration's
+  exact bytes, at most 1 MiB, so a file that is not UTF-8 or is too large
+  fails the same way on both. SSH providers now require `timeout` and `head`
+  (coreutils) for every configuration load, including ordinary sessions without
+  `--recover`, in the trusted system path `/usr/bin:/bin:/usr/sbin:/sbin`.
+  Configuration files and directories may still be symlinks on both providers;
+  SSH subdirectory configurations must remain inside the verified workspace root.
+  SSH discovery rejects folder names that are not UTF-8 as local discovery does,
+  and a provider directory that cannot be entered is an error instead of a
+  missing configuration. A
+  recorded workspace folder that is not absolute or contains control
+  characters is ignored.
+
+- Support `appPort` for image and Dockerfile workspaces on local and SSH
+  providers. Entries publish TCP on the provider's IPv4 loopback only and are
+  never tunneled to the client. Accepted forms are numbers, `host:container`,
+  and equal-length ascending ranges, with an optional `127.0.0.1:` prefix and
+  `/tcp` suffix; bare strings, other addresses, `/udp`, variables, invalid
+  ports, overlapping host ports, more than 128 entries, and more than 256
+  ports in total are reported as unsupported with `/appPort` or
+  `/appPort/<index>` paths. `null` and fractional numbers now fail schema
+  validation, judged on the literal so a fraction below float precision is
+  caught; huge integers report the port range. Publishing requires a Podman
+  engine that reports itself local to the provider and a provider that is not
+  a Podman machine guest (detected by `/etc/containers/podman-machine`),
+  checked before `initializeCommand` (including running reuse) and again
+  immediately before create or a retained start. Indeterminate guest-marker
+  lookups refuse publishing.
+  sshpod acts on a created container only after its name and labels confirm
+  Podman's printed ID; host networking is rejected statically, after
+  resolution, and by a bounded inspection of the created container's network
+  by ID before it starts, which accepts only modes that publish (a mismatch
+  removes the container while it is stopped, with separate cleanup bounds).
+  Rollback preserves unjournaled candidates started by another client, and
+  recovery checks a publishing original before restarting it. Stopped containers repeat the
+  locality and network checks after the drift/legacy decision and before
+  `initializeCommand`, then recheck locality before start. Legacy containers
+  without a fingerprint require rebuild for publishing. Mappings
+  append a canonical
+  `published_ports` field to the creation fingerprint, leaving existing
+  digests unchanged. `check`, `up`, and `status` report requested mappings;
+  `up` and `status` report observed bindings from a separate bounded query,
+  with new `requested_ports` and `published_ports` JSON fields; the bindings
+  query requires an object, includes the running state, and rejects duplicate
+  keys. Status never prompts for a configuration; Compose ports remain null,
+  including before first startup. Compose still rejects `appPort`. Library:
+  `PortsConfig::app` is now `OneOrMany<AppPort>` to keep the single-value or
+  array spelling, and `PortNumber` preserves the literal and its integral flag
+  in one parse; fractional numbers are rejected by validation.
+
+- Support `overrideCommand: false` for image and Dockerfile workspaces on
+  local and SSH providers. The container keeps the prepared image's
+  ENTRYPOINT and CMD instead of sshpod's waiting shell. After each start,
+  sshpod confirms that the same start instance runs for at least one second
+  within a 10-second deadline before any hook, rechecks before `up` succeeds,
+  and checks a rebuild's replacement again at its commit point. An
+  entrypoint that exits reports the container ID and exit code; restarts,
+  paused or missing containers, failed starts, and unreachable providers have
+  their own messages, and an unknown outcome, including a `podman start` that
+  is killed, times out, or fails without an OCI launch error followed by an
+  inspection showing a never-started container, never starts the container
+  again. `podman start` and the ownership inspection are bounded. Errors never
+  include container output or Podman diagnostics: they name the
+  `podman logs --tail 20` command to run instead. Rollback confirms the
+  restored original through the workspace name and its ID and reports it as
+  not running, restarted, unknown, or no longer holding the name. Recovery
+  confirms a committed `overrideCommand: false` replacement the same way, then
+  removes the stopped original without force; an original started meanwhile
+  is kept with the journal. `false` adds
+  `override_command` to the creation fingerprint; omission and `true` keep
+  existing fingerprints. Switching requires rebuild, and a container without
+  a fingerprint is refused for `false` before `initializeCommand`.
+
+- Accept several `dockerComposeFile` entries. Each entry resolves relative to
+  the configuration directory on the provider and must be a regular file in
+  the checkout. Files go to Compose in the listed order, followed by sshpod's
+  override, and Compose runs in the first file's directory, so paths inside
+  every file follow that directory. Lists are limited to 16 entries, 1 MiB
+  per file, and 4 MiB in total. Repeated entries are kept and count toward
+  those limits. On SSH providers, entries resolve in one call without opening
+  any file, and each call has a 60-second limit. Partial overrides and the
+  `!reset` and `!override` tags are accepted. `include`, `extends`,
+  multi-document files, and `container_name` (in any form, including one
+  added through a merge key or by a later file) are rejected
+  before any service starts, and errors name the entry, as in
+  `dockerComposeFile[1] "compose.dev.yml": file does not exist`. Services and
+  profiles are now selected from the merged model that Compose reports for
+  the repository files, with a bounded size and a five-minute limit, and
+  malformed backend output fails without echoing its values. An empty list
+  now fails validation at `/dockerComposeFile`. Single-file workspaces keep
+  their fingerprint. Multiple files use a new `compose-v3` fingerprint that
+  covers each entry's position, path, and contents, so reordering or
+  repeating a file is drift. Earlier releases reject the whole configuration
+  file once a `compose-v3` workspace exists; delete those workspaces before
+  downgrading.
+
+- Report rootless mode, subordinate ID ranges, and SELinux in
+  `doctor --provider` and `check --provider`, read from the same `podman info`
+  call and SSH connection as the runtime check. Rootless Podman without a
+  subordinate UID or GID range larger than the caller's own ID fails with
+  remediation for `/etc/subuid`, `/etc/subgid`, `newuidmap`/`newgidmap`, and
+  `podman system migrate`. Rootful Podman, permissive SELinux, and facts that
+  cannot be read appear with the new `warn` status, which never changes the
+  exit status. Enforcing SELinux passes, noting that the default workspace
+  mount already relabels. `doctor --output json` adds a `runtime` object with
+  `rootless`, `uid_mappings`, `gid_mappings`, `selinux_enabled`, and
+  `selinux_mode`; each is `null` when unknown. An engine that rejects the
+  projection still passes the runtime check through a plain `podman info`.
+
+- Initialize Git submodules, recursively and at their recorded commits, in new
+  SSH checkouts before publishing them, so a `devcontainer.json`, Dockerfile,
+  or code inside a submodule is available. Submodules may use only `http`,
+  `https`, `ssh`, and `git` URLs; local paths, `file://`, and `ext::` fail,
+  and provider-local `insteadOf` mirrors do not apply to them. No hooks run
+  while the checkout is prepared, Git never prompts, `update` commands never
+  run, and `update = none` submodules are initialized too, as are submodules
+  that the provider's `submodule.active` settings exclude; a checkout is
+  published only when every submodule at every depth is at its recorded
+  commit. Git LFS content is
+  no longer downloaded during SSH checkouts, including the main repository.
+  A failure publishes nothing and names up to 10 uninitialized submodule
+  paths without URLs or Git output, and names a nested repository whose
+  `.gitmodules` is invalid. Repositories with more than 256 submodules
+  across all depths are refused before the excess is fetched, and so is
+  provider Git whose protocol allowlist cannot be verified. Reopening never touches submodules, and checkouts created
+  earlier stay without them until the workspace is recreated.
+  `--ref refs/heads/<default branch>` now works instead of failing because
+  the branch already existed.
+
+- Support `userEnvProbe` instead of rejecting an explicit value. By default
+  (`loginInteractiveShell`), sshpod runs the session user's login shell in
+  the container once per operation and applies the captured environment to
+  container hooks, `postAttachCommand`, and local `ssh` and `exec` sessions,
+  beneath `remoteEnv` and session `--env`. The probe runs before the first
+  hook that launches a command and again after the dotfiles installer. `none`
+  turns it off. On SSH providers, the interactive `ssh` shell starts in the
+  probed mode instead of receiving probe values as process arguments, so
+  profile assignments there take precedence over `remoteEnv` and `--env`;
+  after a failed default-mode probe it starts as before. `exec` on SSH
+  providers neither probes nor applies probe values, and an explicitly set
+  mode warns about it. An explicitly set mode fails the operation when the
+  probe fails; the default mode warns and continues as before. Output is
+  limited to 1 MiB and 30 seconds, never appears in errors or logs, and is
+  never cached beyond the command; values travel through the same private
+  environment file as `remoteEnv`. Each operation probes again instead of
+  caching per container start. `check` reports the effective mode and its
+  source. An explicit `null`, which was accepted before, is now rejected.
+  `remoteEnv` and session `--env` can no longer override `SSHPOD`,
+  `SSHPOD_WORKSPACE_ID`, `SSHPOD_WORKSPACE_UID`, or `REMOTE_CONTAINERS`;
+  sshpod warns and keeps the container's values. `userEnvProbe` in image
+  metadata is still not applied. For library callers,
+  `devcontainer::UserEnvProbe` gains `as_str`, and deserializing
+  `RawDevContainer` rejects `"userEnvProbe": null`.
+
+- Check out pull and merge request refs such as `refs/pull/123/head` and
+  `refs/merge-requests/7/head` with `sshpod up <git-url> --ref`. Fully
+  qualified refs outside `refs/heads/` and `refs/tags/` are fetched after a
+  full clone without a checkout and start at a detached HEAD. Reopening the
+  workspace keeps that commit and any edits, even after the ref moves
+  upstream. `--ref` and saved `gitRef` values now follow Git's ref name rules,
+  so refs such as `refs/../x`, `-bad`, `topic.`, names with ASCII control
+  bytes below 0x20 and DEL (0x7f), spaces, or refspec syntax fail before any
+  provider command runs. A saved ref these rules reject makes the
+  configuration file fail to load for every command, `sshpod delete`
+  included; edit the configuration file to fix or remove that target's
+  `gitRef`.
+
+- Accept every valid `waitFor` value instead of treating the property as
+  unsupported. `up`, `rebuild`, and `ssh --start` still complete every
+  scheduled hook through `postStartCommand` before returning, and `check`
+  reports the value, for example
+  `Accepted: waitFor=updateContentCommand; sshpod waits through postStartCommand`.
+  Invalid values still fail validation, and `waitFor` in image metadata is
+  still not applied.
+
+- Accept `hostRequirements` as advisory checks instead of rejecting the
+  configuration. `up` and `check --provider` warn when the provider has fewer
+  logical CPUs, less total memory, or less available storage where the
+  checkout lives than requested, or when a fact is unknown; neither fails
+  because of it. `doctor --provider` reports the facts, and its JSON adds a
+  `facts` object. Facts ride on existing provider invocations, so no round
+  trip is added. GPU requests warn that GPU access is not configured. Sizes
+  use powers of 1024, and explicit `null`, overflow, and wrong types are
+  rejected with the property path.
+  Library API break: `NormalizedDevContainer::host_requirements` is now the
+  typed `HostRequirements` (`NonZeroU32` counts, `ByteSize` sizes, and a
+  normalized `GpuRequirement`), and the schema-shaped input moved to
+  `RawHostRequirements`, `RawGpuRequirement`, and `RawGpuDetails`.
+
+- Read `${localEnv:NAME}` and `${env:NAME}` on SSH providers in one batched
+  round trip per operation for names that are shell identifiers, plus one call
+  per distinct name that starts with a digit, instead of one SSH connection per
+  lookup. sshpod collects the names from the properties it resolves (never
+  from `secrets` or unknown properties), reads the batch with a fixed `sh` and
+  `printenv` script and each digit-leading name, which some shells drop, with
+  a direct `printenv`, and keeps
+  the values in memory for the rest of the operation, so they are frozen at
+  the first read. `ssh --start` reuses the values for its session while the
+  provider's configuration is unchanged, and a name only the reloaded
+  configuration references is read then. Unset and empty values stay
+  distinct. A disconnect, a missing `printenv`, malformed output, or a value
+  over the limits (256 names, 16 KiB of names, 64 KiB per value, 1 MiB in
+  total) fails the operation instead of reading as unset. Failures never
+  include the remote output, and a rejected value names the first property
+  that references it. On SSH,
+  Feature options and users are no longer expanded twice: a provider value
+  that contains `${...}` is rejected for Feature installation. The local
+  provider is unchanged. `sshpod check` notes that these variables read the
+  selected provider's environment.
+
+- Keep `containerEnv`, `remoteEnv`, and session environment values out of
+  Podman's process arguments for container creation, lifecycle hooks,
+  `postAttachCommand`, and local sessions. Values travel in a private
+  `--env-file`: an already unlinked descriptor locally, and stdin to a fixed
+  `sh` wrapper over SSH. Without a controlling terminal, those SSH calls use
+  `BatchMode=yes` so that no prompt can read the values.
+  `containerEnv` and `remoteEnv` now reject names that are empty or contain
+  `=`, `*`, whitespace, NUL, or control characters, or start with `#`, and
+  values containing NUL. Multi-line values, values over 32 KiB, and lines
+  over Podman's 64 KiB limit remain arguments with a warning naming the
+  variable. Interactive
+  sessions on SSH providers still pass values as arguments.
+
+- Run `up`, `rebuild`, `down`, `delete`, and `ssh --start` for different
+  workspace targets concurrently, including on the same provider. Each
+  operation locks its own workspace and provider pair, and a second command for
+  the same target fails at once with a message that names it. `provider delete`
+  fails at once while one of the provider's targets is in use. Configuration
+  writes take the existing `config.lock` only briefly, re-read the file, and
+  change only the operation's own target, waiting up to 5 seconds for another
+  write. A rebuild whose journal write times out after its containers changed
+  preserves every container for the next `rebuild` to recover. Lock files live
+  in a private `locks` directory and are never removed. Earlier releases still
+  serialize with this one through `config.lock` but do not take the new locks.
+  Real lock I/O errors are now reported as such instead of as contention.
+  `delete --provider` succeeds without runtime commands when the target is
+  already gone, so a retry after an interrupted delete finishes. `up` refuses
+  before any runtime work when the configuration changed while it was starting
+  so that its provider choice no longer holds; run it again. `up`, `rebuild`,
+  `down`, and `ssh --start` refuse a target whose recorded container name or
+  checkout another target also records, on any provider, before any Podman or
+  Git command; delete one of the named targets. Such a `delete` keeps a
+  container that belongs to the other target or to no target, says so, and
+  removes only its own binding. `provider delete` holds the provider lock from
+  its first read through its commit, so a concurrent delete and re-add of the
+  same name cannot lose the new provider's targets.
+
+- Give new targets unambiguous container and SSH checkout names,
+  `sshpod-<workspace>-<provider>.<hash>` and `<workspace>-<provider>.<hash>`,
+  so workspace and provider names that differ only in punctuation no longer
+  collide. sshpod records each target's names in its configuration. Targets
+  created by earlier releases keep their container when it is labeled for the
+  same target, and keep their checkout directory. Legacy Compose workspaces keep
+  their service name and stop before `compose up` if another container holds
+  it. When earlier targets share a checkout, the one with a container keeps it;
+  otherwise sshpod refuses and names the targets to delete. The upgrade is
+  one-way: earlier releases refuse configurations with recorded names.
+
+- Map non-root session users to the host account for new standalone rootless
+  workspaces, preserving the image or configured process user. `status` shows
+  the recorded mapping and observed namespace. Rebuild existing containers to
+  opt in; set `updateRemoteUserUID` to `false` or supply an explicit `--userns`
+  to override. Compose mapping is deferred.
+
+- Use the image's recorded `remoteUser` for sessions and hooks when the project
+  omits it. `status` reports its source. Existing containers retain their
+  previous behavior until rebuilt; Compose and Feature metadata are excluded.
+
+- Enable a vetted raw `runArgs` allowlist through provider or one-run
+  `raw-run-args` approval before initialization, builds, creation, or rebuild
+  journaling. Provider grants cover all workspaces, including `--repo` clones;
+  repositories cannot grant approval, one-run grants are not persisted, and
+  revocation affects existing containers only at rebuild.
+- Accept single `--name=value` elements: positive `--shm-size` up to
+  `64g`; `--memory` and `--memory-reservation` from `6m` to `1024g` (integer
+  bytes or case-insensitive b/k/m/g suffixes, powers of 1024); `--cpus` greater
+  than zero and at most 1024 with up to three fractional digits; `--pids-limit`
+  from 1 to 4194304; `--ulimit=nofile=soft:hard` or `nproc=soft:hard` with
+  1 <= soft <= hard <= 1048576; and RFC 1123 `--hostname` values up to 253
+  characters, with 1–63 ASCII alphanumeric/hyphen characters per label and no
+  leading/trailing hyphens or dots. Reject duplicates except distinct ulimit
+  types, detached values, short forms, and every unlisted option. Variables
+  are allowed in values, which are resolved and then validated, never in names.
+  The list is deliberately small; further options need their own issue.
+- Preserve exact raw argument boundaries and ordered spelling in creation and
+  fingerprints, omitting empty raw lists from the fingerprint. Report indexed
+  values in `check` and startup output, and recorded names in text/JSON status
+  via a strictly validated creation label. Raw approval never enables other
+  elevated settings or overrides management; Compose `runArgs` stay rejected.
+- Support literal `--network=host` and `--network host` with `host-network`
+  approval before creation or rebuild. Reject other values, variables,
+  duplicates, the `--net` alias, and all port-publishing flags. Canonical host
+  mode changes the fingerprint; absence preserves v1 baselines. Legacy
+  fingerprint-less containers require rebuild to apply newly configured mode.
+- Reject host mode with nonempty `forwardPorts` or `appPort`; empty arrays
+  remain harmless. Host mode shares the Podman host's
+  network and loopback; broad binds can expose services on host interfaces.
+  Approval neither reserves ports nor changes host port permissions.
+- Guard forwarding and SSH relays using the verified container's observed
+  network. Refuse host mode, namespace/container joins, and unavailable
+  observations before probes or listeners. Named networks, including Compose,
+  remain usable. Ordinary exec sessions remain available. Remote host-network
+  services need direct reachability or a separately configured SSH tunnel.
+- Report observed `network_mode` with security options and capability additions
+  in one bounded status inspection, with independent field availability and
+  fixed labels for paths, container joins, and unknown names.
+- Support literal `capAdd` and both `--cap-add` forms for image and Dockerfile
+  workspaces. Normalize case and one `CAP_` prefix, merge and deduplicate, and
+  require `cap-add:<NAME>` approval for every explicit request, including `CHOWN`.
+  Reject variables, invalid names, and always reject `ALL`, `SYS_ADMIN`, and
+  numeric `21`, including comma-list and whitespace aliases. Empty sets preserve
+  fingerprints; capability set changes require rebuild.
+- Report observed capability additions with security options in one bounded
+  inspection. Missing observations remain distinct from empty sets; provider
+  disconnects report unreachable. Explicit additions of default capabilities
+  may be invisible in Podman's observation. Rootless capabilities operate within
+  the user namespace; approval promises neither host-root authority nor workload
+  success, and does not imply confinement on a rootful provider.
+- Capability grants are provider-wide or one-run creation grants. Revocation
+  does not change existing containers until rebuild. Compose and Feature
+  metadata `capAdd` remain unsupported; capability keys inside Compose files
+  are outside sshpod's inspection and approval policy.
+- Support exact `securityOpt` values and both `--security-opt` argument forms
+  for image and Dockerfile workspaces. Require user approval for `label=disable`,
+  `seccomp=unconfined`, and `apparmor=unconfined`; `no-new-privileges` needs none
+  but can break tools relying on setuid or file capabilities. Reject all other
+  values, including host paths and variable expressions. Canonical sets preserve
+  existing fingerprints when empty and require rebuild when changed.
+- List security approval requirements in `check`, even with deferred namespace
+  values. Report observed container security options in text and JSON `status`;
+  unavailable inspection remains distinct from an empty set, and unexpected
+  entries are redacted.
+- `label=disable` is for extra mounts that cannot be relabeled and disables
+  label separation for the entire container. It does not bypass default-mount
+  shared relabeling or its source guard. Repository bind mounts remain outside
+  approval policy; a provider-wide grant applies to every workspace there,
+  including `--repo` checkouts.
+- Add provider-scoped runtime approval lists and repeatable one-run `--allow`
+  grants on `up` and `rebuild`, requiring explicit `--provider`. Grants are
+  client-controlled, never saved with workspace state, and have no fingerprint
+  effect. Check creation and replacement before host initialization; resume
+  and interrupted-rebuild recovery need no new grant.
+- Always reject privileged execution and capability additions `ALL` and
+  `SYS_ADMIN`, with indexed/property diagnostics.
+  Report provider grants in text/JSON
+  listings and the Compose policy boundary in `check`.
+- Library break (0.x): `Action::Up` and `Action::Rebuild` gain `allow: Vec<String>`.
+  New `execute_with_allow` adapters validate grants; existing execution adapters
+  use empty one-run grants. Older versions cannot load provider entries containing
+  `allow`; remove that key before downgrading.
+- Support `"init": true` and bare `--init` in image and Dockerfile `runArgs`.
+  Merge agreement into one creation flag, reject explicit-false conflicts and
+  repeated or valued flags, and require rebuild when effective init changes.
+  Preserve existing fingerprints when init is not requested. Init-enabled
+  creation failures retain their cause and add conditional catatonit and
+  `init_path` guidance. Compose init remains unsupported.
+- Parse `runArgs` into typed runtime options without changing the public schema
+  API. Accept both `--userns=value` and `--userns`, `value` for keep-id namespaces,
+  including provider-resolved values. Preserve existing namespace fingerprints
+  and digit spelling. Report indexed, redacted errors for unsupported options,
+  duplicates, and invalid values before initialization hooks. Other runtime
+  flags outside the vetted allowlist and Compose `runArgs` remain unsupported.
+- Report non-UTF-8 remote environment values and SSH disconnects (exit 255)
+  as errors for every substituted field, matching local-provider lookup failures.
+  Bound remote environment lookup output to 64 KiB.
+- Accept lowercase boolean `readonly` on bind mount objects as an sshpod
+  extension. `true` plans a read-only bind; `false` and omission remain writable.
+  Reject malformed values, volume-object use, and other unknown object options
+  with property-specific diagnostics. Changing access mode requires `rebuild`
+  for fingerprinted containers; legacy containers resume without that check.
+- Library break (0.x): add `read_only: bool` to the public `Mount::Object`.
+  Constructors must set `read_only` (`false` preserves writable behavior), and
+  code that renders mounts must bind and honor the field.
+  `RawMountObject` gains `duplicate_readonly: bool`; struct literals must set it
+  (`false` for a hand-built object).
+- Add shared SELinux relabeling to the generated default image/Dockerfile
+  workspace bind mount on local and SSH providers. Resolve source symlinks on
+  the provider and, when SELinux is enabled, reject home roots, top-level
+  directories, and system trees before relabeling. Resolve protected aliases
+  through symlinked ancestors and allow project directories on removable media
+  under `/run/media`. Explicit mounts and Compose mounts retain their behavior.
+- Existing default-mount containers with the exact pre-relabel fingerprint resume
+  with a warning only when SELinux is enabled; `sshpod rebuild` is recommended on SELinux-enforcing hosts to
+  acquire the fix, not forced. Other creation-setting changes still report drift.
+  Legacy containers without fingerprints also acquire the fix through rebuild.
+  The relabel source guard runs only for creation and rebuild, using the same
+  single resolution result that supplies the mount path.
+  Rebuild discards the old writable layer. Relabeling can be slow on large
+  checkouts and host labels are not restored on deletion or rollback.
+
 ## [0.3.0] - 2026-12-08
 
 ### Breaking change

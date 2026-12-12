@@ -6,9 +6,14 @@ use std::{
 };
 
 use anstream::AutoStream;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
-use crate::{cli::commands::OPTION_STYLE, config::Store, progress, workspace};
+use crate::{
+    cli::commands::OPTION_STYLE,
+    config::{Store, WorkspaceSubdir},
+    progress::{self, Level},
+    workspace,
+};
 
 /// Start a workspace on one provider.
 ///
@@ -35,18 +40,76 @@ pub fn execute_with_ref(
     repo: Option<&str>,
     git_ref: Option<&str>,
 ) -> Result<()> {
+    execute_with_allow(workspace_name, provider, devcontainer, repo, git_ref, &[])
+}
+
+/// Start a workspace with temporary grants for an explicitly selected provider.
+///
+/// # Errors
+///
+/// Returns an error for invalid grants or when workspace startup fails.
+pub fn execute_with_allow(
+    workspace_name: &str,
+    provider: Option<&str>,
+    devcontainer: Option<&str>,
+    repo: Option<&str>,
+    git_ref: Option<&str>,
+    allow: &[String],
+) -> Result<()> {
+    execute_with_subdir(
+        workspace_name,
+        provider,
+        devcontainer,
+        repo,
+        git_ref,
+        None,
+        allow,
+    )
+}
+
+/// Start a workspace, optionally using a subdirectory of a new SSH Git
+/// checkout as the workspace root.
+///
+/// # Errors
+///
+/// Returns an error for an invalid subdirectory or grants, or when workspace
+/// startup fails.
+pub fn execute_with_subdir(
+    workspace_name: &str,
+    provider: Option<&str>,
+    devcontainer: Option<&str>,
+    repo: Option<&str>,
+    git_ref: Option<&str>,
+    subdir: Option<&str>,
+    allow: &[String],
+) -> Result<()> {
+    ensure!(
+        allow.is_empty() || provider.is_some(),
+        "--allow requires --provider"
+    );
+    let subdir = subdir
+        .map(|value| {
+            WorkspaceSubdir::from_argument(value)
+                .with_context(|| format!("invalid --subdir {value:?}"))
+        })
+        .transpose()?;
+    let allow = crate::config::parse_allow(allow)?;
     let result = progress::timed("Starting", workspace_name, || {
         let store = Store::discover()?;
         let current_directory =
             env::current_dir().context("failed to read the current directory")?;
         workspace::up(
             &store,
-            workspace_name,
-            provider,
-            devcontainer,
-            repo,
-            git_ref,
-            &current_directory,
+            workspace::UpRequest {
+                workspace: workspace_name,
+                provider,
+                devcontainer,
+                repo,
+                git_ref,
+                subdir: subdir.as_ref(),
+                current_directory: &current_directory,
+                allow: &allow,
+            },
         )
     })?;
     report(&result)?;
@@ -69,7 +132,7 @@ fn write_attach_hint(out: &mut impl Write, workspace: &str, provider: &str) -> i
 }
 
 pub(super) fn report(result: &workspace::UpResult) -> Result<()> {
-    result.emit_diagnostics();
+    emit_diagnostics(result);
     writeln!(
         io::stdout().lock(),
         "Workspace {:?} {} on provider {:?} ({})",
@@ -79,6 +142,26 @@ pub(super) fn report(result: &workspace::UpResult) -> Result<()> {
         result.container
     )
     .context("failed to write workspace result")
+}
+
+pub(super) fn emit_diagnostics(result: &workspace::UpResult) {
+    if result.legacy {
+        progress::emit(
+            Level::Warn,
+            format_args!(
+                "Legacy managed container has no creation fingerprint; compatibility could not be verified."
+            ),
+        );
+    }
+    for diagnostic in &result.diagnostics {
+        progress::emit(
+            Level::Warn,
+            format_args!(
+                "[{}] {}: {}",
+                diagnostic.code, diagnostic.path, diagnostic.message
+            ),
+        );
+    }
 }
 
 #[cfg(test)]

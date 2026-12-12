@@ -1,0 +1,4 @@
+{
+  "image": "base",
+  "capAdd": ["NET_RAW", "NET_ADMIN,NET_RAW"]
+}

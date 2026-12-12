@@ -30,13 +30,17 @@ pub(super) fn record_attempt<T>(
     run: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     let (result, timeline) = progress::capture_attempt(workspace, provider, operation, run);
+    save_or_warn(store, workspace, provider, &timeline);
+    result
+}
+
+pub(super) fn save_or_warn(store: &Store, workspace: &str, provider: &str, timeline: &Timeline) {
     if save_log(store, workspace, provider, timeline).is_err() {
         progress::emit(
             Level::Warn,
             format_args!("Could not save the local workspace log"),
         );
     }
-    result
 }
 
 fn log_directory(store: &Store, workspace: &str, create: bool) -> Result<PathBuf> {
@@ -63,7 +67,7 @@ fn log_directory(store: &Store, workspace: &str, create: bool) -> Result<PathBuf
     Ok(directory)
 }
 
-fn save_log(store: &Store, workspace: &str, provider: &str, timeline: Timeline) -> Result<()> {
+fn save_log(store: &Store, workspace: &str, provider: &str, timeline: &Timeline) -> Result<()> {
     let directory = log_directory(store, workspace, true)?;
     let destination = log_path(&directory, provider);
     let temporary = directory.join(format!(".log-{}", new_token()?));

@@ -30,3 +30,8 @@ spaces, and writes a marker. It also defines an image environment variable.
 The live tests exercise both frozen-lockfile and lockfile-free builds. The
 frozen-lockfile test generates a Dockerfile from the same pinned Alpine image
 and verifies the Dockerfile marker and the installed Feature in one container.
+
+The `feature-runtime` project installs a local Feature on the same pinned
+Alpine image. Its manifest requests `init` and the `no-new-privileges`
+security option, which need no client approval. The live test confirms that
+the created container runs with both.

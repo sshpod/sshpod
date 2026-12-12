@@ -1,6 +1,10 @@
 //! Observe provider runtime state and report the next setup operation.
 
-use super::{container_name, resolve_configured_target, source::checkout_path};
+use super::{
+    container, resolve_configured_target,
+    root::{CheckoutRoot, UnverifiedSubdir},
+    source::{AmbiguousCheckout, checkout_path},
+};
 use crate::{
     config::{Config, Hook, Store, WorkspaceTarget},
     podman,
@@ -33,6 +37,7 @@ pub(crate) struct WorkspaceStatus {
 }
 
 pub(crate) struct Status {
+    pub(crate) identity: SessionIdentity,
     pub(crate) provider: String,
     pub(crate) container: String,
     pub(crate) state: String,
@@ -45,6 +50,36 @@ pub(crate) struct Status {
     pub(crate) started_at: Option<Timestamp>,
     pub(crate) uptime_seconds: Option<i64>,
     pub(crate) health: Option<String>,
+    pub(crate) subdir: Option<String>,
+    pub(crate) subdir_error: Option<String>,
+    pub(crate) security_options: Option<Vec<&'static str>>,
+    pub(crate) observed_capability_additions: Option<Vec<&'static str>>,
+    pub(crate) network_mode: Option<&'static str>,
+    pub(crate) recorded_raw_run_args: Option<Vec<&'static str>>,
+    pub(crate) ports: PortStatus,
+}
+
+/// Requested mappings come from the loaded configuration; published ones are
+/// observed on the running container. Either is `None` when unavailable.
+#[derive(Default)]
+pub(crate) struct PortStatus {
+    pub(crate) requested: Option<Vec<String>>,
+    pub(crate) published: Option<Vec<podman::PortBinding>>,
+}
+
+#[derive(Default)]
+pub(crate) struct SessionIdentity {
+    pub(crate) user: Option<String>,
+    pub(crate) source: Option<&'static str>,
+    pub(crate) metadata: Option<&'static str>,
+    pub(crate) mapping: MappingStatus,
+}
+
+#[derive(Default, serde::Serialize)]
+pub(crate) struct MappingStatus {
+    pub(crate) recorded: Option<crate::identity::Mapping>,
+    pub(crate) observed: Option<String>,
+    pub(crate) mismatch: Option<bool>,
 }
 
 /// The next operation needed to finish workspace setup.
@@ -73,47 +108,52 @@ pub(crate) fn status(store: &Store, workspace: &str, provider: Option<&str>) -> 
     let config = store.load()?;
     let target = resolve_configured_target(&config, workspace, provider)?;
     let executor = Executor::new(&target.provider_name, &target.provider);
-    let container = container_name(workspace, &target.provider_name);
     let binding = config
         .workspaces
         .get(workspace)
         .and_then(|w| w.targets.get(&target.provider_name))
         .context("workspace target disappeared")?;
-    let (current, source, unreachable) =
-        match podman::managed_container(&executor, &container, workspace) {
-            Ok(current) => {
-                let source = match checkout_path(&executor, workspace, &target) {
-                    Ok(path) => path,
-                    Err(error) if error.is::<ProviderUnavailable>() => target.source.clone(),
-                    Err(error) => return Err(error),
-                };
-                (current, source, false)
-            }
-            Err(error) if error.is::<ProviderUnavailable>() => (None, target.source.clone(), true),
-            Err(error) => return Err(error),
-        };
-    let (observed, state) = if unreachable {
-        (ObservedState::Unreachable, "unreachable".to_owned())
-    } else {
-        let observed = observed_container(current.as_ref());
-        let state = current
-            .as_ref()
-            .map_or_else(|| "missing".to_owned(), |c| c.status.clone());
-        (observed, state)
+    let LiveStatus {
+        container,
+        state,
+        observed,
+        source,
+        runtime,
+        identity,
+        subdir_error,
+        ports,
+        started_at,
+        health,
+    } = match live_status(&executor, workspace, &target) {
+        Ok(status) => status,
+        // Without the provider, show the recorded name or the name an
+        // earlier release would have used.
+        Err(error) if error.is::<ProviderUnavailable>() => LiveStatus {
+            container: target.container_name.clone().unwrap_or_else(|| {
+                crate::naming::legacy_container_name(workspace, &target.provider_name)
+            }),
+            state: "unreachable".into(),
+            observed: ObservedState::Unreachable,
+            source: target.source.clone(),
+            runtime: podman::RuntimeObservation::default(),
+            identity: SessionIdentity::default(),
+            subdir_error: None,
+            ports: PortStatus::default(),
+            started_at: None,
+            health: None,
+        },
+        Err(error) => return Err(error),
     };
-    let running = current.filter(|c| c.status == "running");
-    let started_at = running.as_ref().and_then(|c| {
-        c.started_at
-            .as_deref()?
-            .parse::<Timestamp>()
-            .ok()
-            .filter(|time| *time > Timestamp::UNIX_EPOCH)
-    });
     let uptime_seconds = started_at.and_then(|start| {
         let now = Timestamp::now();
         (start <= now).then(|| (now - start).as_secs())
     });
     Ok(Status {
+        started_at,
+        uptime_seconds,
+        health,
+        identity,
+        subdir_error,
         provider: target.provider_name,
         container,
         state,
@@ -123,10 +163,203 @@ pub(crate) fn status(store: &Store, workspace: &str, provider: Option<&str>) -> 
         setup: SetupState::from_target(binding),
         pending_hook: binding.pending_hook,
         git_ref: target.git_ref,
-        started_at,
-        uptime_seconds,
-        health: running.and_then(|c| c.health),
+        subdir: target.subdir.map(String::from),
+        recorded_raw_run_args: runtime.recorded_raw_run_args,
+        ports,
+        network_mode: runtime
+            .network_mode
+            .map(podman::ObservedNetworkMode::as_str),
+        security_options: runtime.security_options.map(|options| {
+            options
+                .iter()
+                .map(|option| match option.as_str() {
+                    "label=disable" => "label=disable",
+                    "no-new-privileges" => "no-new-privileges",
+                    "seccomp=unconfined" => "seccomp=unconfined",
+                    "apparmor=unconfined" => "apparmor=unconfined",
+                    _ => "unexpected security option",
+                })
+                .collect()
+        }),
+        observed_capability_additions: runtime.cap_add.map(|capabilities| {
+            capabilities
+                .iter()
+                .map(|name| {
+                    crate::devcontainer::capability::Capability::parse(name).map_or(
+                        "unexpected capability",
+                        crate::devcontainer::capability::Capability::as_str,
+                    )
+                })
+                .collect()
+        }),
     })
+}
+
+struct LiveStatus {
+    container: String,
+    state: String,
+    observed: ObservedState,
+    source: String,
+    runtime: podman::RuntimeObservation,
+    identity: SessionIdentity,
+    subdir_error: Option<String>,
+    ports: PortStatus,
+    started_at: Option<Timestamp>,
+    health: Option<String>,
+}
+
+fn live_status(
+    executor: &Executor,
+    workspace: &str,
+    target: &super::ResolvedTarget,
+) -> Result<LiveStatus> {
+    let container::TargetContainer { name, current, .. } =
+        container::resolve(executor, workspace, target.name_record())?;
+    let observed = observed_container(current.as_ref());
+    let runtime = current
+        .as_ref()
+        .map(|container| podman::runtime_observation(executor, &container.id))
+        .transpose()?
+        .unwrap_or_default();
+    let checkout = match checkout_path(executor, workspace, target) {
+        Ok(root) => Some(root),
+        // An undecidable shared checkout, including one whose rival provider
+        // is unreachable, must not hide or misreport this target's container.
+        Err(error) if current.is_some() && error.is::<AmbiguousCheckout>() => None,
+        Err(error) => return Err(error),
+    };
+    let mut subdir_error = None;
+    let root = if let Some(checkout) = checkout.clone() {
+        match target.workspace_root(executor, checkout) {
+            Ok(root) => Some(root),
+            Err(error) if error.is::<ProviderUnavailable>() => return Err(error),
+            Err(error) => {
+                subdir_error = Some(format!("{error:#}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let project = match root {
+        Some(root) => status_project(executor, workspace, target, root, &mut subdir_error),
+        None => None,
+    };
+    let mut identity = SessionIdentity::default();
+    let ports = observe_ports(executor, target, current.as_ref(), project.as_ref());
+    if let Some(container) = &current {
+        if !target.is_compose {
+            identity.mapping.recorded.clone_from(&container.mapping);
+            identity.mapping.observed.clone_from(&runtime.userns_mode);
+            identity.mapping.mismatch = container
+                .mapping
+                .as_ref()
+                .zip(runtime.userns_mode.as_deref())
+                .and_then(|(record, mode)| record.mismatch(mode));
+        }
+        identity.metadata = if target.is_compose {
+            None
+        } else if container.image_metadata.is_some() {
+            Some("recorded")
+        } else {
+            Some("legacy")
+        };
+        if let Some(project) = &project {
+            let (user, origin) = crate::devcontainer::image_metadata::effective_user(
+                project.config().environment.remote_user.as_deref(),
+                container
+                    .image_metadata
+                    .as_deref()
+                    .filter(|_| !target.is_compose),
+            );
+            if identity
+                .mapping
+                .recorded
+                .as_ref()
+                .is_some_and(|m| m.automatic().is_some())
+            {
+                if let Ok(user) = super::mapping::session_user(
+                    project,
+                    container,
+                    false,
+                    workspace,
+                    executor.provider_name(),
+                ) {
+                    identity.user = user;
+                    identity.source = Some("automatic mapping");
+                }
+            } else {
+                identity.user = user.map(str::to_owned);
+                identity.source = Some(origin);
+            }
+        }
+    }
+    let (started_at, health) = running_observation(current.as_ref());
+    let state = current.map_or_else(|| "missing".to_owned(), |c| c.status);
+    let source = checkout.map_or_else(|| target.source.clone(), CheckoutRoot::into_string);
+    Ok(LiveStatus {
+        started_at,
+        health,
+        container: name,
+        state,
+        observed,
+        source,
+        runtime,
+        identity,
+        subdir_error,
+        ports,
+    })
+}
+
+fn running_observation(
+    current: Option<&podman::ManagedContainer>,
+) -> (Option<Timestamp>, Option<String>) {
+    let running = current.filter(|container| container.status == "running");
+    let started_at = running
+        .and_then(|container| container.started_at.as_deref())
+        .and_then(|value| value.parse::<Timestamp>().ok())
+        .filter(|time| *time > Timestamp::UNIX_EPOCH);
+    let health = running.and_then(|container| container.health.clone());
+    (started_at, health)
+}
+
+/// Read the project for the session identity. Reading verifies the
+/// subdirectory again and the configuration it holds; report that failure
+/// like the first resolution. Configuration load failures leave the
+/// independently observed container state intact.
+fn status_project(
+    executor: &Executor,
+    workspace: &str,
+    target: &super::ResolvedTarget,
+    root: super::root::WorkspaceRoot,
+    subdir_error: &mut Option<String>,
+) -> Option<super::Project> {
+    let devcontainer = target.devcontainer.as_deref();
+    match super::load_project(
+        executor,
+        root,
+        None,
+        devcontainer,
+        workspace,
+        super::selection::Prompt::Never,
+    ) {
+        Ok(project) => Some(project),
+        Err(error) if error.is::<UnverifiedSubdir>() => {
+            *subdir_error = Some(format!("{error:#}"));
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+/// The canonical spellings the configuration requests, also for `check`.
+pub(super) fn requested_ports(runtime: &super::project::RuntimeState) -> Option<Vec<String>> {
+    let ports = match runtime {
+        super::project::RuntimeState::Resolved(options) => options.published_ports(),
+        super::project::RuntimeState::Pending(template) => template.published_ports(),
+        super::project::RuntimeState::Invalid(_) => return None,
+    };
+    Some(ports.iter().map(ToString::to_string).collect())
 }
 
 pub(crate) fn list(store: &Store) -> Result<Vec<WorkspaceStatus>> {
@@ -135,7 +368,7 @@ pub(crate) fn list(store: &Store) -> Result<Vec<WorkspaceStatus>> {
     for (workspace_name, workspace) in &config.workspaces {
         let mut targets = Vec::new();
         for (provider_name, target) in &workspace.targets {
-            let state = observe_target(&config, workspace_name, provider_name);
+            let state = observe_target(&config, workspace_name, provider_name, target);
             targets.push(TargetStatus {
                 provider: provider_name.clone(),
                 state,
@@ -151,17 +384,25 @@ pub(crate) fn list(store: &Store) -> Result<Vec<WorkspaceStatus>> {
     Ok(workspaces)
 }
 
-fn observe_target(config: &Config, workspace: &str, provider_name: &str) -> ObservedState {
-    let Some(provider) = config.providers.get(provider_name) else {
+fn observe_target(
+    config: &Config,
+    workspace: &str,
+    provider_name: &str,
+    binding: &WorkspaceTarget,
+) -> ObservedState {
+    let Some(provider) = config.provider(provider_name) else {
         return ObservedState::Error;
     };
     let executor = Executor::new(provider_name, provider);
-    match podman::managed_container(
-        &executor,
-        &container_name(workspace, provider_name),
-        workspace,
-    ) {
-        Ok(container) => observed_container(container.as_ref()),
+    if let Err(error) = podman::check_available(&executor) {
+        return if error.is::<ProviderUnavailable>() {
+            ObservedState::Unreachable
+        } else {
+            ObservedState::Error
+        };
+    }
+    match container::resolve(&executor, workspace, binding.into()) {
+        Ok(container) => observed_container(container.current.as_ref()),
         Err(error) if error.is::<ProviderUnavailable>() => ObservedState::Unreachable,
         Err(_) => ObservedState::Error,
     }
@@ -174,4 +415,35 @@ fn observed_container(container: Option<&podman::ManagedContainer>) -> ObservedS
         Some(_) => ObservedState::Error,
         None => ObservedState::Missing,
     }
+}
+
+fn observe_ports(
+    executor: &Executor,
+    target: &super::ResolvedTarget,
+    current: Option<&podman::ManagedContainer>,
+    project: Option<&super::Project>,
+) -> PortStatus {
+    // Compose rejects appPort, so it requests nothing sshpod publishes.
+    let mut ports = PortStatus {
+        requested: project
+            .filter(|project| {
+                !matches!(
+                    project.config().source,
+                    crate::devcontainer::ContainerSource::Compose(_)
+                )
+            })
+            .and_then(|project| requested_ports(project.runtime())),
+        published: None,
+    };
+    if let Some(container) = current {
+        // A separate bounded query: its failure leaves every other field.
+        // Compose mappings are not observed: on a Podman machine guest the
+        // engine drops their stored loopback address, so the reported
+        // scope would be wrong.
+        let compose = target.is_compose || container.compose_project.is_some();
+        ports.published = (container.status == "running" && !compose)
+            .then(|| podman::published_ports(executor, &container.id))
+            .flatten();
+    }
+    ports
 }

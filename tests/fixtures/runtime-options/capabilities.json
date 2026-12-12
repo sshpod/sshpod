@@ -1,0 +1,5 @@
+{
+  "image": "base",
+  "capAdd": ["cap_net_raw", "CHOWN"],
+  "runArgs": ["--cap-add=NET_RAW", "--cap-add", "cap_chown"]
+}

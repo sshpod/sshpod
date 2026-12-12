@@ -1,0 +1,5 @@
+{
+  "image": "base",
+  "securityOpt": ["label=disable", "no-new-privileges"],
+  "runArgs": ["--security-opt=seccomp=unconfined", "--security-opt", "apparmor=unconfined", "--security-opt=label=disable"]
+}

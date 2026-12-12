@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
     config::Store,
+    podman::RelayNetworkError,
     provider::{probe, validate_name},
     workspace,
 };
@@ -106,10 +107,43 @@ pub fn execute_checked(
         .context("verify workspace SSH server and relay")?;
         match outcome {
             probe::ProbeOutput::Matched => {}
-            probe::ProbeOutput::TimedOut(_) => bail!("workspace SSH relay check timed out"),
-            probe::ProbeOutput::Completed(..) => bail!(
-                "workspace relay did not receive an SSH identification line; check the daemon, port and relay tools"
-            ),
+            probe::ProbeOutput::TimedOut(_, _) => bail!("workspace SSH relay check timed out"),
+            probe::ProbeOutput::Exceeded(_) => {
+                bail!("workspace SSH relay check returned too much output")
+            }
+            probe::ProbeOutput::Completed(_, _, diagnostics) => {
+                // Preserve typed guard errors, then report one bounded child
+                // error. Stderr must never be accepted as an SSH banner.
+                for error in [
+                    RelayNetworkError::Unavailable,
+                    RelayNetworkError::LocalHost,
+                    RelayNetworkError::RemoteHost,
+                    RelayNetworkError::Shared,
+                ] {
+                    let expected = format!("Error: {error}");
+                    if diagnostics.lines().any(|line| line == expected) {
+                        return Err(error.into());
+                    }
+                }
+                if let Some(line) = diagnostics
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Error: "))
+                {
+                    let mut error = String::new();
+                    for character in line.chars() {
+                        let escaped = character.escape_debug();
+                        let length: usize = escaped.clone().map(char::len_utf8).sum();
+                        if error.len() + length > 512 {
+                            break;
+                        }
+                        error.extend(escaped);
+                    }
+                    bail!("{error}");
+                }
+                bail!(
+                    "workspace relay did not receive an SSH identification line; check the daemon, port and relay tools"
+                );
+            }
         }
     }
     let quoted = quote_executable(path);
@@ -188,7 +222,7 @@ pub fn proxy_checked(
         "sshpod-ssh-proxy".into(),
         port.to_string(),
     ];
-    workspace::open_relay(&store, workspace, provider, &command, check)
+    workspace::enter_ssh_relay(&store, workspace, provider, &command, check)
 }
 
 #[cfg(test)]

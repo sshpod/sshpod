@@ -1,0 +1,4 @@
+{
+  "image": "alpine",
+  "runArgs": ["--hostname", "workspace"]
+}

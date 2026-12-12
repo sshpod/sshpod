@@ -1,0 +1,6 @@
+{
+  "image": "alpine",
+  "mounts": [
+    {"type": "volume", "target": "/data", "readonly": false}
+  ]
+}

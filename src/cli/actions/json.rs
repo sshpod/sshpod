@@ -88,11 +88,23 @@ fn status(name: &str, provider: Option<&str>) -> Result<Value> {
         "source": display_source(&state.source),
         "devcontainer": state.devcontainer,
         "git_ref": state.git_ref,
+        "subdir": state.subdir,
+        "subdir_error": state.subdir_error,
         "pending_hook": state.pending_hook.map(crate::config::Hook::name),
         "setup": setup,
         "started_at": state.started_at.map(|time| time.to_string()),
         "uptime_seconds": state.uptime_seconds,
         "health": state.health,
+        "security_options": state.security_options,
+        "observed_capability_additions": state.observed_capability_additions,
+        "network_mode": state.network_mode,
+        "recorded_raw_run_args": state.recorded_raw_run_args,
+        "requested_ports": state.ports.requested,
+        "published_ports": state.ports.published,
+        "remote_user": state.identity.user,
+        "user_mapping": state.identity.mapping,
+        "remote_user_source": state.identity.source,
+        "image_metadata": state.identity.metadata.unwrap_or("unavailable"),
     }))
 }
 
@@ -105,9 +117,10 @@ fn providers() -> Result<Value> {
             .map(|(name, provider)| {
                 json!({
                     "name": name,
-                    "type": provider.kind(),
-                    "host": provider.host(),
-                    "podman": provider.podman(),
+                    "type": provider.transport.kind(),
+                    "host": provider.transport.host(),
+                    "podman": provider.transport.podman(),
+                    "allow": provider.allow,
                     "default": config.default_provider.as_deref() == Some(name),
                 })
             })

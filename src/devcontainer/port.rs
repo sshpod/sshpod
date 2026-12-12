@@ -1,5 +1,10 @@
+use std::fmt;
+
 use indexmap::IndexMap;
-use serde::Deserialize;
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, EnumAccess, VariantAccess, Visitor},
+};
 use serde_json::Value;
 
 /// Forwarding declarations before port syntax and ranges are validated.
@@ -27,13 +32,119 @@ pub enum ForwardPort {
 }
 
 /// A request for the container engine to publish a port.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
-#[serde(untagged)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AppPort {
-    /// A numeric container port as represented in the source JSON.
-    Number(serde_json::Number),
+    /// A numeric container port as written in the source JSON.
+    Number(PortNumber),
     /// A publish declaration written in the schema’s string form.
     String(String),
+}
+
+/// A numeric `appPort` entry as its JSON literal. The schema types these as
+/// integers, which only the literal decides: a machine number has already
+/// rounded `80.000000000000001` to 80, and cannot hold `1e309` at all.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PortNumber {
+    literal: String,
+    integral: bool,
+}
+
+impl PortNumber {
+    fn from_literal(literal: String) -> Self {
+        Self {
+            integral: super::app_port::integral_literal(&literal),
+            literal,
+        }
+    }
+
+    /// The number as written.
+    #[must_use]
+    pub fn literal(&self) -> &str {
+        &self.literal
+    }
+
+    /// Whether the literal denotes an integer once any exponent is applied,
+    /// as the schema requires; `8080.0` does, `8080.5` does not.
+    #[must_use]
+    pub const fn is_integral(&self) -> bool {
+        self.integral
+    }
+
+    /// The value of a literal written as plain decimal digits that fit a
+    /// `u64`, without sign, fraction, or exponent.
+    #[must_use]
+    pub fn as_u64(&self) -> Option<u64> {
+        self.literal
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| self.literal.parse().ok())
+            .flatten()
+    }
+}
+
+impl fmt::Display for PortNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.literal)
+    }
+}
+
+/// Reads an `appPort` entry, asking the Dev Container parser for a number's
+/// literal; other deserializers supply machine numbers, written back in
+/// their shortest form.
+pub(super) struct AppPortVisitor;
+
+impl<'de> Visitor<'de> for AppPortVisitor {
+    type Value = AppPort;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a port number or a string")
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<AppPort, E> {
+        Ok(AppPort::Number(PortNumber::from_literal(value.to_string())))
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<AppPort, E> {
+        Ok(AppPort::Number(PortNumber::from_literal(value.to_string())))
+    }
+
+    fn visit_f64<E: de::Error>(self, value: f64) -> Result<AppPort, E> {
+        serde_json::Number::from_f64(value)
+            .map(|number| AppPort::Number(PortNumber::from_literal(number.to_string())))
+            .ok_or_else(|| E::custom("port numbers must be finite"))
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<AppPort, E> {
+        Ok(AppPort::String(value.to_owned()))
+    }
+
+    fn visit_string<E: de::Error>(self, value: String) -> Result<AppPort, E> {
+        Ok(AppPort::String(value))
+    }
+
+    fn visit_enum<A: EnumAccess<'de>>(self, value: A) -> Result<AppPort, A::Error> {
+        literal_number(value).map(AppPort::Number)
+    }
+
+    fn visit_newtype_struct<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<AppPort, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+/// The number the JSONC parser delivers through its private enum signal.
+pub(super) fn literal_number<'de, A: EnumAccess<'de>>(value: A) -> Result<PortNumber, A::Error> {
+    let (literal, variant) = value.variant::<String>()?;
+    variant.unit_variant()?;
+    Ok(PortNumber::from_literal(literal))
+}
+
+impl<'de> Deserialize<'de> for AppPort {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_newtype_struct(super::jsonc::NUMBER_LITERAL, AppPortVisitor)
+    }
 }
 
 /// The URL protocol suggested to clients of a forwarded port.

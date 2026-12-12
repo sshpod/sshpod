@@ -2,17 +2,20 @@
 
 use anyhow::{Context, Result, ensure};
 
-use super::{container_name, project::load_session_project, resolve_configured_target};
+use super::{
+    checkout_path, container, load_project,
+    runtime_policy::{ApprovalCommand, RuntimeApproval},
+    selection::Prompt,
+};
 use crate::{
-    config::Store,
+    config::{AllowList, Store},
     podman,
     provider::{Executor, Provider, validate_name, validate_network_git_source},
 };
 
 pub(crate) fn pull(store: &Store, workspace: &str, provider: Option<&str>) -> Result<()> {
     validate_name(workspace, "workspace")?;
-    let settings = store.load()?;
-    let target = resolve_configured_target(&settings, workspace, provider)?;
+    let (_guards, settings, target) = super::guard_configured_target(store, workspace, provider)?;
     ensure!(
         matches!(target.provider, Provider::Ssh { .. }),
         "sshpod pull requires an SSH workspace; run Git directly in a local checkout"
@@ -21,8 +24,9 @@ pub(crate) fn pull(store: &Store, workspace: &str, provider: Option<&str>) -> Re
         .context("sshpod pull requires a workspace cloned from a Git URL")?;
     super::rebuild::require_idle(&settings, workspace, &target.provider_name)?;
     let executor = Executor::new(&target.provider_name, &target.provider);
-    let name = container_name(workspace, &target.provider_name);
-    let container = podman::managed_container(&executor, &name, workspace)?
+    let container::TargetContainer { name, current, .. } =
+        container::resolve(&executor, workspace, target.name_record())?;
+    let container = current
         .with_context(|| format!("workspace container {name} is missing; run sshpod up first"))?;
     ensure!(
         container.status == "running",
@@ -30,20 +34,52 @@ pub(crate) fn pull(store: &Store, workspace: &str, provider: Option<&str>) -> Re
         container.status
     );
 
-    let project = load_session_project(&executor, &target, workspace)?;
-    let source = project.root();
-    let destination = podman::checkout_mount(&executor, &container.id, &source)?;
+    let checkout = checkout_path(&executor, workspace, &target)?;
+    let root = target.workspace_root(&executor, checkout.clone())?;
+    let project = load_project(
+        &executor,
+        root,
+        None,
+        target.devcontainer.as_deref(),
+        workspace,
+        Prompt::Never,
+    )?;
+    let approval = RuntimeApproval::for_provider(
+        &settings,
+        store,
+        &target.provider_name,
+        &AllowList::new(),
+        ApprovalCommand::Pull,
+    )?;
+    let options = super::runtime::authorize_runtime(&project, &approval, &target.provider_name)?;
+    let options = if let Some(features) = &container.feature_runtime {
+        super::runtime::authorize_features(&approval, &options, features, &target.provider_name)?
+            .unwrap_or(options)
+    } else {
+        options
+    };
+    super::publish::check_running(&executor, &options, &container.id, workspace)?;
+    let source = project.root()?;
+    // Pull updates the whole Git checkout, even when configuration is selected
+    // from a subdirectory. A subdirectory-only mount cannot expose its .git.
+    let destination = podman::checkout_mount(&executor, &container.id, checkout.as_str())?;
     let config = project.config();
-    let user = config.environment.remote_user.as_deref();
+    let user = super::mapping::session_user(
+        &project,
+        &container,
+        target.is_compose,
+        workspace,
+        &target.provider_name,
+    )?;
     let folder = match container.folder {
         Some(folder) => folder,
-        None => super::substituted_workspace_folder(&executor, config, &source, workspace)?,
+        None => super::substituted_workspace_folder(&executor, config, source, workspace)?,
     };
     let environment = super::resolved_remote_environment(
         &executor,
         &container.id,
         &config.environment.remote,
-        &source,
+        source,
         &folder,
         workspace,
     )?;
@@ -51,7 +87,7 @@ pub(crate) fn pull(store: &Store, workspace: &str, provider: Option<&str>) -> Re
         &executor,
         &container.id,
         &destination,
-        user,
+        user.as_deref(),
         &environment,
         "/bin/sh",
         &[

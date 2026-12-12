@@ -1,0 +1,6 @@
+{
+  "image": "alpine",
+  "mounts": [
+    {"type": "bind", "source": "/host/path", "target": "/data", "readonly": "true"}
+  ]
+}

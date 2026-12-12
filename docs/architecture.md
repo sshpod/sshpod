@@ -27,8 +27,18 @@ Lifecycle argument arrays retain their argument boundaries.
 
 `src/config/model.rs` defines the YAML schema, including provider bindings and
 workspace checkpoints. `src/config/store.rs` resolves the XDG path and owns
-locking and atomic replacement. A lifecycle mutation holds the configuration
-lock from the initial read through its final checkpoint.
+atomic replacement. `Store::commit` is the only write path: it takes the
+configuration lock, loads the file fresh, applies one patch, validates, and
+replaces the file. The patches in `src/config/commit.rs` replace or remove only
+the operation's own target, so a writer never saves a stale snapshot.
+
+`src/config/lock.rs` owns the advisory locks. A lifecycle operation holds its
+target lock exclusively and its provider lock shared from the first locked read
+through its final checkpoint. Provider deletion takes the provider lock
+exclusively. Locks are taken in the order target, provider, configuration, and
+nothing takes a target or provider lock while holding the configuration lock.
+Provider prompts run before any lock; the selection is checked again against a
+fresh read once the guards are held.
 
 New target metadata is written in `targetOptions` so older sshpod releases can
 read the original workspace bindings. An older release can discard sections it

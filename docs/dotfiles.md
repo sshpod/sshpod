@@ -23,8 +23,12 @@ settings with `targetOptions.<workspace>.<provider>.inheritDotfiles: true`.
 
 sshpod clones the repository to `~/.local/share/sshpod/dotfiles` inside the
 container and runs the script from there as the session user. It runs after
-`postCreateCommand` and before `postStartCommand`. Fix an installer failure
-and rerun `up` to resume. A clone is published only after Git completes.
+`postCreateCommand` and before `postStartCommand`. Unless `userEnvProbe` is
+`none`, sshpod probes the user environment again after the installer, so
+`postStartCommand` and `postAttachCommand` see `PATH` entries and variables
+from startup files it installed. See
+[the user environment probe](session-environment.md#user-environment-probe).
+Fix an installer failure and rerun `up` to resume. A clone is published only after Git completes.
 Incomplete checkouts from previous builds are preserved under a sibling
 `dotfiles.incomplete.*` directory before retrying. Keep the installer idempotent
 if it can fail partway through. Use a repository you trust to run as that user.

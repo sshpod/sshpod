@@ -1,0 +1,14 @@
+{
+  "image": "base",
+  "runArgs": [
+    "--init",
+    "--shm-size=1G",
+    "--memory=6m",
+    "--memory-reservation=6291456",
+    "--cpus=0.001",
+    "--pids-limit=4194304",
+    "--ulimit=nofile=1:1048576",
+    "--ulimit=nproc=1:2",
+    "--hostname=Builder.example"
+  ]
+}

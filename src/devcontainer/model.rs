@@ -7,12 +7,13 @@ use std::{
 };
 
 use indexmap::IndexMap;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error as _};
 use serde_json::Value;
 
 use super::{
     command::LifecycleCommand,
     error::Diagnostic,
+    host_requirements::{HostRequirements, RawHostRequirements},
     mount::{Mount, RawMount},
     port::{AppPort, ForwardPort, PortAttributes, RawForwardPort},
 };
@@ -34,6 +35,21 @@ impl<T> OneOrMany<T> {
             Self::One(value) => vec![value],
             Self::Many(values) => values,
         }
+    }
+
+    /// Borrow the values in order without changing the spelling's form.
+    pub fn as_slice(&self) -> &[T] {
+        match self {
+            Self::One(value) => std::slice::from_ref(value),
+            Self::Many(values) => values,
+        }
+    }
+}
+
+impl<T> Default for OneOrMany<T> {
+    /// An empty array, the meaning of an omitted list property.
+    fn default() -> Self {
+        Self::Many(Vec::new())
     }
 }
 
@@ -120,6 +136,30 @@ pub enum WaitFor {
     PostStart,
 }
 
+impl WaitFor {
+    /// The schema spelling of this lifecycle stage.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Initialize => "initializeCommand",
+            Self::OnCreate => "onCreateCommand",
+            Self::UpdateContent => "updateContentCommand",
+            Self::PostCreate => "postCreateCommand",
+            Self::PostStart => "postStartCommand",
+        }
+    }
+}
+
+/// Deserialize a present `waitFor`, rejecting the `null` the schema does not
+/// allow; `#[serde(default)]` keeps an omitted property as `None`.
+fn deserialize_wait_for<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<WaitFor>, D::Error> {
+    Option::<WaitFor>::deserialize(deserializer)?
+        .map(Some)
+        .ok_or_else(|| D::Error::custom("waitFor must name a lifecycle command, not null"))
+}
+
 /// How an implementation should discover the user’s shell environment.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 pub enum UserEnvProbe {
@@ -137,44 +177,116 @@ pub enum UserEnvProbe {
     InteractiveShell,
 }
 
-/// GPU requirements in one of the forms accepted by the schema.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(untagged)]
-pub enum GpuRequirement {
-    /// An explicit GPU requirement flag.
-    Boolean(bool),
-    /// A GPU vendor or model expression.
-    Name(String),
-    /// Minimum GPU capacity with separate fields.
-    Detailed(GpuDetails),
+impl UserEnvProbe {
+    /// The schema spelling of this probe mode.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::LoginShell => "loginShell",
+            Self::LoginInteractiveShell => "loginInteractiveShell",
+            Self::InteractiveShell => "interactiveShell",
+        }
+    }
 }
 
-/// Minimum GPU capacity requested in the expanded form.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct GpuDetails {
-    /// Requested minimum number of GPU cores.
-    pub cores: Option<u64>,
-    /// Requested minimum memory as a schema size string.
-    pub memory: Option<String>,
-    /// Unrecognized properties retained for validation or diagnostics.
-    #[serde(flatten)]
-    pub extra: IndexMap<String, Value>,
+/// Deserialize a present `userEnvProbe`, rejecting the `null` the schema does
+/// not allow; `#[serde(default)]` keeps an omitted property as `None`.
+fn deserialize_user_env_probe<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<UserEnvProbe>, D::Error> {
+    Option::<UserEnvProbe>::deserialize(deserializer)?
+        .map(Some)
+        .ok_or_else(|| D::Error::custom("userEnvProbe must name a probe mode, not null"))
 }
 
-/// Provider capacity requested by the project.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct HostRequirements {
-    /// Requested minimum number of host CPUs.
-    pub cpus: Option<u64>,
-    /// Requested minimum memory as a schema size string.
-    pub memory: Option<String>,
-    /// Requested minimum storage as a schema size string.
-    pub storage: Option<String>,
-    /// Requested GPU availability or capacity.
-    pub gpu: Option<GpuRequirement>,
-    /// Unrecognized properties retained for validation or diagnostics.
-    #[serde(flatten)]
-    pub extra: IndexMap<String, Value>,
+/// Deserialize a present `appPort`, rejecting the `null` the schema does not
+/// allow with the JSON pointer of the offending value; `#[serde(default)]`
+/// keeps an omitted property as `None`. Numbers are read as their literals
+/// when the parser provides them.
+fn deserialize_app_port<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<OneOrMany<AppPort>>, D::Error> {
+    use serde::de::{EnumAccess, Error, SeqAccess, Visitor};
+
+    use super::port::{AppPortVisitor, literal_number};
+
+    struct Ports;
+
+    impl<'de> Visitor<'de> for Ports {
+        type Value = OneOrMany<AppPort>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a port number, a string, or an array of them")
+        }
+
+        fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+            AppPortVisitor.visit_u64(value).map(OneOrMany::One)
+        }
+
+        fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
+            AppPortVisitor.visit_i64(value).map(OneOrMany::One)
+        }
+
+        fn visit_f64<E: Error>(self, value: f64) -> Result<Self::Value, E> {
+            AppPortVisitor
+                .visit_f64(value)
+                .map(OneOrMany::One)
+                .map_err(|error: E| E::custom(format!("/appPort: {error}")))
+        }
+
+        fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+            Ok(OneOrMany::One(AppPort::String(value.to_owned())))
+        }
+
+        fn visit_string<E: Error>(self, value: String) -> Result<Self::Value, E> {
+            Ok(OneOrMany::One(AppPort::String(value)))
+        }
+
+        fn visit_enum<A: EnumAccess<'de>>(self, value: A) -> Result<Self::Value, A::Error> {
+            literal_number(value).map(|number| OneOrMany::One(AppPort::Number(number)))
+        }
+
+        fn visit_newtype_struct<N: Deserializer<'de>>(
+            self,
+            deserializer: N,
+        ) -> Result<Self::Value, N::Error> {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+            Err(E::custom(
+                "/appPort: appPort must be a port number, a string, or an array, not null",
+            ))
+        }
+
+        fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
+            self.visit_unit()
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut entries: A) -> Result<Self::Value, A::Error> {
+            let mut ports = Vec::new();
+            loop {
+                let index = ports.len();
+                let entry = entries
+                    .next_element::<Option<AppPort>>()
+                    .map_err(|error| A::Error::custom(format!("/appPort/{index}: {error}")))?;
+                match entry {
+                    None => return Ok(OneOrMany::Many(ports)),
+                    Some(Some(port)) => ports.push(port),
+                    Some(None) => {
+                        return Err(A::Error::custom(format!(
+                            "/appPort/{index}: an appPort entry must be a port number or a string, not null"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    deserializer
+        .deserialize_newtype_struct(super::jsonc::NUMBER_LITERAL, Ports)
+        .map(Some)
 }
 
 /// Documentation for a secret the project expects. The value is supplied separately.
@@ -255,6 +367,7 @@ pub struct RawDevContainer {
     #[serde(rename = "updateRemoteUserUID")]
     pub update_remote_user_uid: Option<bool>,
     /// Shell mode requested for probing the user environment.
+    #[serde(default, deserialize_with = "deserialize_user_env_probe")]
     pub user_env_probe: Option<UserEnvProbe>,
 
     /// Ports the project requests to forward to the client.
@@ -265,7 +378,9 @@ pub struct RawDevContainer {
     pub ports_attributes: IndexMap<String, PortAttributes>,
     /// Fallback forwarding settings for unmatched ports.
     pub other_ports_attributes: Option<PortAttributes>,
-    /// Ports the project asks the container engine to publish.
+    /// Ports the project asks the container engine to publish. An explicit
+    /// `null` is rejected.
+    #[serde(default, deserialize_with = "deserialize_app_port")]
     pub app_port: Option<OneOrMany<AppPort>>,
 
     /// Command to run on the provider host before container setup.
@@ -281,6 +396,7 @@ pub struct RawDevContainer {
     /// In-container hook when a client attaches.
     pub post_attach_command: Option<LifecycleCommand>,
     /// Lifecycle stage the client is expected to await before attaching.
+    #[serde(default, deserialize_with = "deserialize_wait_for")]
     pub wait_for: Option<WaitFor>,
 
     /// Feature configuration retained in declaration order.
@@ -289,8 +405,12 @@ pub struct RawDevContainer {
     /// Feature references with explicit install-order precedence.
     #[serde(default)]
     pub override_feature_install_order: Vec<String>,
-    /// Capacity requirements for the provider host.
-    pub host_requirements: Option<HostRequirements>,
+    /// Capacity requirements for the provider host. An explicit `null` is rejected.
+    #[serde(
+        default,
+        deserialize_with = "super::host_requirements::deserialize_present"
+    )]
+    pub host_requirements: Option<RawHostRequirements>,
     /// Opaque settings keyed by the consuming editor or tool.
     #[serde(default)]
     pub customizations: IndexMap<String, Value>,
@@ -384,7 +504,8 @@ pub struct WorkspaceConfig {
     pub folder: Option<String>,
     /// An explicit replacement for the default workspace mount.
     pub mount: Option<String>,
-    /// Additional mounts requested by the project.
+    /// Additional mounts requested by the project, including the sshpod
+    /// boolean `readonly` extension on bind objects.
     pub mounts: Vec<Mount>,
 }
 
@@ -414,8 +535,10 @@ pub struct PortsConfig {
     pub attributes: IndexMap<String, PortAttributes>,
     /// Fallback forwarding settings for unmatched ports.
     pub other_attributes: Option<PortAttributes>,
-    /// Ports the project asks the container engine to publish.
-    pub app: Vec<AppPort>,
+    /// Ports the project asks the container engine to publish, keeping the
+    /// single-value or array spelling so diagnostics name `/appPort` or
+    /// `/appPort/<index>`. Omission is an empty array.
+    pub app: OneOrMany<AppPort>,
 }
 
 /// Commands grouped by when and where an implementation runs them.
@@ -491,7 +614,7 @@ pub struct NormalizedDevContainer {
     pub lifecycle: LifecycleConfig,
     /// Feature configuration retained in declaration order.
     pub features: FeaturesConfig,
-    /// Capacity requirements for the provider host.
+    /// Advisory capacity requirements for the provider host.
     pub host_requirements: Option<HostRequirements>,
     /// Project metadata and preserved extensions.
     pub metadata: MetadataConfig,

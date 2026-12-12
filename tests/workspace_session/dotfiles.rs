@@ -8,6 +8,15 @@ use super::{Fixture, fixture_git, script};
 
 #[test]
 fn retries_personal_installer_without_repeating_creation_hooks() -> Result<()> {
+    retry_installer(r#"[false,"5.6.0"]"#, "installer")
+}
+
+#[test]
+fn personal_installer_runs_as_the_recorded_numeric_user() -> Result<()> {
+    retry_installer(r#"[true,"5.6.0"]"#, "123:456")
+}
+
+fn retry_installer(info: &str, user: &str) -> Result<()> {
     let f = Fixture::new()?;
     f.configure_linux_move()?;
     script(
@@ -15,11 +24,12 @@ fn retries_personal_installer_without_repeating_creation_hooks() -> Result<()> {
         include_str!("../fixtures/podman-lifecycle.sh"),
     )?;
     let repo = f.0.join("personal");
+    fs::write(f.0.join("passwd"), "installer:x:123:456::/:/bin/sh\n")?;
     fs::create_dir(&repo)?;
     fixture_git(&repo, &["init", "-q"])?;
     fs::write(
         repo.join("bootstrap.sh"),
-        "printf 'dotfiles\\n' >> \"$HOME/trace\"\ntest -f \"$HOME/ready\"\n",
+        "printf 'dotfiles %s\\n' \"$FIXTURE_USER\" >> \"$HOME/trace\"\ntest -f \"$HOME/ready\"\n",
     )?;
     fixture_git(&repo, &["add", "bootstrap.sh"])?;
     fixture_git(
@@ -49,6 +59,8 @@ fn retries_personal_installer_without_repeating_creation_hooks() -> Result<()> {
     fs::write(incomplete.join("incomplete-marker"), "preserve")?;
     let up = || {
         f.command("local")
+            .env("MAPPING_INFO", info)
+            .env("IMAGE_LABEL", r#""{\"remoteUser\":\"installer\"}""#)
             .env("GIT_CONFIG_COUNT", "1")
             .env(
                 "GIT_CONFIG_KEY_0",
@@ -61,6 +73,7 @@ fn retries_personal_installer_without_repeating_creation_hooks() -> Result<()> {
     let failed = up()?;
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("dotfiles installer failed"));
+    assert!(fs::read_to_string(f.0.join("exec-args"))?.contains(&format!("--user\n{user}\n")));
     assert!(fs::read_to_string(&settings)?.contains("dotfilesPending: true"));
     assert!(incomplete.join("bootstrap.sh").is_file());
     let incomplete_backups =
@@ -81,7 +94,13 @@ fn retries_personal_installer_without_repeating_creation_hooks() -> Result<()> {
     }
     assert_eq!(
         fs::read_to_string(f.0.join("trace"))?,
-        "project\ndotfiles\ndotfiles\nstart\n"
+        format!("project\ndotfiles {user}\ndotfiles {user}\nstart\n")
+    );
+    // Before postCreateCommand, before the retried installer, and again
+    // after it for postStartCommand; the ready target runs no hook.
+    assert_eq!(
+        fs::read_to_string(f.0.join("user-env-probes"))?,
+        "probe\n".repeat(3)
     );
     assert!(!fs::read_to_string(&settings)?.contains("pendingHook"));
     Ok(())

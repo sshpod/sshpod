@@ -9,7 +9,13 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{Project, join_path};
-use crate::provider::Executor;
+use crate::{
+    devcontainer::{
+        feature_metadata::{FeatureManifest, FeatureRuntime, MANIFEST_LIMIT, feature_name},
+        image_metadata::ImageMetadata,
+    },
+    provider::Executor,
+};
 
 #[derive(Serialize)]
 pub(super) struct FeaturePlan<'a> {
@@ -24,6 +30,13 @@ pub(super) struct FeaturePlan<'a> {
     directory: String,
     #[serde(skip)]
     lock_path: String,
+}
+
+/// The image with Features installed and what its Feature entries request.
+pub(super) struct BuiltFeatures {
+    pub(super) id: String,
+    pub(super) process_user: String,
+    pub(super) runtime: FeatureRuntime,
 }
 
 #[derive(Serialize)]
@@ -43,6 +56,8 @@ struct BuildConfig<'a> {
 // file names, contents and modes. Pass paths as argv even across an SSH shell.
 const HASH_TREE: &str = r#"set -eu -o pipefail
 test ! -L "$1" && test ! -L "$2" || { echo "symlinked Feature root" >&2; exit 1; }
+test -e "$1" || { echo '.devcontainer does not exist' >&2; exit 1; }
+test -e "$2" || { echo 'local Feature directory does not exist' >&2; exit 1; }
 root=$(realpath -e -- "$1")
 dir=$(realpath -e -- "$2")
 case "$dir/" in "$root/"?*/) ;; *) echo 'local Feature must be beneath .devcontainer' >&2; exit 1;; esac
@@ -90,22 +105,18 @@ impl<'a> FeaturePlan<'a> {
         if config.features.declarations.is_empty() {
             return Ok(None);
         }
-        let directory = project.config_directory();
-        let workspace = project.root();
-        let feature_root = join_path(&workspace, ".devcontainer");
-        let mut declarations = IndexMap::new();
+        let directory = project.config_directory()?;
+        let workspace = project.root()?;
+        let feature_root = join_path(workspace, ".devcontainer");
+        let declarations = configured_declarations(config, &substitute)?;
         let mut local_inputs = BTreeMap::new();
         for feature in &config.features.declarations {
             let reference = feature.reference.as_str();
-            validate_reference(reference)?;
             if reference.starts_with("./") {
-                let src = join_path(&directory, reference);
+                let src = join_path(directory, reference);
                 let digest = hash_tree(executor, &feature_root, &src)?;
                 local_inputs.insert(reference.to_owned(), digest);
             }
-            let mut options = feature.options.clone();
-            substitute_options(&mut options, &substitute)?;
-            declarations.insert(reference, options);
         }
         let lock_name = if Path::new(project.config_path())
             .file_name()
@@ -115,7 +126,7 @@ impl<'a> FeaturePlan<'a> {
         } else {
             "devcontainer-lock.json"
         };
-        let lock_path = join_path(&directory, lock_name);
+        let lock_path = join_path(directory, lock_name);
         let lock = executor.run("sh", &["-ec".into(),
             r#"if [ -e "$1" ] || [ -L "$1" ]; then test -f "$1" && test ! -L "$1" && sha256sum < "$1"; fi"#.into(),
             "sh".into(), lock_path.clone()])?;
@@ -156,12 +167,17 @@ impl<'a> FeaturePlan<'a> {
             container_user,
             local_inputs,
             lock_digest,
-            directory,
+            directory: directory.to_owned(),
             lock_path,
         }))
     }
 
-    pub(super) fn build(&self, executor: &Executor, image: &str) -> Result<String> {
+    pub(super) fn build(
+        &self,
+        executor: &Executor,
+        image: &str,
+        base: &ImageMetadata,
+    ) -> Result<BuiltFeatures> {
         let version = executor.run("devcontainer", &["--version".into()])
             .context("Feature installation needs stable @devcontainers/cli 0.92.0 or later on this provider")?;
         ensure!(
@@ -187,7 +203,7 @@ impl<'a> FeaturePlan<'a> {
             "localhost/sshpod-feature-{}:build",
             token.to_ascii_lowercase()
         );
-        let result = self.build_temporary_image(executor, image, &dir, &tag);
+        let result = self.build_temporary_image(executor, image, base, &dir, &tag);
         let cleaned = executor
             .run("rm", &["-rf".into(), "--".into(), dir])
             .context("remove private Feature build directory");
@@ -204,9 +220,10 @@ impl<'a> FeaturePlan<'a> {
         &self,
         executor: &Executor,
         image: &str,
+        base: &ImageMetadata,
         dir: &str,
         tag: &str,
-    ) -> Result<String> {
+    ) -> Result<BuiltFeatures> {
         let podman = executor.provider().podman();
         let exists = || -> Result<bool> {
             let status = executor
@@ -224,7 +241,7 @@ impl<'a> FeaturePlan<'a> {
             !exists()?,
             "temporary Feature image name already in use; retry up"
         );
-        let result = self.build_in(executor, image, dir, tag);
+        let result = self.build_in(executor, image, base, dir, tag);
         // Remove this build's tag even when inspection or metadata validation fails.
         // Supplying it explicitly as the second argument retains other tags on the image.
         let untag = || -> Result<()> {
@@ -243,6 +260,7 @@ impl<'a> FeaturePlan<'a> {
     }
 
     fn stage_inputs(&self, executor: &Executor, config_dir: &str) -> Result<&'static str> {
+        let declared: Vec<&str> = self.declarations.keys().copied().collect();
         for (reference, expected) in &self.local_inputs {
             let source = join_path(&self.directory, reference);
             let target = join_path(config_dir, reference);
@@ -266,6 +284,7 @@ impl<'a> FeaturePlan<'a> {
                 hash_tree(executor, config_dir, &target)? == *expected,
                 "local Feature changed while preparing build"
             );
+            validate_staged_manifest(executor, reference, &target, &declared)?;
         }
         let lock_option = if let Some(expected) = &self.lock_digest {
             let path = join_path(config_dir, "devcontainer-lock.json");
@@ -298,7 +317,14 @@ impl<'a> FeaturePlan<'a> {
         Ok(lock_option)
     }
 
-    fn build_in(&self, executor: &Executor, image: &str, dir: &str, tag: &str) -> Result<String> {
+    fn build_in(
+        &self,
+        executor: &Executor,
+        image: &str,
+        base: &ImageMetadata,
+        dir: &str,
+        tag: &str,
+    ) -> Result<BuiltFeatures> {
         let workspace = join_path(dir, "project");
         let config_dir = join_path(&workspace, ".devcontainer");
         executor.run("mkdir", &["-p".into(), "--".into(), config_dir.clone()])?;
@@ -338,25 +364,80 @@ impl<'a> FeaturePlan<'a> {
             executor.provider_name(),
             status
         );
-        let inspection = executor.run(
-            &podman,
-            &[
-                "image".into(),
-                "inspect".into(),
-                "--format".into(),
-                r#"[{{json .ID}},{{json (index .Config.Labels "devcontainer.metadata")}}]"#.into(),
-                tag.into(),
-            ],
-        )?;
-        let (id, label): (String, String) =
-            serde_json::from_str(&inspection).context("invalid Feature image inspection")?;
+        let (id, label, process_user) = crate::podman::inspect_image_fields(executor, tag, false)
+            .context("Feature image inspection failed")?;
         ensure!(
             id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
             "invalid Feature image ID"
         );
-        check_metadata(&label)?;
-        Ok(id)
+        let label = label.context("missing devcontainer.metadata in Feature image")?;
+        let declared: Vec<&str> = self.declarations.keys().copied().collect();
+        let runtime = FeatureRuntime::attribute(label.as_bytes(), base.label(), &declared)?;
+        Ok(BuiltFeatures {
+            id,
+            process_user,
+            runtime,
+        })
     }
+}
+
+/// The builder drops some properties from the label and installs undeclared
+/// dependencies, so read the verified copy it will install from to reject
+/// both before it runs, as `check` does.
+fn validate_staged_manifest(
+    executor: &Executor,
+    reference: &str,
+    staged: &str,
+    declared: &[&str],
+) -> Result<()> {
+    // `head` bounds the read on the provider; one byte past the limit is
+    // enough for the parser to reject an oversized manifest.
+    let (output, _) = executor.bounded_output(
+        "head",
+        &[
+            "-c".into(),
+            (MANIFEST_LIMIT + 1).to_string(),
+            "--".into(),
+            join_path(staged, "devcontainer-feature.json"),
+        ],
+        MANIFEST_LIMIT + 1,
+    )?;
+    ensure!(
+        output.status.success(),
+        "cannot read the staged devcontainer-feature.json of Feature {} on provider {:?} ({})",
+        feature_name(reference),
+        executor.provider_name(),
+        output.status
+    );
+    let manifest = FeatureManifest::parse(reference, &output.stdout).with_context(|| {
+        format!(
+            "invalid devcontainer-feature.json in Feature {}",
+            feature_name(reference)
+        )
+    })?;
+    match manifest.undeclared(declared).next() {
+        Some((_, error)) => Err(error.into()),
+        None => Ok(()),
+    }
+}
+
+/// Configuration-only Feature validation, shared with pre-checkpoint checks.
+pub(super) fn configured_declarations<'a>(
+    config: &'a crate::devcontainer::NormalizedDevContainer,
+    substitute: &impl Fn(&str) -> Result<String>,
+) -> Result<IndexMap<&'a str, Value>> {
+    config
+        .features
+        .declarations
+        .iter()
+        .map(|feature| {
+            let reference = feature.reference.as_str();
+            validate_reference(reference)?;
+            let mut options = feature.options.clone();
+            substitute_options(&mut options, substitute)?;
+            Ok((reference, options))
+        })
+        .collect()
 }
 
 // Resolve substitutions against the real workspace before handing options to
@@ -388,7 +469,7 @@ fn substitute_options(
     Ok(())
 }
 
-fn validate_reference(reference: &str) -> Result<()> {
+pub(super) fn validate_reference(reference: &str) -> Result<()> {
     if let Some(path) = reference.strip_prefix("./") {
         ensure!(
             !path.is_empty()
@@ -444,24 +525,9 @@ fn digest(output: &str) -> Result<&str> {
         .context("invalid Feature input checksum")
 }
 
-fn check_metadata(label: &str) -> Result<()> {
-    let entries: Vec<serde_json::Map<String, Value>> =
-        serde_json::from_str(label).context("invalid devcontainer.metadata in Feature image")?;
-    for entry in entries {
-        if entry.contains_key("id") {
-            for key in entry.keys() {
-                if !matches!(key.as_str(), "id" | "customizations") {
-                    bail!("Feature image requires unsupported runtime metadata property {key:?}");
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{BUILD_WITH_PRIVATE_CONFIG, check_metadata, supported_cli, validate_reference};
+    use super::{BUILD_WITH_PRIVATE_CONFIG, supported_cli, validate_reference};
 
     #[test]
     fn requires_a_stable_cli_with_oci_auth_hardening_and_frozen_lockfiles() {
@@ -516,7 +582,7 @@ test "$status" = "$3" && test ! -e "$dir"
     }
 
     #[test]
-    fn rejects_host_paths_and_unapplied_feature_runtime_requests() -> anyhow::Result<()> {
+    fn validates_feature_references() -> anyhow::Result<()> {
         for reference in [
             "./../outside",
             "/tmp/a",
@@ -534,17 +600,6 @@ test "$status" = "$3" && test ! -e "$dir"
             "ghcr.io/group/project/feature:1",
         ] {
             validate_reference(reference)?;
-        }
-        check_metadata(r#"[{"id":"./tool","customizations":{}},{"remoteUser":"vscode"}]"#)?;
-        for property in [
-            "capAdd",
-            "postStartCommand",
-            "privileged",
-            "mounts",
-            "entrypoint",
-        ] {
-            let label = serde_json::json!([{"id":"./tool",property:true}]);
-            assert!(check_metadata(&label.to_string()).is_err());
         }
         Ok(())
     }

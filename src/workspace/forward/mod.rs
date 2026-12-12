@@ -5,7 +5,7 @@ use std::io::Write;
 
 use anyhow::{Context, Result, ensure};
 
-use super::{checkout_path, container_name, load_project, resolve_configured_target};
+use super::{container, load_target_project, resolve_configured_target};
 use crate::{
     config::Store,
     podman,
@@ -32,27 +32,28 @@ pub(crate) fn forward(
     let target = resolve_configured_target(&settings, workspace, provider)?;
     super::rebuild::require_idle(&settings, workspace, &target.provider_name)?;
     let executor = Executor::new(&target.provider_name, &target.provider);
-    let name = container_name(workspace, &target.provider_name);
-    let container = podman::managed_container(&executor, &name, workspace)?
+    let container::TargetContainer { name, current, .. } =
+        container::resolve(&executor, workspace, target.name_record())?;
+    let container = current
         .with_context(|| format!("workspace container {name} is missing; run sshpod up first"))?;
     ensure!(
         container.status == "running",
         "container {name} is {}; run sshpod up first",
         container.status
     );
-    let source = checkout_path(&executor, workspace, &target)?;
-    let project = load_project(
-        &executor,
-        &source,
-        None,
-        target.devcontainer.as_deref(),
-        workspace,
-    )?;
+    podman::require_relay_network(&executor, &container)?;
+    let project = load_target_project(&executor, workspace, &target)?;
     let config = project.config();
     let bindings = settings::bindings(&config.ports, mapping)?;
     let mut exec = vec!["exec".to_owned(), "-i".to_owned()];
-    if let Some(user) = &config.environment.remote_user {
-        exec.extend(["--user".into(), user.clone()]);
+    if let Some(user) = super::mapping::session_user(
+        &project,
+        &container,
+        target.is_compose,
+        workspace,
+        &target.provider_name,
+    )? {
+        exec.extend(["--user".into(), user]);
     }
     exec.push(container.id);
     let mut probe = exec.clone();

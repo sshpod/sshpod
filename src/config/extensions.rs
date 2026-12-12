@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::model::{ComposeState, Config, Dotfiles, Hook, WorkspaceTarget};
+use super::{
+    model::{ComposeState, Config, Dotfiles, Hook, WorkspaceTarget},
+    subdir::WorkspaceSubdir,
+};
 
 pub(super) type TargetOptions = BTreeMap<String, BTreeMap<String, TargetExtension>>;
 
@@ -21,6 +24,14 @@ pub(super) struct TargetExtension {
     dotfiles_pending: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     compose: Option<ComposeState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    container_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subdir: Option<WorkspaceSubdir>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    physical_subdir: Option<WorkspaceSubdir>,
 }
 
 impl std::fmt::Debug for TargetExtension {
@@ -82,6 +93,10 @@ impl TargetExtension {
             inherit_dotfiles: target.inherit_dotfiles,
             dotfiles_pending: target.pending_hook == Some(Hook::Dotfiles),
             compose: target.compose.clone(),
+            container_name: target.container_name.clone(),
+            checkout: target.checkout.clone(),
+            subdir: target.subdir.clone(),
+            physical_subdir: target.physical_subdir.clone(),
         }
     }
 
@@ -95,5 +110,9 @@ impl TargetExtension {
             target.pending_hook = Some(Hook::Dotfiles);
         }
         target.compose = target.compose.take().or(self.compose);
+        target.container_name = self.container_name;
+        target.checkout = self.checkout;
+        target.subdir = self.subdir;
+        target.physical_subdir = self.physical_subdir;
     }
 }

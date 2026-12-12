@@ -2,13 +2,15 @@ use std::{
     fs::File,
     io::{self, PipeReader, Read, Write},
     os::fd::{AsFd, OwnedFd},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
 };
 
 use anyhow::{Context, Result};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+use super::private_file::{self, Inherited};
 
 const LOG_TAIL_BYTES: usize = 4096;
 const POST_EXIT_LOG_LIMIT: usize = 1024 * 1024;
@@ -23,10 +25,23 @@ pub(super) enum Stdout {
     Result,
 }
 
+/// What a provider command receives besides its arguments.
+pub(super) enum Input<'a> {
+    /// stdin is /dev/null.
+    Null,
+    /// Bytes written to stdin.
+    Bytes(&'a [u8]),
+    /// stdin is /dev/null and the command inherits this descriptor, whose
+    /// close-on-exec flag is clear. The parent's copy closes as soon as the
+    /// command has started, and the spawn lock it holds keeps every other
+    /// command from starting until then.
+    Inherited(Inherited),
+}
+
 pub(super) fn output(
     mut command: Command,
     stdout: Stdout,
-    input: Option<&[u8]>,
+    input: Input<'_>,
 ) -> Result<(Output, String)> {
     let (reader, writer) = io::pipe().context("open provisioning diagnostics pipe")?;
     if matches!(stdout, Stdout::Diagnostics) {
@@ -43,10 +58,7 @@ pub(super) fn output(
         let drain = thread::Builder::new()
             .spawn_scoped(scope, move || relay(reader, finished))
             .context("start provisioning diagnostics reader")?;
-        let output = match input {
-            Some(bytes) => output_with_input(&mut command, bytes),
-            None => command.output().context("wait for provider command"),
-        };
+        let output = run(&mut command, input);
         drop(command);
         finished.store(true, Ordering::Relaxed);
         let tail = drain
@@ -56,19 +68,43 @@ pub(super) fn output(
     })
 }
 
-fn output_with_input(command: &mut Command, input: &[u8]) -> Result<Output> {
-    let mut child = command.stdin(Stdio::piped()).spawn()?;
-    let written = child
-        .stdin
-        .take()
-        .context("open command input")
-        .and_then(|mut stdin| stdin.write_all(input).context("send command input"));
-    let output = child.wait_with_output()?;
+fn run(command: &mut Command, input: Input<'_>) -> Result<Output> {
+    if matches!(input, Input::Bytes(_)) {
+        command.stdin(Stdio::piped());
+    }
+    let (spawned, bytes) = match input {
+        Input::Null => (spawn(command), None),
+        Input::Bytes(bytes) => (spawn(command), Some(bytes)),
+        // The file already holds the spawn lock.
+        Input::Inherited(file) => {
+            let spawned = command.spawn();
+            drop(file);
+            (spawned, None)
+        }
+    };
+    let mut child = spawned.context("start provider command")?;
+    let written = match bytes {
+        Some(bytes) => child
+            .stdin
+            .take()
+            .context("open command input")
+            .and_then(|mut stdin| stdin.write_all(bytes).context("send command input")),
+        None => Ok(()),
+    };
+    let output = child
+        .wait_with_output()
+        .context("wait for provider command")?;
     // A failing process can close stdin before reporting its own error.
     if output.status.success() {
         written?;
     }
     Ok(output)
+}
+
+/// Start a command that must not inherit another thread's private file.
+fn spawn(command: &mut Command) -> io::Result<Child> {
+    let _spawning = private_file::spawning();
+    command.spawn()
 }
 
 fn relay(mut reader: PipeReader, finished: &AtomicBool) -> String {

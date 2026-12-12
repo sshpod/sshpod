@@ -10,7 +10,7 @@ license are recorded in
 `tests/devcontainer_conformance.rs` compiles that schema as JSON Schema draft
 2019-09 and compares its result with sshpod for:
 
-- every valid and semantic-invalid fixture;
+- every schema-valid fixture and every semantic-invalid fixture;
 - every container-source representation;
 - scalar/array/object unions;
 - lifecycle command representations and enum values;
@@ -41,3 +41,24 @@ the network.
 Run `just devcontainer-schema-check` to compare the pinned schema with upstream
 `main`. If it changes, review the diff first, then update the model, validation,
 normalization, cases, pinned file, commit metadata, and SHA-256 together.
+
+## sshpod extension
+
+Separate from the reference-compatibility exceptions above, sshpod accepts
+lowercase boolean `readonly` on bind mount objects. `true` becomes the typed
+read-only flag; `false` and omission remain writable. Volume objects reject
+both boolean values. No other object options are added.
+
+`mounts-readonly-true` and `mounts-readonly-false` are valid sshpod extension
+fixtures, excluded from the schema-valid fixture list.
+`documented_sshpod_extension_divergences_are_deliberate_and_tested` reads these
+files and asserts upstream schema rejection, sshpod acceptance, and no warning.
+The normalization tests assert typed flags, preserved variable expressions,
+and unchanged string mounts. The existing `mounts` fixture covers omission.
+
+The invalid `mount-readonly-nonboolean.jsonc`,
+`mount-readonly-volume-true.jsonc`, and `mount-readonly-volume-false.jsonc`
+fixtures are rejected by both validators. Further negative cases cover every
+non-boolean value kind, case variants, unknown keys, and error paths.
+The pinned schema and its `.source` hash record remain unchanged; the
+divergence is explicit rather than hidden in a modified schema.

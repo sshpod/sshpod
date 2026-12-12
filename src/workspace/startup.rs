@@ -1,22 +1,131 @@
-use anyhow::{Context, Result, ensure};
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail, ensure};
 
 use super::{
-    Project, UpResult, container_name, lifecycle, plan::CreationPlan, resolved_remote_environment,
+    Project, UpResult, container, lifecycle,
+    plan::{CreationPlan, PlanPurpose},
+    publish::{self, Failure},
+    resolved_remote_environment,
+    user_env::{self, ProbeSetting, ProbeTarget, UserEnvCache},
 };
 use crate::{
-    config::{Config, Dotfiles, Hook, Store, WorkspaceTarget},
-    podman,
+    config::{Config, Dotfiles, Hook, Store, TargetWrite, WorkspaceTarget},
+    devcontainer::RuntimeOptions,
+    podman::{self, Liveness, Logs, Sample},
     provider::Executor,
 };
 
+/// The in-memory state of one startup and the commits that persist it.
 pub(super) struct Checkpoint<'a> {
-    pub(super) store: &'a Store,
+    store: &'a Store,
     pub(super) config: &'a mut Config,
     pub(super) workspace: &'a str,
     pub(super) provider: &'a str,
+    write: TargetWrite,
+    /// The dotfiles the latest commit saved for this target. Hooks install
+    /// these, so the decision that reached disk is the one that runs.
+    dotfiles: Option<Dotfiles>,
 }
 
-impl Checkpoint<'_> {
+impl<'a> Checkpoint<'a> {
+    pub(super) fn new(
+        store: &'a Store,
+        config: &'a mut Config,
+        workspace: &'a str,
+        provider: &'a str,
+        write: TargetWrite,
+    ) -> Self {
+        let dotfiles = config.target_dotfiles(workspace, provider).cloned();
+        Self {
+            store,
+            config,
+            workspace,
+            provider,
+            write,
+            dotfiles,
+        }
+    }
+
+    /// Persist this target's entry; a new binding is inserted only once.
+    pub(super) fn commit(&mut self) -> Result<()> {
+        let saved =
+            self.store
+                .commit_target(self.config, self.workspace, self.provider, self.write)?;
+        *self.target()? = saved.target;
+        self.dotfiles = saved.dotfiles;
+        self.write = TargetWrite::Update;
+        Ok(())
+    }
+
+    /// Approve the runtime settings, then run `initializeCommand`. A new
+    /// subdirectory binding is saved first, once its configuration was found,
+    /// validated, and approved, so a failure before then leaves nothing saved.
+    /// The hook runs host code that may change the checkout, so the
+    /// subdirectory must then still lead where the project was read from.
+    fn initialize(
+        &mut self,
+        executor: &Executor,
+        project: &Project,
+        runtime: RuntimeOptions,
+        preflight: Preflight<'_>,
+    ) -> Result<crate::devcontainer::RuntimeOptions> {
+        let binds_subdir = self.write == TargetWrite::Insert && self.target()?.subdir.is_some();
+        if binds_subdir {
+            super::plan::check_configuration(project)?;
+        }
+        match preflight.existing {
+            Some(existing) if binds_subdir => {
+                ensure_adoptable(
+                    executor,
+                    project,
+                    self.workspace,
+                    preflight,
+                    &runtime,
+                    existing,
+                )?;
+            }
+            _ if binds_subdir => super::plan::check_configured_inputs(
+                executor,
+                project,
+                self.workspace,
+                preflight.purpose,
+            )?,
+            _ => {}
+        }
+        if binds_subdir {
+            self.target()?.devcontainer = Some(project.config_path().to_owned());
+            self.commit()?;
+        }
+        lifecycle::run_host(
+            executor,
+            project.root()?,
+            project.config().lifecycle.initialize.as_ref(),
+        )?;
+        project.reverify_root(executor)?;
+        Ok(runtime)
+    }
+
+    /// A new binding must be approved even if it adopts a managed container.
+    fn runtime(
+        &self,
+        project: &Project,
+        approval: &super::runtime_policy::RuntimeApproval,
+        purpose: PlanPurpose,
+    ) -> Result<crate::devcontainer::RuntimeOptions> {
+        if matches!(purpose, PlanPurpose::Create)
+            || (self.write == TargetWrite::Insert && project.physical_subdir().is_some())
+        {
+            super::runtime::authorize_runtime(project, approval, self.provider)
+        } else {
+            project.runtime_options()
+        }
+    }
+
+    pub(super) fn dotfiles(&self) -> Option<Dotfiles> {
+        self.dotfiles.clone()
+    }
+
     pub(super) fn target(&mut self) -> Result<&mut WorkspaceTarget> {
         self.config
             .workspaces
@@ -25,42 +134,130 @@ impl Checkpoint<'_> {
             .context("workspace target disappeared")
     }
 
+    /// Resolve the container name and record it for the next checkpoint, so
+    /// a refused approval leaves the configuration untouched. True when the
+    /// recorded name changed.
+    pub(super) fn resolve_container(
+        &mut self,
+        executor: &Executor,
+    ) -> Result<(container::TargetContainer, bool)> {
+        let workspace = self.workspace;
+        let binding = self.target()?;
+        let resolved = container::resolve(executor, workspace, (&*binding).into())?;
+        let recorded = resolved.record(binding);
+        Ok((resolved, recorded))
+    }
+
     pub(super) fn save(&mut self, next: Option<Hook>) -> Result<()> {
         self.target()?.pending_hook = next;
-        self.store.save(self.config)
+        self.commit()
     }
 }
+/// The container a startup found, which decides whether it creates or resumes.
+#[derive(Clone, Copy)]
+struct Preflight<'a> {
+    purpose: PlanPurpose,
+    existing: Option<&'a podman::ManagedContainer>,
+    name: &'a str,
+}
+
+impl<'a> Preflight<'a> {
+    const fn new(existing: Option<&'a podman::ManagedContainer>, name: &'a str) -> Self {
+        let purpose = if existing.is_none() {
+            PlanPurpose::Create
+        } else {
+            PlanPurpose::Resume
+        };
+        Self {
+            purpose,
+            existing,
+            name,
+        }
+    }
+}
+
+/// A new subdirectory binding saved before its hook would make every later
+/// command use the managed container that already holds its name. Accept it
+/// only when that container was created for this very directory and
+/// configuration, which its fingerprint records, mount source included.
+fn ensure_adoptable(
+    executor: &Executor,
+    project: &Project,
+    workspace: &str,
+    preflight: Preflight<'_>,
+    runtime: &crate::devcontainer::RuntimeOptions,
+    existing: &podman::ManagedContainer,
+) -> Result<()> {
+    ensure!(
+        existing.subdir_identity == project.subdir_identity()?,
+        "container {} on provider {:?} was not created for this workspace subdirectory and configuration, so the new target was not saved; use --name to choose another workspace name",
+        preflight.name,
+        executor.provider_name()
+    );
+    let mut plan = CreationPlan::resolve(
+        executor,
+        project,
+        workspace,
+        preflight.purpose,
+        runtime.clone(),
+    )?;
+    plan.mapping.clone_from(&existing.mapping);
+    let fingerprint = plan.fingerprint()?;
+    ensure!(
+        existing.fingerprint.as_deref() == Some(fingerprint.as_str()),
+        "container {} on provider {:?} was not created for this workspace subdirectory and configuration, so the new target was not saved; remove that container on the provider after preserving any work in it, or use --name to choose another workspace name",
+        preflight.name,
+        executor.provider_name()
+    );
+    Ok(())
+}
+
 /// Identity and personal setup for a container lifecycle run.
 #[derive(Clone, Copy)]
 pub(super) struct HookTarget<'a> {
     pub(super) id: &'a str,
+    pub(super) user: Option<&'a str>,
     pub(super) workspace: &'a str,
     pub(super) folder: &'a str,
     pub(super) dotfiles: Option<&'a Dotfiles>,
 }
 
+/// Run the pending hooks. The user environment is probed before the first
+/// hook that launches a command and again after dotfiles, which may change
+/// startup files; a failed explicit probe leaves the hook pending.
 pub(super) fn finish_hooks(
     executor: &Executor,
     project: &Project,
     target: HookTarget<'_>,
     mut next: Option<Hook>,
+    user_environment: &mut UserEnvCache,
     mut save: impl FnMut(Option<Hook>) -> Result<()>,
 ) -> Result<()> {
     let HookTarget {
         id,
+        user,
         workspace,
         folder,
         dotfiles,
     } = target;
     let config = project.config();
-    let remote = resolved_remote_environment(
+    let remote = user_env::without_markers(resolved_remote_environment(
         executor,
         id,
         &config.environment.remote,
-        &project.root(),
+        project.root()?,
         folder,
         workspace,
-    )?;
+    )?);
+    let probe = ProbeTarget {
+        executor,
+        container: id,
+        user,
+        workspace,
+        setting: ProbeSetting::of(config),
+    };
+    // Warn only when a command receives the environment, once per invocation.
+    let mut warned = false;
     // Record the next hook only after success. A killed hook may have partially
     // run, so retries have at-least-once semantics for that hook.
     while let Some(hook) = next {
@@ -99,49 +296,123 @@ pub(super) fn finish_hooks(
                 None,
             ),
         };
-        lifecycle::run_container(
-            executor,
-            id,
-            folder,
-            config.environment.remote_user.as_deref(),
-            &remote,
-            stage,
-            command,
-        )?;
+        if command.is_some_and(lifecycle::launches_command) {
+            let environment = user_env::hook_environment(user_environment, &probe, &remote, stage)?;
+            if !warned {
+                crate::podman::warn_exposed(crate::podman::assigned_environment(&environment));
+                warned = true;
+            }
+            lifecycle::run_container(executor, id, folder, user, &environment, stage, command)?;
+            if hook == Hook::Dotfiles {
+                user_environment.invalidate();
+            }
+        } else {
+            // Nothing starts, so nothing needs the environment or a probe.
+            lifecycle::run_container(executor, id, folder, user, &remote, stage, command)?;
+        }
         save(following)?;
         next = following;
     }
     Ok(())
 }
 
-pub(super) fn start_project(
-    store: &Store,
-    settings: &mut Config,
+/// The runtime options and purpose of this `up`, checked for publishing
+/// before `initializeCommand` runs. A retained container is first refused
+/// when it cannot be confirmed to match the request, then checked where it
+/// publishes.
+fn runtime_for(
+    checkpoint: &Checkpoint<'_>,
     executor: &Executor,
-    workspace: &str,
     project: &Project,
-) -> Result<UpResult> {
-    let provider = executor.provider_name();
-    let mut checkpoint = Checkpoint {
-        store,
-        config: settings,
+    approval: &super::runtime_policy::RuntimeApproval,
+    current: Option<&podman::ManagedContainer>,
+    name: &str,
+) -> Result<(RuntimeOptions, PlanPurpose)> {
+    let (workspace, provider) = (checkpoint.workspace, checkpoint.provider);
+    let runtime = checkpoint.runtime(project, approval, Preflight::new(current, name).purpose)?;
+    let Some(existing) = current else {
+        return Ok((publish::preflight(executor, runtime)?, PlanPurpose::Create));
+    };
+    refuse_legacy(
+        super::plan::container_command(project.config()),
+        &runtime,
+        existing,
+        name,
         workspace,
         provider,
-    };
-    let config = project.config();
-    let source = project.root();
-    let name = container_name(workspace, provider);
-    executor.progress(format_args!("Checking the workspace container"));
-    let current = podman::managed_container(executor, &name, workspace)?;
-    lifecycle::run_host(executor, &source, config.lifecycle.initialize.as_ref())?;
-    let plan = CreationPlan::resolve(executor, project, workspace)?;
-    let fingerprint = plan.fingerprint()?;
-    if let Some(previous) = current.as_ref().and_then(|c| c.fingerprint.as_ref()) {
-        ensure!(
-            previous == &fingerprint,
-            "configuration drift for {name}; run sshpod rebuild {workspace} --provider {provider} to replace it or restore its creation settings. The existing container has been preserved"
-        );
+    )?;
+    Ok((runtime, PlanPurpose::Resume))
+}
+
+/// Plan a resume before host hooks so drift has priority over network checks.
+/// A fresh creation still runs initialization first to generate build inputs.
+fn plan_for<'a>(
+    checkpoint: &mut Checkpoint<'_>,
+    executor: &Executor,
+    project: &'a Project,
+    approval: &super::runtime_policy::RuntimeApproval,
+    current: Option<&podman::ManagedContainer>,
+    name: &str,
+) -> Result<CreationPlan<'a>> {
+    let (workspace, provider) = (checkpoint.workspace, checkpoint.provider);
+    let preflight = Preflight::new(current, name);
+    let (mut runtime, purpose) =
+        runtime_for(checkpoint, executor, project, approval, current, name)?;
+    // Publishing resumes decide drift before any host hook. Other paths
+    // retain initialization before planning to generate creation inputs.
+    let publishing_resume = current.is_some() && !runtime.published_ports().is_empty();
+    if !publishing_resume {
+        runtime = checkpoint.initialize(executor, project, runtime, preflight)?;
     }
+    let mut plan = CreationPlan::resolve(executor, project, workspace, purpose, runtime)?;
+    if let Some(existing) = current {
+        plan.mapping.clone_from(&existing.mapping);
+        verify_resume(&mut plan, project, existing, name, workspace, provider)?;
+        if existing.is_stopped() {
+            publish::check_retained(executor, &plan.runtime, &existing.id, workspace)?;
+        } else {
+            publish::check_engine(executor, &plan.runtime)?;
+        }
+        if publishing_resume {
+            let runtime = checkpoint.initialize(executor, project, plan.runtime, preflight)?;
+            // Initialization can regenerate Dockerfiles and other creation inputs.
+            plan = CreationPlan::resolve(executor, project, workspace, purpose, runtime)?;
+            plan.mapping.clone_from(&existing.mapping);
+            verify_resume(&mut plan, project, existing, name, workspace, provider)?;
+            publish::check_engine(executor, &plan.runtime)?;
+        }
+    }
+    Ok(plan)
+}
+
+pub(super) fn start_project(
+    checkpoint: &mut Checkpoint<'_>,
+    executor: &Executor,
+    project: &Project,
+    approval: &super::runtime_policy::RuntimeApproval,
+    user_environment: &mut UserEnvCache,
+) -> Result<UpResult> {
+    let (workspace, provider) = (checkpoint.workspace, checkpoint.provider);
+    let config = project.config();
+    executor.progress(format_args!("Checking the workspace container"));
+    let (container::TargetContainer { name, current, .. }, name_recorded) =
+        checkpoint.resolve_container(executor)?;
+    // The ownership inspection finished before this instant, so it can be
+    // the first running sample of a reused container.
+    let inspected = Instant::now();
+    let existing_user = current
+        .as_ref()
+        .map(|c| super::mapping::session_user(project, c, false, workspace, provider))
+        .transpose()?
+        .flatten();
+    let mut plan = plan_for(
+        checkpoint,
+        executor,
+        project,
+        approval,
+        current.as_ref(),
+        &name,
+    )?;
     let legacy = current.as_ref().is_some_and(|c| c.fingerprint.is_none());
     let target = checkpoint.target()?;
     let selection_changed = target.devcontainer.as_deref() != Some(project.config_path());
@@ -149,71 +420,254 @@ pub(super) fn start_project(
         target.devcontainer = Some(project.config_path().to_owned());
     }
     let mut next = target.pending_hook;
-    let (container, operation) = if let Some(existing) = current {
+    let (container, operation, user, sample) = if let Some(existing) = current {
         if existing.is_stopped() {
+            // initializeCommand may have changed the provider's engine.
+            publish::check_engine(executor, &plan.runtime)?;
             next = next.or(Some(Hook::PostStart));
             checkpoint.save(next)?;
-            podman::start(executor, &existing.id)?;
-            (existing, "started")
+            let sample = start_container(executor, &existing.id, plan.command, Logs::Retained)
+                .map_err(|error| {
+                    publish::advise(
+                        error,
+                        &plan.runtime,
+                        Failure::StartRetained,
+                        workspace,
+                        provider,
+                    )
+                })?;
+            (existing, "started", existing_user, sample)
         } else {
             ensure!(
                 existing.status == "running",
                 "container {name} is {}; cannot start",
                 existing.status
             );
-            if selection_changed {
+            if selection_changed || name_recorded {
                 checkpoint.save(next)?;
             }
             executor.progress(format_args!("Reusing the running container"));
-            (existing, "reused")
+            let sample = confirm_reused(executor, &existing, plan.command, inspected)?;
+            (existing, "reused", existing_user, sample)
         }
     } else {
-        let image = plan.image(executor)?;
         next = Some(Hook::OnCreate);
-        checkpoint.save(next)?;
-        let id = plan.create(executor, &name, workspace, &image, &fingerprint, None)?;
-        let created = podman::managed_container(executor, &id, workspace)?
-            .context("created workspace container disappeared before startup")?;
-        podman::start(executor, &created.id)?;
-        (created, "created and started")
+        let (created, user, sample) =
+            create_container(checkpoint, executor, project, &mut plan, &name, approval)?;
+        (created, "created and started", user, sample)
     };
-    let dotfiles = checkpoint
-        .config
-        .target_dotfiles(workspace, provider)
-        .cloned();
-    finish_hooks(
+    let dotfiles = checkpoint.dotfiles();
+    let hooks = finish_hooks(
         executor,
         project,
         HookTarget {
             id: &container.id,
+            user: user.as_deref(),
             workspace,
             folder: &plan.folder,
             dotfiles: dotfiles.as_ref(),
         },
         next,
+        user_environment,
         |following| checkpoint.save(following),
+    );
+    confirm_hooks(
+        executor,
+        &container.id,
+        sample.as_ref(),
+        Logs::Retained,
+        hooks,
     )?;
+    publish::report(executor, &plan.runtime, &container.id);
     Ok(UpResult {
         workspace: workspace.to_owned(),
         provider: provider.to_owned(),
         container: name,
         operation,
-        diagnostics: diagnostics(config, container.has_devcontainer_metadata),
+        diagnostics: config.diagnostics.clone(),
         legacy,
     })
 }
 
-pub(super) fn diagnostics(
-    config: &crate::devcontainer::NormalizedDevContainer,
-    has_image_metadata: bool,
-) -> Vec<crate::devcontainer::Diagnostic> {
-    let mut diagnostics = config.diagnostics.clone();
-    if has_image_metadata {
-        diagnostics.push(crate::devcontainer::Diagnostic::warning(
-            "devcontainer.metadata",
-            "image-metadata",
-            "sshpod does not apply settings from this image label. Set required session settings such as remoteUser explicitly in devcontainer.json.",
-        ));
+/// Create and start a new container, saving the `onCreateCommand`
+/// checkpoint first so an interrupted creation reruns every hook.
+fn create_container(
+    checkpoint: &mut Checkpoint<'_>,
+    executor: &Executor,
+    project: &Project,
+    plan: &mut CreationPlan<'_>,
+    name: &str,
+    approval: &super::runtime_policy::RuntimeApproval,
+) -> Result<(podman::ManagedContainer, Option<String>, Option<Sample>)> {
+    let (workspace, provider) = (checkpoint.workspace, checkpoint.provider);
+    let image = plan.prepare(executor, project, approval)?;
+    let fingerprint = plan.fingerprint()?;
+    checkpoint.save(Some(Hook::OnCreate))?;
+    let created = plan.create(executor, name, workspace, &image, &fingerprint, None)?;
+    plan.verify_record(&created)?;
+    let user = super::mapping::session_user(project, &created, false, workspace, provider)?;
+    report_metadata(&image, project, created.image_metadata.as_deref());
+    let sample =
+        start_container(executor, &created.id, plan.command, Logs::Retained).map_err(|error| {
+            publish::advise(
+                error,
+                &plan.runtime,
+                Failure::StartRetained,
+                workspace,
+                provider,
+            )
+        })?;
+    Ok((created, user, sample))
+}
+
+/// A container without a fingerprint predates `overrideCommand: false` and
+/// `appPort` support, so it runs the override shell and publishes none of
+/// the requested mappings. Refuse it before any host command runs.
+fn refuse_legacy(
+    command: podman::ContainerCommand,
+    runtime: &RuntimeOptions,
+    existing: &podman::ManagedContainer,
+    name: &str,
+    workspace: &str,
+    provider: &str,
+) -> Result<()> {
+    if existing.fingerprint.is_some() {
+        return Ok(());
     }
-    diagnostics
+    let rebuild = format!("run sshpod rebuild {workspace} --provider {provider} to replace it");
+    if command == podman::ContainerCommand::Image {
+        bail!(
+            "container {name} was created without a configuration fingerprint, so sshpod cannot confirm that it runs the image's own command; {rebuild} with overrideCommand set to false. The existing container has been preserved"
+        );
+    }
+    if !runtime.published_ports().is_empty() {
+        bail!(
+            "container {name} was created without a configuration fingerprint, so it does not publish the requested appPort mappings; {rebuild} with them. The existing container has been preserved"
+        );
+    }
+    Ok(())
+}
+
+/// A running container whose image owns the main process must keep running
+/// one instance, observed first by the ownership inspection when it carries
+/// a start marker.
+fn confirm_reused(
+    executor: &Executor,
+    existing: &podman::ManagedContainer,
+    command: podman::ContainerCommand,
+    inspected: Instant,
+) -> Result<Option<Sample>> {
+    Ok(match command {
+        podman::ContainerCommand::Override => None,
+        podman::ContainerCommand::Image => Some(
+            Liveness::new(executor, &existing.id, Logs::Retained)
+                .confirm(Sample::observed(existing.started_at.as_deref(), inspected))
+                .map_err(remedy)?,
+        ),
+    })
+}
+
+/// Name the Dev Container remedy when the image's own command stopped.
+/// The Podman layer reports the failure without knowing the property.
+pub(super) fn remedy(error: impl Into<anyhow::Error>) -> anyhow::Error {
+    let error = error.into();
+    if error
+        .downcast_ref::<podman::StartupError>()
+        .is_some_and(podman::StartupError::entrypoint_exited)
+    {
+        return error.context(
+            "the image's entrypoint must keep running in the foreground; fix the image, or set overrideCommand to true and rebuild",
+        );
+    }
+    error
+}
+
+/// Start a container. When its image owns the main process, also confirm
+/// that the started instance keeps running.
+pub(super) fn start_container(
+    executor: &Executor,
+    id: &str,
+    command: podman::ContainerCommand,
+    logs: Logs,
+) -> Result<Option<Sample>> {
+    match command {
+        podman::ContainerCommand::Override => {
+            podman::start(executor, id)?;
+            Ok(None)
+        }
+        podman::ContainerCommand::Image => Ok(Some(
+            Liveness::new(executor, id, logs).start().map_err(remedy)?,
+        )),
+    }
+}
+
+/// After the hooks, the confirmed instance must still be running. A failed
+/// hook or checkpoint keeps its own error and gains the container's death as
+/// context; the hook checkpoint is left as the hooks saved it.
+pub(super) fn confirm_hooks(
+    executor: &Executor,
+    id: &str,
+    sample: Option<&Sample>,
+    logs: Logs,
+    hooks: Result<()>,
+) -> Result<Option<Sample>> {
+    let Some(sample) = sample else {
+        return hooks.map(|()| None);
+    };
+    let liveness = Liveness::new(executor, id, logs);
+    hooks.map_err(|error| remedy(liveness.explain(error, sample)))?;
+    Ok(Some(liveness.recheck(sample).map_err(remedy)?))
+}
+
+/// Containers from before fingerprints are not verified.
+fn verify_resume(
+    plan: &mut CreationPlan<'_>,
+    project: &Project,
+    existing: &podman::ManagedContainer,
+    name: &str,
+    workspace: &str,
+    provider: &str,
+) -> Result<()> {
+    let Some(previous) = existing.fingerprint.as_deref() else {
+        return Ok(());
+    };
+    let fingerprint = plan.fingerprint()?;
+    let config = project.config();
+    let legacy_default = previous != fingerprint
+        && config.workspace.mount.is_none()
+        && previous == plan.legacy_default_fingerprint(project.root()?)?;
+    let disabled_existing_mapping = config.environment.update_remote_user_uid == Some(false)
+        && plan
+            .mapping
+            .as_ref()
+            .and_then(crate::identity::Mapping::automatic)
+            .is_some();
+    ensure!(
+        (previous == fingerprint || legacy_default) && !disabled_existing_mapping,
+        "configuration drift for {name}; run sshpod rebuild {workspace} --provider {provider} to replace it or restore its creation settings. The existing container has been preserved"
+    );
+    if legacy_default && plan.default_mount_selinux {
+        crate::progress::emit(
+            crate::progress::Level::Warn,
+            format_args!(
+                "Existing container {name} was created without shared SELinux relabeling on the default workspace mount; run sshpod rebuild {workspace} --provider {provider} on SELinux-enforcing hosts to replace it (rebuilding discards the writable layer)."
+            ),
+        );
+    }
+    plan.resume_features(existing);
+    super::runtime::report_settings_in_effect(plan.effective_runtime());
+    Ok(())
+}
+
+pub(super) fn report_metadata(
+    image: &podman::PreparedImage,
+    project: &Project,
+    recorded: Option<&str>,
+) {
+    for line in image.metadata.report(
+        project.config().environment.remote_user.as_deref(),
+        recorded,
+    ) {
+        crate::progress::emit(crate::progress::Level::Warn, format_args!("{line}"));
+    }
 }

@@ -30,16 +30,19 @@ pub fn new() -> Command {
         .subcommand(Command::new("check").about("Check Dev Container settings without starting a workspace").arg(config_path()).arg(provider_name()))
         .subcommand(Command::new("list").about("List configured workspaces and their status").arg(output_format()))
         .subcommand(workspace_command("up", "Create or start a workspace", true)
+            .arg(allow_setting())
             .arg(Arg::new("repo").long("repo").value_name("URL")
                 .help("Git repository to clone on the SSH provider (defaults to the current checkout's origin)"))
             .arg(Arg::new("name").long("name").value_name("WORKSPACE").help("Workspace name when the positional argument is a Git URL"))
-            .arg(Arg::new("git-ref").long("ref").value_name("REF").help("Branch, tag, or full commit ID for a new SSH checkout")))
+            .arg(Arg::new("git-ref").long("ref").value_name("REF").help("Branch, tag, full commit ID, or refs/ name such as refs/pull/1/head for a new SSH checkout"))
+            .arg(Arg::new("subdir").long("subdir").value_name("PATH").help("Checkout-relative directory to use as the workspace root of a new SSH Git checkout, such as services/api")))
         .subcommand(workspace_command(
             "down",
             "Stop a workspace without deleting it",
             false,
         ))
         .subcommand(session_environment(workspace_command("exec", "Run a command in a running workspace", false))
+            .arg(recover())
             .arg(Arg::new("command").last(true).required(true).num_args(1..).value_name("COMMAND")
                 .help("Command and arguments to run inside the workspace, after --")))
         .subcommand(workspace_command("ssh-config", "Print an OpenSSH entry for an SSH server inside the workspace", false)
@@ -50,7 +53,8 @@ pub fn new() -> Command {
         .subcommand(workspace_command("ssh-proxy", "Relay an OpenSSH connection to the workspace", false)
             .hide(true).arg(ssh_port()).arg(Arg::new("check").long("check").action(ArgAction::SetTrue)))
         .subcommand(session_environment(workspace_command("ssh", "Open a shell in a running workspace", false))
-            .arg(Arg::new("start").long("start").action(ArgAction::SetTrue).help("Start or resume the configured target before attaching")))
+            .arg(Arg::new("start").long("start").action(ArgAction::SetTrue).help("Start or resume the configured target before attaching"))
+            .arg(recover().conflicts_with("start")))
         .subcommand(workspace_command("logs", "Read the latest local workspace provisioning log", false))
         .subcommand(workspace_command("pull", "Fast-forward a running SSH workspace checkout", false))
         .subcommand(workspace_command("status", "Inspect a workspace target", false).arg(output_format()))
@@ -63,7 +67,7 @@ pub fn new() -> Command {
                 .value_parser(clap::value_parser!(u8).range(1..=30))
                 .help("Allow 1–30 seconds for a reply after TCP half-close (socat only; default 2)"))
             .arg(Arg::new("mapping").value_name("[LOCAL:]REMOTE").help("Forward one port explicitly (local port 0 selects a free port)")))
-        .subcommand(workspace_command("rebuild", "Replace a managed container with one built from its selected configuration", false))
+        .subcommand(workspace_command("rebuild", "Replace a managed container with one built from its selected configuration", false).arg(allow_setting()))
         .subcommand(provider_command())
         .subcommand(Command::new("doctor").about(
             "Check local Podman or a configured provider",
@@ -87,6 +91,22 @@ fn session_environment(command: Command) -> Command {
                 .value_parser(clap::value_parser!(std::path::PathBuf))
                 .help("Read literal NAME=VALUE settings from a local file"),
         )
+}
+
+fn recover() -> Arg {
+    Arg::new("recover")
+        .long("recover")
+        .action(ArgAction::SetTrue)
+        .help("If the Dev Container configuration is invalid, enter the running container as its recorded session user and folder, without remoteUser, remoteEnv, userEnvProbe, or postAttachCommand")
+}
+
+fn allow_setting() -> Arg {
+    Arg::new("allow")
+        .long("allow")
+        .value_name("SETTING")
+        .action(ArgAction::Append)
+        .num_args(1)
+        .help("Approve one runtime setting for this invocation; --allow requires --provider")
 }
 
 fn ssh_port() -> Arg {
@@ -202,6 +222,8 @@ fn provider_command() -> Command {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context;
+
     use super::new;
 
     #[test]
@@ -259,6 +281,31 @@ mod tests {
             "--ssh-arg=-A",
         ])?;
         assert_eq!(provider.subcommand_name(), Some("provider"));
+        Ok(())
+    }
+
+    #[test]
+    fn recover_is_a_session_flag_that_cannot_start_the_target() -> anyhow::Result<()> {
+        for arguments in [
+            ["sshpod", "exec", "demo", "--recover", "--", "true"].as_slice(),
+            &["sshpod", "ssh", "demo", "--recover"],
+        ] {
+            let matches = new().try_get_matches_from(arguments)?;
+            let (_, command) = matches.subcommand().context("missing subcommand")?;
+            assert!(command.get_flag("recover"), "{arguments:?}");
+        }
+        let error = new()
+            .try_get_matches_from(["sshpod", "ssh", "demo", "--recover", "--start"])
+            .err()
+            .context("--recover --start must be rejected")?;
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        for command in ["up", "down", "rebuild", "ssh-config", "forward", "status"] {
+            let error = new()
+                .try_get_matches_from(["sshpod", command, "demo", "--recover"])
+                .err()
+                .context("only sessions accept --recover")?;
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+        }
         Ok(())
     }
 

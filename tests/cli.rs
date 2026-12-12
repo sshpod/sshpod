@@ -115,7 +115,7 @@ fn provider_add_list_and_delete_persist_configuration() -> anyhow::Result<()> {
         .output()?;
     assert!(listed.status.success());
     let expected = format!(
-        "{:<21}  {:<5}  {:<7}  {:<6}  DEFAULT\n{:<21}  {:<5}  {:<7}  {:<6}  -\n{:<21}  {:<5}  {:<7}  {:<6}  -\n",
+        "{:<21}  {:<5}  {:<7}  {:<6}  DEFAULT  ALLOW\n{:<21}  {:<5}  {:<7}  {:<6}  -        \n{:<21}  {:<5}  {:<7}  {:<6}  -        \n",
         "NAME",
         "TYPE",
         "HOST",

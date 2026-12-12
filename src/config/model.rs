@@ -8,8 +8,15 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::extensions::TargetOptions;
-use crate::provider::{Provider, validate_name, validate_network_git_source};
+use super::{
+    AllowList, extensions::TargetOptions, provider::ProviderConfig, subdir::WorkspaceSubdir,
+};
+use crate::{
+    naming,
+    provider::{
+        Provider, is_git_source, validate_git_ref, validate_name, validate_network_git_source,
+    },
+};
 
 /// Persistent sshpod configuration and workspace state.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -20,7 +27,7 @@ pub(crate) struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dotfiles: Option<Dotfiles>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) providers: BTreeMap<String, Provider>,
+    pub(crate) providers: BTreeMap<String, ProviderConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) workspaces: BTreeMap<String, Workspace>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -96,9 +103,92 @@ pub(crate) struct WorkspaceTarget {
     pub(crate) rebuild: Option<RebuildJournal>,
     #[serde(default, skip_serializing)]
     pub(crate) compose: Option<ComposeState>,
+    // Persisted only through targetOptions, so earlier releases fail closed.
+    #[serde(skip)]
+    pub(crate) container_name: Option<String>,
+    #[serde(skip)]
+    pub(crate) checkout: Option<String>,
+    /// The checkout-relative workspace directory the operator selected.
+    #[serde(skip)]
+    pub(crate) subdir: Option<WorkspaceSubdir>,
+    /// Where `subdir` physically led when the target was bound. Every later
+    /// read must resolve to the same directory, so a retargeted link inside
+    /// the checkout is refused rather than followed.
+    #[serde(skip)]
+    pub(crate) physical_subdir: Option<WorkspaceSubdir>,
 }
 
 impl WorkspaceTarget {
+    fn validate_recorded_names(&self, name: &str, provider: &str) -> Result<()> {
+        let journal_name = self
+            .rebuild
+            .as_ref()
+            .and_then(|r| r.container_name.as_ref());
+        for recorded in self.container_name.iter().chain(journal_name) {
+            ensure!(
+                naming::is_container_name_for(recorded, name, provider)?,
+                "workspace {name:?} has an invalid recorded container name on provider {provider:?}"
+            );
+        }
+        // Both derivations are valid for the pair, but a rebuild
+        // journal must recover the very container the target records.
+        // Recovery of a journal without a name records it in both in
+        // one save, so a recorded target with an unnamed journal is
+        // never produced.
+        if let (Some(recorded), Some(_)) = (&self.container_name, &self.rebuild) {
+            let Some(journal) = journal_name else {
+                bail!(
+                    "workspace {name:?} records container {recorded:?} but its rebuild journal records no container name on provider {provider:?}"
+                );
+            };
+            ensure!(
+                recorded == journal,
+                "workspace {name:?} records container {recorded:?} but its rebuild journal names {journal:?} on provider {provider:?}"
+            );
+        }
+        if let Some(leaf) = &self.checkout {
+            ensure!(
+                naming::is_checkout_leaf_for(leaf, name, provider)?,
+                "workspace {name:?} has an invalid recorded checkout on provider {provider:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A subdirectory selects part of an SSH Git checkout and is saved
+    /// together with its physical resolution. Compose under a subdirectory
+    /// is not supported yet.
+    fn validate_subdir(&self, name: &str, provider_name: &str, provider: &Provider) -> Result<()> {
+        match (&self.subdir, &self.physical_subdir) {
+            (None, None) => Ok(()),
+            (Some(_), Some(_)) => {
+                ensure!(
+                    matches!(provider, Provider::Ssh { .. }) && is_git_source(&self.source),
+                    "workspace {name:?} on provider {provider_name:?} records a workspace subdirectory, but only targets cloned from a Git URL on an SSH provider support one; remove it from the configuration"
+                );
+                // `up` accepts only network sources for a subdirectory target;
+                // a hand-edited file:// or credential-bearing URL is refused
+                // before any provider command.
+                validate_network_git_source(&self.source).with_context(|| {
+                    format!(
+                        "workspace {name:?} on provider {provider_name:?} records a workspace subdirectory for an unsupported Git source"
+                    )
+                })?;
+                ensure!(
+                    self.compose.is_none(),
+                    "workspace {name:?} on provider {provider_name:?} records both a workspace subdirectory and Compose state, which sshpod does not support"
+                );
+                Ok(())
+            }
+            (Some(_), None) => bail!(
+                "workspace {name:?} on provider {provider_name:?} has an incomplete workspace subdirectory record: targetOptions.{name}.{provider_name}.subdir is set without physicalSubdir; restore physicalSubdir to the checkout-relative directory the subdirectory led to when the target was created, or remove subdir to use the checkout root"
+            ),
+            (None, Some(_)) => bail!(
+                "workspace {name:?} on provider {provider_name:?} has an incomplete workspace subdirectory record: targetOptions.{name}.{provider_name}.physicalSubdir is set without subdir; restore subdir to the selector the target was created with, or remove physicalSubdir"
+            ),
+        }
+    }
+
     pub(crate) fn require_completed_legacy_sync(
         &self,
         workspace: &str,
@@ -136,7 +226,8 @@ impl ComposeState {
                 .fingerprint
                 .split_once(':')
                 .is_some_and(|(version, value)| {
-                    matches!(version, "compose-v1" | "compose-v2") && valid_hex(value, 64)
+                    matches!(version, "compose-v1" | "compose-v2" | "compose-v3")
+                        && valid_hex(value, 64)
                 })
             && Path::new(&self.file).is_absolute()
             && !self.file.chars().any(char::is_control)
@@ -165,6 +256,15 @@ pub(crate) struct RebuildJournal {
     pub(crate) was_running: bool,
     pub(crate) replacement: Option<String>,
     pub(crate) committed: bool,
+    /// Absent only in journals written before unambiguous naming.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) container_name: Option<String>,
+    /// The replacement runs its image's own command (`overrideCommand:
+    /// false`), so cleanup must confirm it keeps running before discarding
+    /// the original. Journals written before this was recorded never had
+    /// such a replacement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) image_command: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -199,7 +299,11 @@ impl Config {
     }
 
     pub(crate) fn provider(&self, name: &str) -> Option<&Provider> {
-        self.providers.get(name)
+        self.providers.get(name).map(|provider| &provider.transport)
+    }
+
+    pub(crate) fn provider_allow(&self, name: &str) -> Option<&AllowList> {
+        self.providers.get(name).map(|provider| &provider.allow)
     }
 
     pub(crate) fn default_provider(&self) -> Result<Option<(&str, &Provider)>> {
@@ -215,7 +319,7 @@ impl Config {
     pub(crate) fn validate(&self) -> Result<()> {
         for (name, provider) in &self.providers {
             validate_name(name, "provider")?;
-            provider.validate(name)?;
+            provider.transport.validate(name)?;
         }
         self.default_provider()?;
         ensure!(
@@ -234,16 +338,23 @@ impl Config {
                 "workspace {name:?} has no provider targets"
             );
             for (provider, target) in &workspace.targets {
-                ensure!(
-                    self.providers.contains_key(provider),
-                    "workspace {name:?} references unknown provider {provider:?}"
-                );
+                let transport = self.provider(provider).with_context(|| {
+                    format!("workspace {name:?} references unknown provider {provider:?}")
+                })?;
+                target.validate_subdir(name, provider, transport)?;
                 ensure!(
                     !target.source.trim().is_empty(),
                     "workspace {name:?} has an empty source for provider {provider:?}"
                 );
                 if let Some(dotfiles) = &target.dotfiles {
                     dotfiles.validate()?;
+                }
+                // Inline and targetOptions refs are merged before validation,
+                // so a saved ref is checked before any provider command.
+                if let Some(reference) = &target.git_ref {
+                    validate_git_ref(reference).with_context(|| {
+                        format!("workspace {name:?} has an invalid saved Git ref on provider {provider:?}")
+                    })?;
                 }
                 if let Some(token) = &target.legacy_sync_pending {
                     ensure!(
@@ -260,6 +371,7 @@ impl Config {
                     target.compose.as_ref().is_none_or(ComposeState::is_valid),
                     "workspace {name:?} has invalid Compose state on provider {provider:?}"
                 );
+                target.validate_recorded_names(name, provider)?;
                 if let Some(rebuild) = &target.rebuild {
                     let valid_id =
                         |id: &str| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit());
@@ -292,14 +404,23 @@ impl Config {
         if self.providers.contains_key(name) {
             bail!("provider {name:?} already exists");
         }
-        self.providers.insert(name.to_owned(), provider);
+        self.providers.insert(
+            name.to_owned(),
+            ProviderConfig {
+                transport: provider,
+                allow: AllowList::new(),
+            },
+        );
         Ok(())
     }
 
-    pub(crate) fn delete_provider(&mut self, name: &str) -> Result<()> {
+    /// Delete `name` only while it is still the provider the caller observed.
+    /// A provider deleted and re-added since then is a different provider,
+    /// and its new targets must survive.
+    pub(crate) fn delete_provider(&mut self, name: &str, observed: &ProviderConfig) -> Result<()> {
         ensure!(
-            self.providers.contains_key(name),
-            "provider {name:?} does not exist"
+            self.providers.get(name) == Some(observed),
+            "provider {name:?} changed while sshpod was deleting it; run the command again"
         );
         ensure!(
             self.default_provider.as_deref() != Some(name),

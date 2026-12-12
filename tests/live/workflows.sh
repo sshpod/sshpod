@@ -49,6 +49,6 @@ trap 'exit 143' TERM
 filters=()
 if ! command -v devcontainer >/dev/null; then
     echo 'SKIP: Feature installation needs the optional Dev Container CLI on PATH.' >&2
-    filters+=(--skip installs_ordered_features)
+    filters+=(--skip installs_ordered_features --skip applies_runtime_settings_a_local_feature_requests)
 fi
 cargo test --locked --test devcontainer_workflows -- --ignored --nocapture --test-threads=1 "${filters[@]}"

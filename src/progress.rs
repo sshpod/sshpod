@@ -65,6 +65,18 @@ pub(crate) fn emit(level: Level, message: fmt::Arguments<'_>) {
     if level.severity() > threshold.severity() {
         return;
     }
+    write_stderr(level, message);
+}
+
+/// Report a notice that every log level shows, because the operation is
+/// not the one the user's configuration describes. Callers pass escaped,
+/// bounded text.
+pub(crate) fn announce(message: fmt::Arguments<'_>) {
+    journal::record_progress(Level::Notice, message);
+    write_stderr(Level::Notice, message);
+}
+
+fn write_stderr(level: Level, message: fmt::Arguments<'_>) {
     let stderr = io::stderr();
     let mut out = if stderr.is_terminal() {
         AutoStream::auto(stderr.lock())

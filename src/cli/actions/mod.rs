@@ -43,8 +43,12 @@ pub enum Action {
         devcontainer: Option<String>,
         /// Network Git URL for bootstrapping an SSH workspace.
         repo: Option<String>,
-        /// Branch, tag, or commit to check out when creating an SSH target.
+        /// Branch, tag, commit, or `refs/` name to check out when creating an SSH target.
         git_ref: Option<String>,
+        /// Checkout-relative directory used as the workspace root of a new SSH Git target.
+        subdir: Option<String>,
+        /// Temporary runtime grants for the explicitly selected provider.
+        allow: Vec<String>,
     },
     /// Delete the selected container and forget its target binding.
     Delete {
@@ -59,6 +63,8 @@ pub enum Action {
         workspace: String,
         /// Explicit provider selection, when supplied.
         provider: Option<String>,
+        /// Temporary runtime grants for the explicitly selected provider.
+        allow: Vec<String>,
     },
     /// Fetch and fast-forward the checkout in a running SSH workspace.
     Pull {
@@ -91,6 +97,8 @@ pub enum Action {
         command: Vec<String>,
         /// Environment overrides for this session.
         environment: session::Environment,
+        /// How the session enters the workspace.
+        entry: session::SessionEntry,
     },
     /// Attach to the preferred shell and run the configured attach hook.
     Shell {
@@ -100,8 +108,8 @@ pub enum Action {
         provider: Option<String>,
         /// Environment overrides for this session.
         environment: session::Environment,
-        /// Start or resume the configured target before attaching.
-        start: bool,
+        /// How the session enters the workspace.
+        entry: session::SessionEntry,
     },
     /// Generate an OpenSSH configuration entry.
     SshConfig {

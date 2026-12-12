@@ -1,5 +1,7 @@
 //! Inspect configured provider prerequisites without running project code.
 
+mod runtime;
+
 use std::{
     borrow::Cow,
     io::{self, Write},
@@ -11,8 +13,14 @@ use serde::Serialize;
 
 use crate::{
     config::Store,
-    provider::{Executor, Provider, probe, validate_name},
+    devcontainer::{ByteSize, HostRequirements},
+    provider::{
+        Executor, Provider,
+        facts::{self, HostFacts, StorageTarget},
+        probe, validate_name,
+    },
 };
+use runtime::RuntimeFacts;
 
 #[derive(Serialize)]
 struct CheckResult {
@@ -21,10 +29,11 @@ struct CheckResult {
     detail: Cow<'static, str>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Outcome {
     Pass,
+    /// Advisory: never changes the exit status.
     Warn,
     Fail,
     Skip,
@@ -70,26 +79,40 @@ pub(super) struct Requirements {
 /// Returns an error if the provider is unknown, a required check fails,
 /// or output cannot be written.
 pub fn execute(name: &str, json: bool) -> Result<()> {
-    execute_for_requirements(name, json, Requirements::default())
+    execute_for_requirements(name, json, Requirements::default(), None)
 }
 
+/// Host facts are inventory here; only `compare` from `check` turns them into
+/// advisory warnings, which never fail readiness.
 pub(super) fn execute_for_requirements(
     name: &str,
     json: bool,
     requirements: Requirements,
+    compare: Option<&HostRequirements>,
 ) -> Result<()> {
     validate_name(name, "provider")?;
     let settings = Store::discover()?.load()?;
     let provider = settings
         .provider(name)
         .with_context(|| format!("provider {name:?} does not exist"))?;
-    let checks = inspect(
+    let storage = storage_target(provider);
+    let (checks, Facts { host, runtime }) = inspect(
         &Executor::new(name, provider).noninteractive(),
         requirements,
+        &storage,
     );
     let mut out = io::stdout().lock();
     if json {
-        let report = serde_json::json!({ "provider": name, "checks": checks });
+        let report = serde_json::json!({
+            "provider": name,
+            "checks": checks,
+            "facts": {
+                "cpus": host.cpus,
+                "memory_bytes": host.memory_bytes,
+                "available_storage_bytes": host.storage_bytes,
+            },
+            "runtime": runtime.json(),
+        });
         serde_json::to_writer(&mut out, &report)?;
         writeln!(out)?;
     } else {
@@ -103,6 +126,13 @@ pub(super) fn execute_for_requirements(
                 row.detail
             )?;
         }
+        write_facts(&mut out, &host, &storage)?;
+        for warning in compare
+            .map(|wanted| crate::workspace::shortfalls(wanted, &host, &storage))
+            .unwrap_or_default()
+        {
+            writeln!(out, "Warning: {warning}")?;
+        }
     }
     ensure!(
         checks.iter().all(|row| row.status != Outcome::Fail),
@@ -111,40 +141,117 @@ pub(super) fn execute_for_requirements(
     Ok(())
 }
 
-fn inspect(executor: &Executor, requirements: Requirements) -> Vec<CheckResult> {
+/// Measure where a checkout would live without a workspace: the current
+/// directory locally, or the default checkout parent over SSH, so no client
+/// path is ever sent to the provider.
+fn storage_target(provider: &Provider) -> StorageTarget {
+    match provider {
+        Provider::Ssh { .. } => StorageTarget::Estimate(crate::workspace::CHECKOUT_PARENT),
+        Provider::Local { .. } => std::env::current_dir()
+            .ok()
+            .and_then(|directory| directory.to_str().map(StorageTarget::path))
+            .unwrap_or(StorageTarget::Unmeasured),
+    }
+}
+
+fn write_facts(out: &mut impl Write, host: &HostFacts, storage: &StorageTarget) -> io::Result<()> {
+    let bytes = |value: Option<u64>| {
+        value.map_or_else(
+            || "unknown".to_owned(),
+            |bytes| ByteSize::new(bytes).binary().to_string(),
+        )
+    };
+    let cpus = host
+        .cpus
+        .map_or_else(|| "unknown".to_owned(), |count| count.to_string());
+    writeln!(out, "Host CPUs: {cpus}")?;
+    writeln!(out, "Host memory: {}", bytes(host.memory_bytes))?;
+    writeln!(
+        out,
+        "Available storage {storage}: {}",
+        bytes(host.storage_bytes)
+    )
+}
+
+/// Facts read from a completed probe; unknown otherwise.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Facts {
+    host: HostFacts,
+    runtime: RuntimeFacts,
+}
+
+fn inspect(
+    executor: &Executor,
+    requirements: Requirements,
+    storage: &StorageTarget,
+) -> (Vec<CheckResult>, Facts) {
     let remote = matches!(executor.provider(), Provider::Ssh { .. });
+    let [storage_mode, storage_path] = storage.arguments();
     let command = executor.probe_command(
         "/bin/sh",
         &[
             "-c".into(),
-            include_str!("../../provider/health.sh").into(),
+            facts::READINESS_SCRIPT.into(),
             "sshpod-doctor".into(),
             executor.provider().podman().into_owned(),
             if remote { "ssh" } else { "local" }.into(),
             if requirements.compose { "compose" } else { "" }.into(),
+            storage_mode,
+            storage_path,
+            crate::podman::RUNTIME_FORMAT.into(),
         ],
     );
-    let (output, trouble) = match probe::run(command, Duration::from_secs(10), |_| false) {
-        Ok(probe::ProbeOutput::Completed(status, output)) if status.success() => (output, None),
-        Ok(probe::ProbeOutput::Completed(_, output)) => (
+    let (output, trouble, facts) = outcome(probe::run(command, Duration::from_secs(10), |_| false));
+    let checks = report(remote, &output, trouble, requirements, &facts.runtime);
+    (checks, facts)
+}
+
+/// The readiness output, any probe trouble, and the facts. Facts are read
+/// only from a completed probe: a cut-off tail may end inside a value, and
+/// facts never fail readiness once its tokens were all printed.
+fn outcome(result: Result<probe::ProbeOutput>) -> (String, Option<Cow<'static, str>>, Facts) {
+    let unknown = Facts::default();
+    match result {
+        Ok(probe::ProbeOutput::Completed(status, output, _)) if status.success() => {
+            let facts = Facts {
+                host: HostFacts::parse(&output),
+                runtime: RuntimeFacts::parse(&output),
+            };
+            (output, None, facts)
+        }
+        Ok(probe::ProbeOutput::TimedOut(output, _) | probe::ProbeOutput::Exceeded(output))
+            if facts::started(&output) =>
+        {
+            (output, None, unknown)
+        }
+        Ok(probe::ProbeOutput::Completed(_, output, _)) => (
             output,
             Some(Cow::Borrowed("provider probe exited unsuccessfully")),
+            unknown,
         ),
-        Ok(probe::ProbeOutput::TimedOut(output)) => {
-            (output, Some(Cow::Borrowed("provider probe timed out")))
-        }
+        Ok(probe::ProbeOutput::TimedOut(output, _)) => (
+            output,
+            Some(Cow::Borrowed("provider probe timed out")),
+            unknown,
+        ),
+        Ok(probe::ProbeOutput::Exceeded(output)) => (
+            output,
+            Some(Cow::Borrowed("provider probe returned too much output")),
+            unknown,
+        ),
         Ok(probe::ProbeOutput::Matched) => (
             String::new(),
             Some(Cow::Borrowed("provider probe ended unexpectedly")),
+            unknown,
         ),
         Err(error) => (
             String::new(),
             Some(Cow::Owned(format!(
                 "provider probe could not run: {error:#}"
             ))),
+            unknown,
         ),
-    };
-    report(remote, &output, trouble, requirements)
+    }
 }
 
 fn report(
@@ -152,6 +259,7 @@ fn report(
     output: &str,
     trouble: Option<Cow<'static, str>>,
     requirements: Requirements,
+    runtime: &RuntimeFacts,
 ) -> Vec<CheckResult> {
     let has = |key: &str| output.lines().any(|line| line == key);
     let connected = has("connected");
@@ -200,11 +308,14 @@ fn report(
         "Podman CLI",
         "check the configured Podman executable",
     ));
-    checks.push(runtime_check(
+    let engine = runtime_check(
         "runtime",
         "Podman runtime",
         "run podman info on the provider",
-    ));
+    );
+    let ready = engine.status == Outcome::Pass;
+    checks.push(engine);
+    checks.extend(runtime.checks(ready));
     if remote {
         checks.extend(
             SSH_TOOLS
@@ -271,7 +382,195 @@ fn row(
 
 #[cfg(test)]
 mod tests {
-    use super::{Cow, Outcome, Requirements, report};
+    use std::{os::unix::process::ExitStatusExt, process::ExitStatus};
+
+    use super::{
+        Cow, Facts, Outcome, Requirements, RuntimeFacts, outcome, probe::ProbeOutput, report,
+    };
+
+    const ROOTLESS: &str = r#"[true,false,false,[{"container_id":0,"host_id":1000,"size":1},{"container_id":1,"host_id":100000,"size":65536}],[{"container_id":0,"host_id":1000,"size":1},{"container_id":1,"host_id":100000,"size":65536}]]"#;
+
+    fn completed(output: &str) -> (Vec<(&'static str, Outcome)>, Facts) {
+        let (output, trouble, facts) = outcome(Ok(ProbeOutput::Completed(
+            ExitStatus::from_raw(0),
+            output.to_owned(),
+            String::new(),
+        )));
+        let checks = report(
+            false,
+            &output,
+            trouble,
+            Requirements::default(),
+            &facts.runtime,
+        );
+        (
+            checks
+                .into_iter()
+                .map(|row| (row.check, row.status))
+                .collect(),
+            facts,
+        )
+    }
+
+    fn status(checks: &[(&'static str, Outcome)], check: &str) -> Option<Outcome> {
+        checks
+            .iter()
+            .find(|(name, _)| *name == check)
+            .map(|(_, status)| *status)
+    }
+
+    #[test]
+    fn a_completed_probe_grades_the_projected_runtime() {
+        let tokens = "connected\ndevcontainer\npodman\nruntime-started\nruntime\n";
+        let (checks, facts) = completed(&format!(
+            "{tokens}sshpod-fact:begin\nsshpod-fact:cpus=8\nsshpod-runtime:selinux-enforce=unknown\nsshpod-runtime:info={ROOTLESS}\n"
+        ));
+        assert_eq!(facts.host.cpus, Some(8));
+        for check in [
+            "Podman runtime",
+            "Rootless",
+            "Subordinate UIDs",
+            "Subordinate GIDs",
+            "SELinux",
+        ] {
+            assert_eq!(status(&checks, check), Some(Outcome::Pass), "{check}");
+        }
+    }
+
+    #[test]
+    fn a_failed_projection_with_a_healthy_engine_passes_with_unknown_facts() {
+        let (checks, facts) = completed(
+            "connected\ndevcontainer\npodman\nruntime-started\nruntime\nsshpod-fact:begin\nsshpod-runtime:selinux-enforce=unknown\nsshpod-runtime:info=unknown\n",
+        );
+        assert_eq!(facts.runtime, RuntimeFacts::default());
+        assert_eq!(status(&checks, "Podman runtime"), Some(Outcome::Pass));
+        for check in [
+            "Rootless",
+            "Subordinate UIDs",
+            "Subordinate GIDs",
+            "SELinux",
+        ] {
+            assert_eq!(status(&checks, check), Some(Outcome::Warn), "{check}");
+        }
+        assert!(checks.iter().all(|(_, status)| *status != Outcome::Fail));
+    }
+
+    #[test]
+    fn a_payload_shaped_like_a_token_or_fact_changes_nothing() {
+        let tokens = "connected\ndevcontainer\npodman\nruntime-started\nruntime-failed\n";
+        for payload in [
+            "runtime",
+            "connected",
+            "sshpod-fact:begin",
+            "sshpod-fact:cpus=99",
+        ] {
+            let (checks, facts) = completed(&format!(
+                "{tokens}sshpod-runtime:selinux-enforce=unknown\nsshpod-runtime:info={payload}\n"
+            ));
+            assert_eq!(status(&checks, "Podman runtime"), Some(Outcome::Fail));
+            assert_eq!(status(&checks, "Rootless"), Some(Outcome::Skip));
+            assert_eq!(facts, Facts::default(), "{payload}");
+        }
+    }
+
+    #[test]
+    fn a_probe_cut_inside_the_payload_keeps_tokens_and_drops_runtime_facts() {
+        let tokens = "connected\ndevcontainer\npodman\nruntime-started\nruntime\n";
+        let cut = format!(
+            "{tokens}sshpod-fact:begin\nsshpod-fact:cpus=8\nsshpod-fact:memory-kib=16\nsshpod-fact:storage-kib=4\nsshpod-runtime:selinux-enforce=1\nsshpod-runtime:info=[true,false,false,null"
+        );
+        for result in [
+            ProbeOutput::TimedOut(cut.clone(), String::new()),
+            ProbeOutput::Exceeded(cut.clone()),
+        ] {
+            let (output, trouble, facts) = outcome(Ok(result));
+            assert!(trouble.is_none());
+            assert_eq!(facts, Facts::default());
+            let checks = report(
+                false,
+                &output,
+                trouble,
+                Requirements::default(),
+                &facts.runtime,
+            );
+            assert!(
+                checks
+                    .iter()
+                    .any(|row| row.check == "Podman runtime" && row.status == Outcome::Pass)
+            );
+            assert!(
+                checks
+                    .iter()
+                    .any(|row| row.check == "Rootless" && row.status == Outcome::Warn)
+            );
+        }
+    }
+
+    #[test]
+    fn only_failures_change_the_exit_status() {
+        let tokens = "connected\ndevcontainer\npodman\nruntime-started\nruntime\n";
+        let singleton = r#"[{"container_id":0,"host_id":1000,"size":1}]"#;
+        for (info, fails) in [
+            ("[false,true,true,null,null]".to_owned(), false),
+            (format!("[true,true,false,{singleton},{singleton}]"), true),
+        ] {
+            let (checks, _) = completed(&format!(
+                "{tokens}sshpod-runtime:selinux-enforce=0\nsshpod-runtime:info={info}\n"
+            ));
+            assert!(
+                checks.iter().any(|(_, status)| *status == Outcome::Warn),
+                "{info}"
+            );
+            assert_eq!(
+                checks.iter().any(|(_, status)| *status == Outcome::Fail),
+                fails,
+                "{info}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cut_off_facts_tail_keeps_readiness_and_leaves_facts_unknown() {
+        let tokens = "connected\ndevcontainer\npodman\nruntime-started\nruntime\n";
+        // The last value is cut inside its digits; it must not become a fact.
+        let partial =
+            format!("{tokens}sshpod-fact:begin\nsshpod-fact:cpus=8\nsshpod-fact:memory-kib=16");
+        for result in [
+            ProbeOutput::TimedOut(partial.clone(), String::new()),
+            ProbeOutput::Exceeded(partial.clone()),
+        ] {
+            let (output, trouble, facts) = outcome(Ok(result));
+            assert!(trouble.is_none());
+            assert_eq!(facts, Facts::default());
+            let checks = report(
+                false,
+                &output,
+                trouble,
+                Requirements::default(),
+                &facts.runtime,
+            );
+            assert!(checks.iter().all(|row| row.status != Outcome::Fail));
+            assert!(
+                checks
+                    .iter()
+                    .any(|row| row.check == "Podman runtime" && row.status == Outcome::Pass)
+            );
+        }
+        for (result, expected) in [
+            (
+                ProbeOutput::TimedOut(tokens.to_owned(), String::new()),
+                "provider probe timed out",
+            ),
+            (
+                ProbeOutput::Exceeded(tokens.to_owned()),
+                "provider probe returned too much output",
+            ),
+        ] {
+            let (_, trouble, facts) = outcome(Ok(result));
+            assert_eq!(trouble.as_deref(), Some(expected));
+            assert_eq!(facts, Facts::default());
+        }
+    }
 
     #[test]
     fn disabled_lingering_warns_without_failing_provider_readiness() {
@@ -280,6 +579,7 @@ mod tests {
             "connected\nlinger-disabled\ngit\nflock\nmktemp\nrealpath\nmv\npodman\nruntime-started\nruntime\n",
             None,
             Requirements::default(),
+            &RuntimeFacts::default(),
         );
         assert!(checks.iter().all(|row| row.status != Outcome::Fail));
         assert!(
@@ -296,6 +596,7 @@ mod tests {
             "connected\ngit\nflock-failed\nmktemp\nrealpath\nmv\npodman\nruntime-started\n",
             Some(Cow::Borrowed("provider probe timed out")),
             Requirements::default(),
+            &RuntimeFacts::default(),
         );
         for (check, outcome) in [
             ("SSH connection", Outcome::Pass),
@@ -304,6 +605,7 @@ mod tests {
             ("flock", Outcome::Fail),
             ("Podman CLI", Outcome::Pass),
             ("Podman runtime", Outcome::Skip),
+            ("Rootless", Outcome::Skip),
         ] {
             assert!(
                 checks
@@ -347,7 +649,13 @@ mod tests {
                 "prerequisite unavailable",
             ),
         ] {
-            let checks = report(false, &output, trouble, requirements);
+            let checks = report(
+                false,
+                &output,
+                trouble,
+                requirements,
+                &RuntimeFacts::default(),
+            );
             assert!(checks.iter().any(|row| {
                 row.check == "Podman Compose" && row.status == outcome && row.detail == detail
             }));

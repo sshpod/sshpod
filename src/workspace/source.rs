@@ -8,12 +8,122 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::provider::{
-    Executor, Provider, git_repository_path, is_git_source, validate_network_git_source,
+use crate::{
+    config::{Config, InvalidSubdir, WorkspaceSubdir, WorkspaceTarget},
+    naming::{self, sanitize},
+    provider::{
+        Executor, Provider, ProviderUnavailable, git_repository_path, is_git_source,
+        validate_network_git_source,
+    },
 };
 
-use super::{ResolvedTarget, plan::hex_digest, sanitize};
+use super::{ResolvedTarget, container, plan::hex_digest, root::CheckoutRoot};
 use sha2::{Digest, Sha256};
+
+const MAX_NAME_BYTES: usize = 255;
+
+/// A saved binding without a recorded checkout that derives, or has already
+/// claimed, the same legacy checkout directory as another binding.
+#[derive(Clone, Debug)]
+pub(super) struct CheckoutRival {
+    workspace: String,
+    provider_name: String,
+    provider: Provider,
+    container_name: Option<String>,
+    compose: bool,
+    claimed: bool,
+}
+
+impl CheckoutRival {
+    fn name_record(&self) -> container::NameRecord<'_> {
+        container::NameRecord {
+            recorded: self.container_name.as_deref(),
+            compose: self.compose,
+        }
+    }
+}
+
+/// Several legacy bindings share one checkout directory and their containers
+/// do not show which of them owns it.
+#[derive(Debug)]
+pub(super) struct AmbiguousCheckout(String);
+
+impl std::fmt::Display for AmbiguousCheckout {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AmbiguousCheckout {}
+
+pub(super) struct Checkout {
+    pub(super) root: CheckoutRoot,
+    leaf: Option<String>,
+}
+
+impl Checkout {
+    fn source(target: &ResolvedTarget) -> Self {
+        Self {
+            root: CheckoutRoot::new(target.source.clone()),
+            leaf: None,
+        }
+    }
+
+    /// Store a newly resolved leaf in the binding; true when it changed.
+    pub(super) fn record(&self, binding: &mut WorkspaceTarget) -> bool {
+        match &self.leaf {
+            Some(leaf) if binding.checkout.is_none() => {
+                binding.checkout = Some(leaf.clone());
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Only Git sources on SSH providers are cloned into a provider checkout.
+pub(super) fn uses_checkout(provider: &Provider, source: &str) -> bool {
+    matches!(provider, Provider::Ssh { .. }) && is_git_source(source)
+}
+
+pub(super) fn checkout_rivals(
+    config: &Config,
+    workspace: &str,
+    provider_name: &str,
+    provider: &Provider,
+    binding: &WorkspaceTarget,
+) -> Vec<CheckoutRival> {
+    if binding.checkout.is_some() || !uses_checkout(provider, &binding.source) {
+        return Vec::new();
+    }
+    let leaf = naming::legacy_checkout_leaf(workspace, provider_name);
+    let mut rivals = Vec::new();
+    for (other_workspace, entry) in &config.workspaces {
+        for (other_provider, other) in &entry.targets {
+            let Some(transport) = config.provider(other_provider) else {
+                continue;
+            };
+            let same = other_workspace == workspace && other_provider == provider_name;
+            if same || !uses_checkout(transport, &other.source) {
+                continue;
+            }
+            let claimed = other.checkout.as_deref() == Some(leaf.as_str());
+            let derived = other.checkout.is_none()
+                && naming::legacy_checkout_leaf(other_workspace, other_provider) == leaf;
+            if claimed || derived {
+                rivals.push(CheckoutRival {
+                    workspace: other_workspace.clone(),
+                    provider_name: other_provider.clone(),
+                    provider: transport.clone(),
+                    container_name: other.container_name.clone(),
+                    compose: other.compose.is_some(),
+                    claimed,
+                });
+            }
+        }
+    }
+    rivals
+}
 
 /// Interpret the positional source without changing existing named targets.
 pub(crate) fn source_input(
@@ -41,28 +151,23 @@ pub(crate) fn source_input(
     Ok((workspace, Some(positional)))
 }
 
-pub(super) fn validate_git_ref(reference: &str) -> Result<()> {
-    ensure!(
-        !reference.is_empty()
-            && !reference.starts_with('-')
-            && !reference.chars().any(char::is_control),
-        "invalid Git ref; use a branch, tag, or full commit ID"
-    );
-    Ok(())
-}
-
 pub(super) fn infer_source(provider: &Provider, current_directory: &Path) -> Result<String> {
     match provider {
-        Provider::Local { .. } => Ok(current_directory
-            .canonicalize()
-            .with_context(|| {
+        Provider::Local { .. } => {
+            let canonical = current_directory.canonicalize().with_context(|| {
                 format!(
                     "failed to resolve current directory {}",
                     current_directory.display()
                 )
-            })?
-            .display()
-            .to_string()),
+            })?;
+            // A lossy path could select a different checkout before discovery.
+            Ok(canonical
+                .to_str()
+                .context(
+                    "the current directory path is not valid UTF-8; sshpod requires UTF-8 paths",
+                )?
+                .to_owned())
+        }
         Provider::Ssh { .. } => {
             let output = Command::new("git")
                 .current_dir(current_directory)
@@ -84,61 +189,196 @@ pub(super) fn infer_source(provider: &Provider, current_directory: &Path) -> Res
     }
 }
 
-/// Resolve the checkout from the SSH session's physical starting directory.
-/// The checkout itself is checked separately for symlinks before reuse.
+/// Where `directory` sits below the top level of its local Git checkout, so
+/// `check` can show the `--subdir` an SSH target of this project needs, or
+/// why no selector can name it. Best-effort: outside a Git checkout, at its
+/// top level, or without Git, there is nothing to show.
+pub(super) fn local_checkout_subdir(
+    directory: &Path,
+) -> Option<Result<WorkspaceSubdir, InvalidSubdir>> {
+    let output = Command::new("git")
+        .current_dir(directory)
+        .args(["rev-parse", "--show-prefix"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    checkout_prefix(&output.stdout)
+}
+
+/// Interpret `git rev-parse --show-prefix`: empty at the top level, else the
+/// directory with one trailing slash and Git's newline.
+fn checkout_prefix(output: &[u8]) -> Option<Result<WorkspaceSubdir, InvalidSubdir>> {
+    let prefix = std::str::from_utf8(output).ok()?;
+    let prefix = prefix.strip_suffix('\n').unwrap_or(prefix);
+    (!prefix.is_empty()).then(|| WorkspaceSubdir::from_argument(prefix))
+}
+
+/// SSH checkouts live here, relative to the session's physical start directory.
+pub(crate) const CHECKOUT_PARENT: &str = ".local/share/sshpod/workspaces";
+
+/// A recorded Git checkout without a subdirectory can resolve its login-relative
+/// root in the same bounded call that reads its saved configuration. Legacy
+/// names and subdirectories still go through full ownership and root resolution.
+pub(super) fn session_checkout(target: &ResolvedTarget) -> Option<String> {
+    (uses_checkout(&target.provider, &target.source) && target.subdir.is_none())
+        .then(|| {
+            target
+                .checkout
+                .as_ref()
+                .map(|leaf| format!("{CHECKOUT_PARENT}/{leaf}"))
+        })
+        .flatten()
+}
+
 pub(super) fn checkout_path(
     executor: &Executor,
     workspace: &str,
     target: &ResolvedTarget,
-) -> Result<String> {
-    let location = checkout_location(workspace, target);
-    if matches!(target.provider, Provider::Ssh { .. }) && is_git_source(&target.source) {
-        let home = executor.run("pwd", &["-P".into()])?;
-        return Ok(super::join_path(&home, &location));
-    }
-    Ok(location)
+) -> Result<CheckoutRoot> {
+    Ok(resolve_checkout(executor, workspace, target)?.root)
 }
 
-/// Managed clones are anchored to the SSH login directory, just like the
-/// provisioning path. A reader can resolve this relative path on the host.
-pub(super) fn checkout_location(workspace: &str, target: &ResolvedTarget) -> String {
-    if matches!(target.provider, Provider::Ssh { .. }) && is_git_source(&target.source) {
-        return format!(
-            ".local/share/sshpod/workspaces/{}-{}",
-            sanitize(workspace),
-            sanitize(&target.provider_name)
-        );
+/// Resolve the checkout from the SSH session's physical starting directory.
+/// The checkout itself is checked separately for symlinks before reuse.
+pub(super) fn resolve_checkout(
+    executor: &Executor,
+    workspace: &str,
+    target: &ResolvedTarget,
+) -> Result<Checkout> {
+    if !uses_checkout(&target.provider, &target.source) {
+        return Ok(Checkout::source(target));
     }
-    target.source.clone()
+    let leaf = checkout_leaf(executor, workspace, target)?;
+    // The sentinel preserves pwd's trailing newline and any whitespace in the
+    // path. Remove exactly pwd's newline plus the sentinel, never trim.
+    let output = executor.run_bytes(
+        "/bin/sh",
+        &[
+            "-c".into(),
+            "path=$(pwd -P && printf '.') || exit; printf '%s\\0' \"${path%??}\"".into(),
+            "sshpod-start-directory".into(),
+        ],
+    )?;
+    let home = super::root::absolute_path(&output)?;
+    Ok(Checkout {
+        root: CheckoutRoot::new(format!("{home}/{CHECKOUT_PARENT}/{leaf}")),
+        leaf: Some(leaf),
+    })
+}
+
+/// A legacy binding keeps its legacy leaf, so its mounts and fingerprint stay
+/// stable even when the directory must be cloned again. When other saved
+/// legacy bindings derive the same leaf, the one with a container keeps it.
+fn checkout_leaf(executor: &Executor, workspace: &str, target: &ResolvedTarget) -> Result<String> {
+    if let Some(leaf) = &target.checkout {
+        return Ok(leaf.clone());
+    }
+    let provider = &target.provider_name;
+    let legacy = naming::legacy_checkout_leaf(workspace, provider);
+    let rivals = &target.checkout_rivals;
+    if rivals.is_empty() {
+        return Ok(legacy);
+    }
+    if rivals.iter().any(|rival| rival.claimed) {
+        return naming::hashed_checkout_leaf(workspace, provider);
+    }
+    // The operated target keeps its strict errors; a rival only answers
+    // whether it owns a container.
+    let own = container::resolve(executor, workspace, target.name_record())?
+        .current
+        .is_some();
+    let mut owners = usize::from(own);
+    let mut unreachable: Vec<&str> = Vec::new();
+    for rival in rivals {
+        let rival_provider = rival.provider_name.as_str();
+        if unreachable.contains(&rival_provider) {
+            continue;
+        }
+        let executor = Executor::new(rival_provider, &rival.provider);
+        match container::owns_container(&executor, &rival.workspace, rival.name_record()) {
+            Ok(owned) => owners += usize::from(owned),
+            // Reporting the rival's transport failure would blame the target.
+            Err(error) if error.is::<ProviderUnavailable>() => unreachable.push(rival_provider),
+            Err(error) => {
+                return Err(error.context(format!(
+                    "could not check whether workspace {:?} on provider {rival_provider:?}, which shares the remote checkout {legacy}, has a container",
+                    rival.workspace
+                )));
+            }
+        }
+    }
+    match (own, owners) {
+        (true, 1) if unreachable.is_empty() => Ok(legacy),
+        (false, 1) if unreachable.is_empty() => naming::hashed_checkout_leaf(workspace, provider),
+        _ => Err(ambiguous_checkout(workspace, target, &legacy, owners, &unreachable).into()),
+    }
+}
+
+fn ambiguous_checkout(
+    workspace: &str,
+    target: &ResolvedTarget,
+    legacy: &str,
+    owners: usize,
+    unreachable: &[&str],
+) -> AmbiguousCheckout {
+    let names = std::iter::once((workspace, target.provider_name.as_str()))
+        .chain(
+            target
+                .checkout_rivals
+                .iter()
+                .map(|rival| (rival.workspace.as_str(), rival.provider_name.as_str())),
+        )
+        .map(|(name, provider)| format!("{name:?} on provider {provider:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let found = if owners > 1 {
+        "more than one of them has a container"
+    } else if unreachable.is_empty() {
+        "none of them has a container"
+    } else {
+        "not all of them could be checked for a container"
+    };
+    let notes = if unreachable.is_empty() {
+        String::new()
+    } else {
+        let providers = unreachable
+            .iter()
+            .map(|provider| format!("provider {provider:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("; {providers} could not be reached to check ownership")
+    };
+    AmbiguousCheckout(format!(
+        "workspaces {names} were created by an earlier sshpod and share the remote checkout {legacy}, and {found}, so sshpod cannot tell which one owns it{notes}; run `sshpod delete <workspace> --provider <provider>` for each workspace that should not keep it, then run `sshpod up` again"
+    ))
 }
 
 pub(super) fn prepare_source(
     executor: &Executor,
     workspace: &str,
     target: &ResolvedTarget,
-) -> Result<String> {
+) -> Result<Checkout> {
     match target.provider {
-        Provider::Local { .. } => Ok(target.source.clone()),
+        Provider::Local { .. } => Ok(Checkout::source(target)),
         Provider::Ssh { .. } if is_git_source(&target.source) => {
-            if let Some(reference) = &target.git_ref {
-                validate_git_ref(reference)?;
-            }
-            let destination = checkout_path(executor, workspace, target)?;
+            let checkout = resolve_checkout(executor, workspace, target)?;
+            let destination = checkout.root.as_str().to_owned();
             let parent = Path::new(&destination)
                 .parent()
                 .and_then(Path::to_str)
                 .context("invalid checkout path")?;
-            let canonical =
-                executor.run("realpath", &["-m".into(), "--".into(), destination.clone()])?;
+            let link = executor.run_status("test", &["-L".into(), destination.clone()])?;
             ensure!(
-                canonical == destination,
-                "remote checkout path traverses a symbolic link"
+                link.status.code() == Some(1),
+                "remote checkout is a symbolic link or cannot be inspected; restore the original checkout directory at this path on the provider after preserving any work"
             );
             let probe = executor.run_status("test", &["-e".into(), destination.clone()])?;
             match probe.status.code() {
                 Some(0) => {
                     executor.progress(format_args!("Checking the existing Git checkout"));
-                    let root = executor.run(
+                    let root = executor.run_bytes(
                         "git",
                         &[
                             "-C".into(),
@@ -148,7 +388,13 @@ pub(super) fn prepare_source(
                         ],
                     )?;
                     ensure!(
-                        root == destination,
+                        std::str::from_utf8(
+                            root.strip_suffix(b"\n")
+                                .context("Git returned an unterminated checkout path")?
+                        )? == executor
+                            .directory_context(&destination, &[])?
+                            .source
+                            .to_string_lossy(),
                         "existing checkout is not the expected repository root"
                     );
                     let origin = executor.run(
@@ -161,13 +407,24 @@ pub(super) fn prepare_source(
                             "remote.origin.url".into(),
                         ],
                     )?;
-                    ensure!(
-                        origin == target.source,
-                        "existing remote checkout has a different Git origin; use a different workspace name"
-                    );
+                    if origin != target.source {
+                        // An unrecorded leaf may be the checkout of a deleted
+                        // workspace that derived the same name. It can hold
+                        // unpushed work, so it is never removed automatically.
+                        ensure!(
+                            target.checkout.is_some(),
+                            "remote checkout {destination} on provider {:?} has a different Git origin; it was left by another workspace, possibly one that has been deleted, and sshpod does not remove it automatically. Remove {destination} on the provider after saving any work in it, then retry",
+                            target.provider_name
+                        );
+                        bail!(
+                            "existing remote checkout {destination} has a different Git origin; use a different workspace name"
+                        );
+                    }
                     check_checkout_ref(executor, &destination, target.git_ref.as_deref())?;
                 }
                 Some(1) => {
+                    let key = hex_digest("", &Sha256::digest(&destination))?;
+                    check_name_lengths(&destination, &key)?;
                     executor.progress(format_args!("Cloning the Git repository"));
                     executor.run("mkdir", &["-p".into(), "--".into(), parent.to_owned()])?;
                     clone_checkout(
@@ -176,6 +433,7 @@ pub(super) fn prepare_source(
                         target.git_ref.as_deref(),
                         parent,
                         &destination,
+                        key,
                     )?;
                 }
                 _ => bail!(
@@ -184,14 +442,14 @@ pub(super) fn prepare_source(
                     probe.status
                 ),
             }
-            Ok(destination)
+            Ok(checkout)
         }
         Provider::Ssh { .. } => {
             ensure!(
                 Path::new(&target.source).is_absolute(),
                 "SSH workspace source must be a Git URL or an absolute remote path"
             );
-            Ok(target.source.clone())
+            Ok(Checkout::source(target))
         }
     }
 }
@@ -233,8 +491,8 @@ fn clone_checkout(
     reference: Option<&str>,
     parent: &str,
     destination: &str,
+    key: String,
 ) -> Result<()> {
-    let key = hex_digest("", &Sha256::digest(destination))?;
     executor.run_logged(
         Some(parent),
         "/bin/sh",
@@ -249,9 +507,87 @@ fn clone_checkout(
         ],
     )
 }
+/// Fail rather than shorten a name: a truncated name could alias another checkout.
+fn check_name_lengths(destination: &str, key: &str) -> Result<()> {
+    // The lock and staging names created by source_clone.sh.
+    let prefix = format!(".sshpod-checkout-{key}");
+    let generated = [format!("{prefix}.lock"), format!("{prefix}.stage.XXXXXXXX")];
+    let longest = Path::new(destination)
+        .components()
+        .map(|component| component.as_os_str().len())
+        .chain(generated.iter().map(String::len))
+        .max()
+        .unwrap_or_default();
+    ensure!(
+        longest <= MAX_NAME_BYTES,
+        "remote checkout path {destination:?} has a name longer than {MAX_NAME_BYTES} bytes; sshpod never shortens checkout names, so use a provider account with a shorter home directory path"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_git_source;
+    use super::*;
+
+    #[test]
+    fn rejects_checkout_names_longer_than_the_filesystem_limit() -> Result<()> {
+        let key = "0".repeat(64);
+        let leaf = naming::hashed_checkout_leaf(&"w".repeat(48), &"p".repeat(48))?;
+        check_name_lengths(
+            &format!("/home/user/.local/share/sshpod/workspaces/{leaf}"),
+            &key,
+        )?;
+        let legacy = naming::legacy_checkout_leaf(&"w".repeat(48), &"p".repeat(48));
+        check_name_lengths(&format!("/home/{}/{legacy}", "h".repeat(255)), &key)?;
+        let error = check_name_lengths(&format!("/home/{}/{leaf}", "h".repeat(256)), &key)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(error.contains("longer than 255 bytes"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn distinguishes_the_checkout_root_from_nested_and_unusable_directories() {
+        let selector = |output: &[u8]| checkout_prefix(output).map(|r| r.map(String::from));
+        assert_eq!(selector(b"\n"), None);
+        assert_eq!(selector(b""), None);
+        assert_eq!(
+            selector(b"services/api/\n"),
+            Some(Ok("services/api".to_owned()))
+        );
+        assert_eq!(
+            selector(b"with space /\n"),
+            Some(Ok("with space ".to_owned()))
+        );
+        let long = format!("{}/\n", "a".repeat(1025));
+        assert_eq!(selector(long.as_bytes()), Some(Err(InvalidSubdir::TooLong)));
+        assert_eq!(
+            selector(b"vendor/.git/x/\n"),
+            Some(Err(InvalidSubdir::GitComponent))
+        );
+        assert_eq!(selector(&[0xff, b'/', b'\n']), None);
+    }
+
+    #[test]
+    fn reads_the_local_checkout_prefix_with_git() -> Result<()> {
+        let temp = crate::config::TempDir::new()?;
+        let root = temp.path().join("repo");
+        let nested = root.join("services/api");
+        std::fs::create_dir_all(&nested)?;
+        let init = Command::new("git")
+            .args(["init", "-q"])
+            .arg(&root)
+            .stdin(Stdio::null())
+            .status()?;
+        ensure!(init.success(), "git init failed");
+        assert_eq!(local_checkout_subdir(&root), None);
+        assert_eq!(
+            local_checkout_subdir(&nested).map(|r| r.map(String::from)),
+            Some(Ok("services/api".to_owned()))
+        );
+        Ok(())
+    }
 
     #[test]
     fn recognizes_remote_git_sources() {

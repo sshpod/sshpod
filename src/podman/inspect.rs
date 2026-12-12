@@ -1,27 +1,35 @@
-use std::{
-    collections::BTreeMap,
-    path::{Component, Path},
-};
+use std::{collections::BTreeMap, time::Duration};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Deserialize;
+use serde_json::Value;
 
-use super::commands::{command_failure, container_exists};
-use crate::provider::Executor;
+use crate::provider::{Bounded, CommandOutput, Executor, Provider, ProviderUnavailable};
+
+/// Bounds an ownership or existence query, which may wait for an SSH prompt.
+pub(super) const QUERY_DEADLINE: Duration = Duration::from_secs(60);
+const QUERY_OUTPUT_LIMIT: usize = 64 * 1024;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Inspection {
     id: String,
+    #[serde(default)]
+    image: String,
     state: State,
     config: Config,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
 struct State {
+    #[serde(rename = "Status")]
     status: String,
+    #[serde(rename = "StartedAt", default)]
     started_at: Option<String>,
+    #[serde(rename = "HealthStatus", default)]
     health_status: Option<String>,
 }
 
@@ -33,12 +41,18 @@ struct Config {
 
 pub(crate) struct ManagedContainer {
     pub(crate) id: String,
+    image: String,
     pub(crate) status: String,
+    /// Podman's start time, which identifies the running instance.
     pub(crate) started_at: Option<String>,
     pub(crate) health: Option<String>,
     pub(crate) fingerprint: Option<String>,
+    pub(crate) subdir_identity: Option<String>,
     pub(crate) folder: Option<String>,
-    pub(crate) has_devcontainer_metadata: bool,
+    pub(crate) image_metadata: Option<String>,
+    pub(crate) mapping: Option<crate::identity::Mapping>,
+    /// The Feature runtime settings recorded at creation for this fingerprint.
+    pub(crate) feature_runtime: Option<crate::devcontainer::feature_metadata::FeatureRuntime>,
     pub(crate) rebuild_token: Option<String>,
     pub(crate) compose_project: Option<String>,
 }
@@ -52,12 +66,37 @@ impl ManagedContainer {
     }
 }
 
+/// The occupant of a container name, as seen by one workspace target.
+pub(crate) enum ContainerLookup {
+    Absent,
+    /// Unmanaged, or labeled for another workspace or provider.
+    Foreign,
+    Owned(Box<ManagedContainer>),
+}
+
 pub(crate) fn managed_container(
     executor: &Executor,
     name: &str,
     workspace: &str,
 ) -> Result<Option<ManagedContainer>> {
+    match inspect(executor, name, workspace, None)? {
+        ContainerLookup::Absent => Ok(None),
+        ContainerLookup::Foreign => Err(foreign(name)),
+        ContainerLookup::Owned(container) => Ok(Some(*container)),
+    }
+}
+
+/// Inspect a name whose occupant may legitimately belong to another target.
+pub(crate) fn lookup_container(
+    executor: &Executor,
+    name: &str,
+    workspace: &str,
+) -> Result<ContainerLookup> {
     inspect(executor, name, workspace, None)
+}
+
+fn foreign(name: &str) -> anyhow::Error {
+    anyhow::anyhow!("container {name:?} is unmanaged or belongs to another workspace/provider")
 }
 
 /// During an interrupted create, Podman may have allocated the name before
@@ -68,76 +107,208 @@ pub(crate) fn staged_container(
     workspace: &str,
     token: &str,
 ) -> Result<Option<ManagedContainer>> {
-    inspect(executor, name, workspace, Some(token))
+    match inspect(executor, name, workspace, Some(token))? {
+        ContainerLookup::Absent => Ok(None),
+        ContainerLookup::Foreign => Err(foreign(name)),
+        ContainerLookup::Owned(container) => Ok(Some(*container)),
+    }
 }
+
+// Avoid transferring the container environment and unrelated inspect data
+// over SSH for status and ownership checks.
+pub(super) const FORMAT: &str = concat!(
+    r#"[{"Id":{{json .ID}},"Image":{{json .Image}},"State":{"Status":{{json .State.Status}},"StartedAt":{{json .State.StartedAt}},"HealthStatus":{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}},"Config":{"Labels":{ "#,
+    r#"{{$sep := ""}}{{range $k, $v := .Config.Labels}}{{if or (eq $k "sshpod.managed" "sshpod.provider" "sshpod.workspace" "sshpod.folder" "sshpod.fingerprint" "sshpod.subdir-identity" "sshpod.rebuild" "com.docker.compose.project") (and (eq $k "sshpod.image-metadata" "sshpod.user-mapping") (le (len $v) 512)) (and (eq $k "sshpod.feature-runtime") (le (len $v) 2048))}}{{$sep}}{{json $k}}:{{json $v}}{{$sep = ","}}{{end}}{{end}} }}}]"#
+);
 
 fn inspect(
     executor: &Executor,
     name: &str,
     workspace: &str,
     token: Option<&str>,
-) -> Result<Option<ManagedContainer>> {
-    // Avoid transferring the container environment and unrelated inspect data
-    // over SSH for status and ownership checks.
-    let format = concat!(
-        r#"[{"Id":{{json .ID}},"State":{"Status":{{json .State.Status}},"#,
-        r#""StartedAt":{{json .State.StartedAt}},"#,
-        r#""HealthStatus":{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}},"#,
-        r#""Config":{"Labels":{{json .Config.Labels}}}}]"#,
-    );
-    let output = executor.run_status(
-        &executor.provider().podman(),
+) -> Result<ContainerLookup> {
+    // Bounded: a running container's inspection can be its first liveness sample.
+    let output = bounded_query(
+        executor,
         &[
             "container".into(),
             "inspect".into(),
             "--format".into(),
-            format.into(),
+            FORMAT.into(),
             name.into(),
         ],
+        "podman container inspect",
     )?;
     if !output.status.success() {
         // A failed inspect can mean either absence or a broken runtime. Only
         // probe existence on this path; a running workspace needs one request.
         if output.status.code() == Some(125) && !container_exists(executor, name)? {
-            return Ok(None);
+            return Ok(ContainerLookup::Absent);
         }
-        return command_failure(executor, "podman container inspect", &output);
+        return query_failure(executor, "podman container inspect", &output);
     }
-    let [inspection]: [Inspection; 1] =
-        serde_json::from_str(&output.stdout).context("invalid Podman container inspection")?;
+    // The parser's message can quote provider-controlled values, so the
+    // failure is reported without it.
+    let [inspection]: [Inspection; 1] = serde_json::from_str(&output.stdout).map_err(|_| {
+        anyhow!(
+            "podman container inspect returned invalid output on provider {:?}; check Podman on the provider and retry",
+            executor.provider_name()
+        )
+    })?;
     let mut labels = inspection.config.labels.unwrap_or_default();
     let rebuild_token = labels.remove("sshpod.rebuild");
     if token.is_some_and(|expected| rebuild_token.as_deref() != Some(expected)) {
-        return Ok(None);
+        return Ok(ContainerLookup::Absent);
     }
-    for (key, value) in [
+    let owned = [
         ("sshpod.managed", "true"),
         ("sshpod.workspace", workspace),
         ("sshpod.provider", executor.provider_name()),
-    ] {
-        ensure!(
-            labels.get(key).is_some_and(|label| label == value),
-            "container {name:?} is unmanaged or belongs to another workspace/provider"
-        );
+    ]
+    .into_iter()
+    .all(|(key, value)| labels.get(key).is_some_and(|label| label == value));
+    if !owned {
+        return Ok(ContainerLookup::Foreign);
     }
+    ensure!(valid_id(&inspection.id), "invalid Podman container ID");
+    // Callers echo the status in messages.
     ensure!(
-        inspection.id.len() == 64 && inspection.id.bytes().all(|b| b.is_ascii_hexdigit()),
-        "invalid Podman container ID"
+        plain_status(&inspection.state.status),
+        "Podman returned an invalid state for container {name:?} on provider {:?}",
+        executor.provider_name()
     );
-    Ok(Some(ManagedContainer {
+    let fingerprint = labels.remove("sshpod.fingerprint");
+    let compose_project = labels
+        .remove("com.docker.compose.project")
+        .filter(|s| !s.is_empty());
+    let image_metadata = labels
+        .get("sshpod.image-metadata")
+        .zip(fingerprint.as_deref())
+        .and_then(|(record, fp)| crate::devcontainer::image_metadata::recorded_user(record, fp))
+        .map(str::to_owned);
+    let feature_runtime = labels
+        .get("sshpod.feature-runtime")
+        .zip(fingerprint.as_deref())
+        .and_then(|(record, fp)| {
+            crate::devcontainer::feature_metadata::FeatureRuntime::recorded(record, fp)
+        });
+    Ok(ContainerLookup::Owned(Box::new(ManagedContainer {
+        mapping: labels
+            .get("sshpod.user-mapping")
+            .zip(fingerprint.as_deref())
+            .and_then(|(label, fp)| crate::identity::Mapping::recorded(label, fp)),
         id: inspection.id,
+        image: inspection.image,
         status: inspection.state.status,
         started_at: inspection.state.started_at,
         health: inspection
             .state
             .health_status
-            .filter(|status| !status.is_empty()),
-        fingerprint: labels.remove("sshpod.fingerprint"),
-        folder: labels.remove("sshpod.folder"),
-        has_devcontainer_metadata: labels.contains_key("devcontainer.metadata"),
+            .filter(|value| !value.is_empty()),
+        fingerprint,
+        subdir_identity: labels.remove("sshpod.subdir-identity"),
+        folder: labels
+            .remove("sshpod.folder")
+            .filter(|folder| valid_folder(folder)),
+        image_metadata,
+        feature_runtime,
         rebuild_token,
-        compose_project: labels.remove("com.docker.compose.project"),
-    }))
+        compose_project,
+    })))
+}
+
+/// Recovery trusts only creation-supplied labels. Older versions did not
+/// prevent an image from supplying these labels, so inspect the immutable image
+/// ID from the owned container, never a mutable tag or repository reference.
+pub(crate) fn recovery_labels_are_owned(
+    executor: &Executor,
+    container: &ManagedContainer,
+) -> Result<bool> {
+    let id = container
+        .image
+        .strip_prefix("sha256:")
+        .unwrap_or(&container.image);
+    if !valid_id(id) {
+        return Ok(false);
+    }
+    let output = bounded_query(executor, &[
+        "image".into(), "inspect".into(), "--format".into(),
+        r#"[{{json .ID}},{{ $found := false }}{{range $k, $v := .Config.Labels}}{{if eq $k "sshpod.fingerprint" "sshpod.user-mapping" "sshpod.folder"}}{{$found = true}}{{end}}{{end}}{{$found}}]"#.into(),
+        container.image.clone(),
+    ], "podman recovery image inspect")?;
+    if !output.status.success() {
+        return Ok(false);
+    }
+    let Ok((observed, inherited)) = serde_json::from_str::<(String, bool)>(&output.stdout) else {
+        return Ok(false);
+    };
+    Ok(!inherited && observed.strip_prefix("sha256:").unwrap_or(&observed) == id)
+}
+
+/// Run a read-only Podman query within its bound and output limit.
+fn bounded_query(executor: &Executor, args: &[String], operation: &str) -> Result<CommandOutput> {
+    let timeout = super::time_limit(QUERY_DEADLINE);
+    match executor.bounded_probe(
+        &executor.provider().podman(),
+        args,
+        operation,
+        QUERY_OUTPUT_LIMIT,
+        timeout,
+    )? {
+        Bounded::Completed(output) => Ok(output),
+        Bounded::TimedOut => bail!(
+            "{operation} on provider {:?} did not finish within {} seconds; check the provider and retry",
+            executor.provider_name(),
+            timeout.as_secs()
+        ),
+    }
+}
+
+pub(crate) fn container_exists(executor: &Executor, name: &str) -> Result<bool> {
+    let output = bounded_query(
+        executor,
+        &["container".to_owned(), "exists".to_owned(), name.to_owned()],
+        "podman container exists",
+    )?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => query_failure(executor, "podman container exists", &output),
+    }
+}
+
+/// A failed ownership or existence query. Podman's diagnostic can echo
+/// provider-controlled names and labels, so only the operation, provider,
+/// and status are reported. A dropped SSH connection already failed in
+/// [`bounded_query`].
+fn query_failure<T>(executor: &Executor, operation: &str, output: &CommandOutput) -> Result<T> {
+    if matches!(executor.provider(), Provider::Ssh { .. }) && output.status.code() == Some(127) {
+        bail!(
+            "Podman is not installed or the configured executable cannot be found on provider {:?}",
+            executor.provider_name()
+        );
+    }
+    bail!(
+        "{operation} failed on provider {:?} ({}); check Podman on the provider and retry",
+        executor.provider_name(),
+        output.status
+    )
+}
+
+/// A recorded workspace folder that can be a working directory as is:
+/// absolute and free of control characters. Any other label is treated as
+/// unrecorded.
+fn valid_folder(folder: &str) -> bool {
+    folder.starts_with('/') && !folder.chars().any(char::is_control)
+}
+
+pub(super) fn valid_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A status that is safe to echo: one short lowercase word.
+pub(super) fn plain_status(status: &str) -> bool {
+    (1..=16).contains(&status.len()) && status.bytes().all(|byte| byte.is_ascii_lowercase())
 }
 
 pub(crate) fn environment(executor: &Executor, id: &str) -> Result<Vec<String>> {
@@ -154,61 +325,322 @@ pub(crate) fn environment(executor: &Executor, id: &str) -> Result<Vec<String>> 
     serde_json::from_str(&output).context("invalid Podman container environment")
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Mount {
-    #[serde(rename = "Type")]
-    kind: String,
-    source: String,
-    destination: String,
-    #[serde(rename = "RW")]
-    writable: bool,
+/// Display labels never include provider-controlled network names or paths.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ObservedNetworkMode {
+    Host,
+    NamespacePath,
+    AnotherContainer,
+    Pod,
+    Pasta,
+    Slirp4netns,
+    Bridge,
+    Private,
+    None,
+    Default,
+    Other,
 }
 
-pub(crate) fn checkout_mount(executor: &Executor, id: &str, source: &str) -> Result<String> {
-    let output = executor.run(
+impl ObservedNetworkMode {
+    fn parse(value: &str) -> Self {
+        if value.eq_ignore_ascii_case("host") {
+            Self::Host
+        } else if value.starts_with("ns:") {
+            Self::NamespacePath
+        } else if value.starts_with("container:") {
+            Self::AnotherContainer
+        } else if value == "pod" || value.starts_with("pod:") {
+            Self::Pod
+        } else {
+            match value {
+                "pasta" => Self::Pasta,
+                "slirp4netns" => Self::Slirp4netns,
+                "bridge" => Self::Bridge,
+                "private" => Self::Private,
+                "none" => Self::None,
+                "default" => Self::Default,
+                _ => Self::Other,
+            }
+        }
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::NamespacePath => "namespace path",
+            Self::AnotherContainer => "another container",
+            Self::Pod => "pod",
+            Self::Pasta => "pasta",
+            Self::Slirp4netns => "slirp4netns",
+            Self::Bridge => "bridge",
+            Self::Private => "private",
+            Self::None => "none",
+            Self::Default => "default",
+            Self::Other => "other network",
+        }
+    }
+
+    /// Whether the container has its own network namespace, which relays
+    /// require.
+    pub(crate) const fn is_separate(self) -> bool {
+        !matches!(
+            self,
+            Self::Host | Self::NamespacePath | Self::AnotherContainer | Self::Pod
+        )
+    }
+
+    /// Whether `--publish` takes effect in this mode. Stricter than the relay
+    /// policy: `none` has no port forwarder, and an unrecognized mode is
+    /// never assumed to publish only what was requested.
+    pub(crate) const fn publishes(self) -> bool {
+        matches!(
+            self,
+            Self::Pasta | Self::Slirp4netns | Self::Bridge | Self::Private | Self::Default
+        )
+    }
+}
+
+const NETWORK_MODE_FORMAT: &str = r#"{"NetworkMode":{{json .HostConfig.NetworkMode}}}"#;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NetworkModeAnswer {
+    #[serde(rename = "NetworkMode")]
+    network_mode: String,
+}
+
+/// Exactly one `NetworkMode` string: contradictory duplicates, in either
+/// order, leave the mode unverified rather than letting the last one win.
+fn parse_network_mode(output: &str) -> Option<ObservedNetworkMode> {
+    let super::strict_json::Object(answer) =
+        serde_json::from_str::<super::strict_json::Object<NetworkModeAnswer>>(output).ok()?;
+    (!answer.network_mode.is_empty()).then(|| ObservedNetworkMode::parse(&answer.network_mode))
+}
+
+/// The effective network mode of a container whose ID the caller verified,
+/// bounded like the ownership query. `None` means unverified: a failed,
+/// late, oversized, or malformed answer. Only a dropped SSH connection is an
+/// error, so a caller can keep the container for a retry.
+pub(crate) fn network_mode(executor: &Executor, id: &str) -> Result<Option<ObservedNetworkMode>> {
+    let output = executor.bounded_probe(
         &executor.provider().podman(),
         &[
             "container".into(),
             "inspect".into(),
             "--format".into(),
-            "{{json .Mounts}}".into(),
+            NETWORK_MODE_FORMAT.into(),
             id.into(),
         ],
-    )?;
-    let mounts: Option<Vec<Mount>> =
-        serde_json::from_str(&output).context("invalid Podman mount inspection")?;
-    verified_checkout_mount(mounts.unwrap_or_default(), source)
+        "podman container inspect",
+        QUERY_OUTPUT_LIMIT,
+        super::time_limit(QUERY_DEADLINE),
+    );
+    Ok(match output {
+        Ok(Bounded::Completed(output)) if output.status.success() => {
+            parse_network_mode(&output.stdout)
+        }
+        Err(error) if error.is::<ProviderUnavailable>() => return Err(error),
+        Ok(_) | Err(_) => None,
+    })
 }
 
-fn verified_checkout_mount(mut mounts: Vec<Mount>, source: &str) -> Result<String> {
-    let mut matches = mounts
-        .iter()
-        .enumerate()
-        .filter(|(_, mount)| mount.kind == "bind" && mount.source == source && mount.writable);
-    let (index, mount) = matches
-        .next()
-        .context("container has no writable bind mount for the configured checkout")?;
-    ensure!(
-        matches.next().is_none(),
-        "container has multiple writable mounts for the configured checkout"
+#[derive(Default)]
+pub(crate) struct RuntimeObservation {
+    pub(crate) security_options: Option<Vec<String>>,
+    pub(crate) cap_add: Option<Vec<String>>,
+    pub(crate) network_mode: Option<ObservedNetworkMode>,
+    pub(crate) userns_mode: Option<String>,
+    pub(crate) recorded_raw_run_args: Option<Vec<&'static str>>,
+}
+
+impl RuntimeObservation {
+    fn parse(output: &[u8]) -> Self {
+        let Ok(serde_json::Value::Object(fields)) = serde_json::from_slice(output) else {
+            return Self::default();
+        };
+        let strings = |key| {
+            fields
+                .get(key)?
+                .as_array()?
+                .iter()
+                .map(|value| value.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        };
+        let label = |key| fields.get(key).and_then(serde_json::Value::as_str);
+        Self {
+            recorded_raw_run_args: label("RawRunArgs")
+                .zip(label("Fingerprint"))
+                .and_then(|(manifest, fingerprint)| raw_run_args_manifest(manifest, fingerprint)),
+            security_options: strings("SecurityOpt"),
+            userns_mode: label("UsernsMode")
+                .map(|mode| observed_userns(mode, fields.get("IDMappings"))),
+            cap_add: strings("CapAdd"),
+            network_mode: fields
+                .get("NetworkMode")
+                .and_then(serde_json::Value::as_str)
+                .filter(|mode| !mode.is_empty())
+                .map(ObservedNetworkMode::parse),
+        }
+    }
+}
+
+/// Best-effort observation only: failures must not imply an empty option set.
+/// The caller supplies an ID verified by managed-container inspection or
+/// returned by the create call that made the container.
+pub(crate) fn runtime_observation(executor: &Executor, id: &str) -> Result<RuntimeObservation> {
+    // Separate inspection keeps ownership's format strict and this observation best-effort.
+    let output = executor.run_bytes(
+        &executor.provider().podman(),
+        &[
+            "container".into(),
+            "inspect".into(),
+            "--format".into(),
+            r#"{"SecurityOpt":{{json .HostConfig.SecurityOpt}},"CapAdd":{{json .HostConfig.CapAdd}},"NetworkMode":{{json .HostConfig.NetworkMode}},"UsernsMode":{{json .HostConfig.UsernsMode}},"IDMappings":{{json .HostConfig.IDMappings}},"RawRunArgs":{{json (index .Config.Labels "sshpod.raw-run-args")}},"Fingerprint":{{json (index .Config.Labels "sshpod.fingerprint")}}}"#.into(),
+            id.into(),
+        ],
     );
-    let path = Path::new(&mount.destination);
-    ensure!(
-        path.is_absolute()
-            && path.parent().is_some()
-            && path
-                .components()
-                .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
-            && !mount.destination.chars().any(char::is_control),
-        "container checkout mount has an invalid destination"
-    );
-    ensure!(
-        !mounts
-            .iter()
-            .enumerate()
-            .any(|(other, m)| other != index && Path::new(&m.destination).starts_with(path)),
-        "another container mount overlaps the checkout"
-    );
-    Ok(mounts.swap_remove(index).destination)
+    let output = match output {
+        Ok(output) => output,
+        Err(error) if error.is::<ProviderUnavailable>() => return Err(error),
+        // Status keeps unavailable observation distinct without exposing output.
+        Err(_) => return Ok(RuntimeObservation::default()),
+    };
+    Ok(RuntimeObservation::parse(&output))
+}
+
+fn observed_userns(mode: &str, mappings: Option<&Value>) -> String {
+    // Older Podman versions report the keep-id options directly.
+    if let Some(options) = mode.strip_prefix("keep-id:") {
+        let mut uid = None;
+        let mut gid = None;
+        for field in options.split(',') {
+            match field.split_once('=') {
+                Some(("uid", v)) if uid.is_none() => uid = v.parse::<u32>().ok(),
+                Some(("gid", v)) if gid.is_none() => gid = v.parse::<u32>().ok(),
+                _ => return "keep-id".into(),
+            }
+        }
+        if let (Some(u), Some(g)) = (uid, gid) {
+            return format!("keep-id:uid={u},gid={g}");
+        }
+        return "keep-id".into();
+    }
+
+    if let Some(maps) = mappings.filter(|maps| !maps.is_null()) {
+        return match (
+            mapped_session_id(&maps["UidMap"]),
+            mapped_session_id(&maps["GidMap"]),
+        ) {
+            (Some(uid), Some(gid)) => format!("keep-id:uid={uid},gid={gid}"),
+            _ => "unknown".into(),
+        };
+    }
+    match mode {
+        "" => "default".into(),
+        "private" => "unknown".into(),
+        "default" | "host" | "auto" | "nomap" | "keep-id" => mode.into(),
+        _ => "other".into(),
+    }
+}
+
+/// In the rootless intermediate namespace, host ID zero is the invoking user.
+fn mapped_session_id(map: &Value) -> Option<u32> {
+    let entries = map.as_array()?;
+    if entries.len() > 340 {
+        // Linux's maximum number of extents per UID or GID map.
+        return None;
+    }
+    let mut mapped = None;
+    for entry in entries {
+        let mut fields = entry.as_str()?.split(':');
+        let mut decimal = || {
+            let field = fields.next()?;
+            if !field.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            field.parse::<u32>().ok()
+        };
+        let (container, host, size) = (decimal()?, decimal()?, decimal()?);
+        if fields.next().is_some() || size == 0 {
+            return None;
+        }
+        if host == 0 && size == 1 && mapped.replace(container).is_some() {
+            return None;
+        }
+    }
+    mapped
+}
+
+fn raw_run_args_manifest(value: &str, fingerprint: &str) -> Option<Vec<&'static str>> {
+    use crate::devcontainer::RawRunArgName;
+
+    if value.len() > 256 || fingerprint.is_empty() || value.chars().any(char::is_control) {
+        return None;
+    }
+    let (embedded, names) = value.strip_prefix("v1:")?.rsplit_once(':')?;
+    if embedded != fingerprint {
+        return None;
+    }
+    let mut recorded = Vec::new();
+    if names.is_empty() {
+        return Some(recorded);
+    }
+    for name in names.split(',') {
+        let option = RawRunArgName::parse(name)?;
+        let limit = if option == RawRunArgName::Ulimit {
+            2
+        } else {
+            1
+        };
+        if recorded.len() == 8
+            || recorded
+                .iter()
+                .filter(|&&previous| previous == name)
+                .count()
+                == limit
+        {
+            return None;
+        }
+        recorded.push(option.as_str());
+    }
+    Some(recorded)
+}
+
+#[derive(Debug)]
+pub(crate) enum RelayNetworkError {
+    Unavailable,
+    LocalHost,
+    RemoteHost,
+    Shared,
+}
+
+impl std::fmt::Display for RelayNetworkError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Unavailable => "cannot relay ports: container network mode is unavailable; inspect the Podman host before retrying",
+            Self::LocalHost => "cannot relay ports for host-network containers; services listen on the Podman host directly. A relay would reach this host's own loopback. Use direct reachability",
+            Self::RemoteHost => "cannot relay ports for host-network containers; services listen on the Podman host directly. Over SSH a relay would reach the remote host's own loopback, including its SSH daemon. Use direct reachability or a separately configured SSH tunnel",
+            Self::Shared => "cannot relay ports: the container shares another network namespace; sshpod cannot relay safely",
+        })
+    }
+}
+
+impl std::error::Error for RelayNetworkError {}
+
+/// Relays must remain inside an observed, separate container network namespace.
+pub(crate) fn require_relay_network(
+    executor: &Executor,
+    container: &ManagedContainer,
+) -> Result<()> {
+    let network = runtime_observation(executor, &container.id)?.network_mode;
+    match network {
+        None => Err(RelayNetworkError::Unavailable.into()),
+        Some(ObservedNetworkMode::Host) => Err(match executor.provider() {
+            Provider::Local { .. } => RelayNetworkError::LocalHost,
+            Provider::Ssh { .. } => RelayNetworkError::RemoteHost,
+        }
+        .into()),
+        Some(mode) if !mode.is_separate() => Err(RelayNetworkError::Shared.into()),
+        Some(_) => Ok(()),
+    }
 }

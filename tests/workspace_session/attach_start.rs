@@ -8,23 +8,17 @@ use super::{Fixture, fixture_git, script};
 
 fn lifecycle_fixture(config: &str) -> Result<Fixture> {
     let f = Fixture::new()?;
-    let podman = include_str!("../fixtures/podman-lifecycle.sh").replace(
-        "while [ \"$1\" != \"$CID\" ]; do shift; done",
-        r#"while [ "$1" != "$CID" ]; do
-            case "$1" in
-                --env) export "$2"; shift ;;
-            esac
-            shift
-        done"#,
-    );
-    script(&f.0.join("custom podman"), &podman)?;
+    script(
+        &f.0.join("custom podman"),
+        include_str!("../fixtures/podman-lifecycle.sh"),
+    )?;
     fs::write(f.0.join("project/.devcontainer.json"), config)?;
     Ok(f)
 }
 
 fn execute(f: &Fixture, provider: &str, command: &str, args: &[&str]) -> Result<Output> {
     Ok(f.command(provider)
-        .env("SHELL", "/bin/sh")
+        .env("IMAGE_LABEL", r#""{\"remoteUser\":\"attacher\"}""#)
         .args([command, "demo", "--provider", provider])
         .args(args)
         .output()?)
@@ -45,8 +39,9 @@ fn starts_a_stopped_target_and_skips_startup_for_a_ready_target() -> Result<()> 
         r#"{
       "image": "alpine",
       "initializeCommand": "echo initialize >> ../trace",
-      "postStartCommand": "echo start >> trace",
-      "postAttachCommand": "echo attach >> trace; test \"$MODE\" = session"
+      "waitFor": "initializeCommand",
+      "postStartCommand": "test \"$FIXTURE_USER\" = attacher && echo start >> trace",
+      "postAttachCommand": "test \"$FIXTURE_USER\" = attacher && echo attach >> trace; test \"$MODE\" = session"
     }"#,
     )?;
     stdout(execute(&f, "local", "up", &[])?)?;
@@ -65,6 +60,11 @@ fn starts_a_stopped_target_and_skips_startup_for_a_ready_target() -> Result<()> 
         "initialize\nstart\ninitialize\nstart\nattach\nattach\n"
     );
     let log = stdout(execute(&f, "local", "logs", &[])?)?;
+    assert!(fs::read_to_string(f.0.join("exec-args"))?.contains("--user\nattacher\n"));
+    assert_eq!(
+        fs::read_to_string(f.0.join("image-operations"))?,
+        "inspect alpine\n"
+    );
     assert!(log.contains("Finished postStartCommand"));
     assert!(log.contains("Startup completed"));
     Ok(())
@@ -99,14 +99,14 @@ fn warm_git_workspace_attach_uses_three_ssh_invocations() -> Result<()> {
 
     let ssh = f.0.join("ssh");
     let fixture = fs::read_to_string(&ssh)?.replace(
-        r#"exec /bin/sh -c "$4""#,
-        r#"case "$4" in
+        r#"exec /bin/sh -c "$6""#,
+        r#"case "$6" in
     *"container inspect"*) echo inspect ;;
     *"sshpod-config"*) echo config ;;
     *"exec -i"*) echo attach ;;
     *) echo unexpected ;;
 esac >> "$HOME/invocations"
-exec /bin/sh -c "$4""#,
+exec /bin/sh -c "$6""#,
     );
     script(&ssh, &fixture)?;
 
@@ -118,6 +118,18 @@ exec /bin/sh -c "$4""#,
             "inspect\nconfig\nattach\n"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn reports_initialize_command_exit_255_over_ssh() -> Result<()> {
+    let f = lifecycle_fixture(r#"{"image":"alpine","initializeCommand":"exit 255"}"#)?;
+    let failed = execute(&f, "remote", "up", &[])?;
+    let error = String::from_utf8(failed.stderr)?;
+    assert!(!failed.status.success());
+    assert!(error.contains("initializeCommand failed"), "{error}");
+    assert!(error.contains("exit status: 255"), "{error}");
+    assert!(!error.contains("unreachable"), "{error}");
     Ok(())
 }
 

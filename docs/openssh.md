@@ -6,6 +6,23 @@ SSH server. Configure the server's login user, authorized keys, and persistent
 host keys in your image or project setup. It can listen on container loopback.
 The container also needs `socat` or BusyBox `nc` for the stdio relay.
 
+The relay requires an observed separate container network namespace. Both
+`ssh-proxy` and `ssh-config --check` reject host networking, namespace-path
+joins, container or pod joins, and unavailable network observations before starting
+the probe or relay. This applies to local and SSH providers at every port.
+With host networking, services listen on the Podman host directly; over SSH,
+the relay would reach the remote host's own loopback and could connect to its
+SSH daemon. Use direct reachability or a separately configured SSH tunnel.
+With a local provider, the relay would reach this host's own loopback.
+Joined containers share another network namespace, so sshpod cannot relay safely.
+Named Compose networks and other isolated networks remain usable.
+
+`--port` changes only the relay destination; it neither configures an SSH
+daemon nor publishes a port. Provider `sshArgs` port settings are independent.
+Unchecked `ssh-config` still prints configuration, but the generated entry
+cannot relay to a host-network workspace. Ordinary `sshpod ssh` and
+`sshpod exec` use Podman exec and remain available.
+
 ```sh
 sshpod up demo --provider vm
 sshpod ssh-config demo --provider vm --port 2222 --user developer --check

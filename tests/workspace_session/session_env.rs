@@ -19,12 +19,24 @@ fn applies_literal_session_overrides_without_saving_them() -> Result<()> {
     let podman = f.0.join("custom podman");
     let fixture = fs::read_to_string(&podman)?;
     let remote_check = fixture.replace(
-        r#"&& [ "$6" = 'MODE=hi there' ] && [ "$7" = "$CID" ] || exit 93
+        r#" case "$TARGET:$5" in
+ local:--env-file) [ "$(cat "$6")" = 'MODE=hi there' ];;
+ remote:--env) [ "$6" = 'MODE=hi there' ];;
+ *) false;;
+ esac || exit 93
+ [ "$7" = "$CID" ] || exit 93
  shift 7
  exec "$@""#,
-        r#"|| exit 93
+        r#" printf '%s\n' "$@" > "$HOME/session-args-$TARGET"
  shift 4
- while [ "$1" = --env ]; do export "$2"; shift 2; done
+ while :; do
+  case "$1" in
+  --env) export "$2";;
+  --env-file) while IFS= read -r line; do export "$line"; done < "$2";;
+  *) break;;
+  esac
+  shift 2
+ done
  [ "$1" = "$CID" ] || exit 93
  shift
  exec "$@""#,
@@ -56,6 +68,11 @@ fn applies_literal_session_overrides_without_saving_them() -> Result<()> {
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(output.stdout, b"override\ndollar $HOME\nclient\n");
+        let args = fs::read_to_string(f.0.join(format!("session-args-{provider}")))?;
+        // Local sessions read an unlinked descriptor; interactive SSH sessions
+        // keep values in arguments (documented residual).
+        assert_eq!(args.contains("override"), provider == "remote");
+        assert_eq!(args.contains("--env-file\n/dev/fd/"), provider == "local");
     }
     fs::write(&file, "invalid-secret-value")?;
     let bad = f

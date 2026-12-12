@@ -2,6 +2,10 @@ use std::{fs, path::PathBuf};
 
 use super::error::DevContainerError;
 
+/// Maximum sum of UTF-8 workspace-relative candidate paths plus one NUL per
+/// record, shared with SSH discovery. Absolute checkout prefixes do not count.
+pub(crate) const DISCOVERY_LIMIT: usize = 64 * 1024;
+
 /// Conventional project configuration inside the Dev Container directory.
 pub const PRIMARY_CONFIG: &str = ".devcontainer/devcontainer.json";
 /// Conventional project configuration at the workspace root.
@@ -52,12 +56,14 @@ pub fn discover(
             source,
         })?;
     let mut candidates = Vec::new();
+    let mut discovery_bytes = 0;
     for (relative_path, location) in [
         (PRIMARY_CONFIG, ConfigLocation::Primary),
         (ROOT_CONFIG, ConfigLocation::Root),
     ] {
         let path = root.join(relative_path);
         if path.is_file() {
+            discovery_bytes += relative_path.len() + 1;
             candidates.push(ConfigCandidate {
                 workspace_root: root.clone(),
                 relative_path: relative_path.to_owned(),
@@ -92,6 +98,13 @@ pub fn discover(
                 message: "configuration folder name is not valid UTF-8".to_owned(),
             })?;
         let relative_path = format!(".devcontainer/{folder}/devcontainer.json");
+        discovery_bytes += relative_path.len() + 1;
+        if discovery_bytes > DISCOVERY_LIMIT {
+            return Err(DevContainerError::Discovery {
+                path: nested_root,
+                message: "Dev Container discovery exceeds the 64 KiB limit".into(),
+            });
+        }
         nested.push(ConfigCandidate {
             workspace_root: root.clone(),
             path: root.join(&relative_path),

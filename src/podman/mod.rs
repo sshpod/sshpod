@@ -1,20 +1,73 @@
 //! Podman CLI integration.
 
+mod account_archive;
+mod account_probe;
 mod build;
 mod commands;
 mod compose;
+mod environment_file;
+mod image;
+mod liveness;
+mod mapping_info;
+mod ports;
+mod removal;
+mod runtime_info;
+mod strict_json;
+mod user_env;
+pub(crate) use account_probe::with_image_accounts;
 pub(crate) use build::{build_image, build_options, validate_cache_sources};
-pub(crate) use compose::{ComposeProject, project_containers, remove_project, stop_project};
+pub(crate) use compose::{
+    ComposeModel, ComposeProject, compose_deadline, project_containers, remove_project,
+    stop_project,
+};
+pub(crate) use environment_file::{
+    assigned as assigned_environment, fits_private_file, warn_exposed,
+};
+pub(crate) use image::{PreparedImage, inspect_image, inspect_image_fields};
+pub(crate) use liveness::{Liveness, Logs, Outcome, Sample, StartupError, logs_hint};
+pub(crate) use mapping_info::mapping_facts;
+pub(crate) use ports::{
+    BindScope, EngineLocation, PortBinding, PublishedPort, engine_location, published_ports,
+    publishes_ports,
+};
+pub(crate) use removal::{StoppedRemoval, remove, remove_stopped};
+pub(crate) use runtime_info::{FORMAT as RUNTIME_FORMAT, RuntimeInfo};
+pub(crate) use user_env::{CaptureFailure, ShellMode, capture as capture_user_environment};
+mod checkout_mount;
 mod inspect;
-pub(crate) use commands::{SessionIo, remove, rename, session};
+pub(crate) use checkout_mount::checkout_mount;
+pub(crate) use commands::{
+    InvalidCreatedId, LifecycleCommandFailed, SessionIo, exec_environment_fits, rename, session,
+    session_uses_private_file,
+};
+pub(crate) use inspect::recovery_labels_are_owned;
 pub(crate) use inspect::{
-    ManagedContainer, checkout_mount, environment, managed_container, staged_container,
+    ContainerLookup, ManagedContainer, ObservedNetworkMode, RelayNetworkError, RuntimeObservation,
+    container_exists, environment, lookup_container, managed_container, network_mode,
+    require_relay_network, runtime_observation, staged_container,
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use std::process::{Command, Output, Stdio};
+use std::{
+    process::{Command, Output, Stdio},
+    time::Duration,
+};
 
-pub(crate) use commands::{ContainerSpec, check_available, create, exec, start, stop};
+/// The bound for a Podman call that may wait for an SSH prompt. The CLI
+/// integration fixture runs a separate process; its private switch selects a
+/// fixed shorter bound, and no environment value can extend or disable it.
+fn time_limit(normal: Duration) -> Duration {
+    if std::env::var_os("SSHPOD_TEST_SHORT_PODMAN_TIMEOUT").is_some_and(|value| value == "1") {
+        Duration::from_secs(2)
+    } else {
+        normal
+    }
+}
+
+pub(crate) use commands::{
+    ContainerCommand, ContainerSpec, NetworkMode, UserNamespace, check_available,
+    check_available_with_facts, create, exec, start, stop,
+};
 
 /// Execute `podman --version` and return Podman's version text.
 ///
@@ -59,7 +112,40 @@ fn version_output(output: Output) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::version_with;
+    use crate::provider::{Executor, Provider};
     use std::process::Command;
+
+    #[test]
+    fn ssh_single_quotes_inspect_templates_as_one_argument() {
+        let executor = Executor::new(
+            "remote",
+            &Provider::Ssh {
+                host: "fixture".into(),
+                podman: "podman".into(),
+                ssh_args: Vec::new(),
+            },
+        );
+        for (kind, template) in [
+            ("image", super::image::FORMAT),
+            ("container", super::inspect::FORMAT),
+        ] {
+            let cmd = executor.probe_command(
+                "podman",
+                &[
+                    kind.into(),
+                    "inspect".into(),
+                    "--format".into(),
+                    template.into(),
+                    "ref".into(),
+                ],
+            );
+            let expected = format!("podman {kind} inspect --format '{template}' ref");
+            assert_eq!(
+                cmd.get_args().last().and_then(|s| s.to_str()),
+                Some(expected.as_str())
+            );
+        }
+    }
 
     #[test]
     fn missing_executable_has_actionable_context() -> anyhow::Result<()> {

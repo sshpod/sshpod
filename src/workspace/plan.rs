@@ -9,35 +9,80 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Project, join_path, logs, resolved_container_environment, resolved_mounts,
-    substituted_workspace_folder,
+    Project, default_mount::DefaultMountSource, join_path, logs, resolved_container_environment,
+    resolved_mounts, substituted_workspace_folder,
 };
 use crate::{
-    devcontainer::{self, ContainerSource},
+    devcontainer::{self, ContainerSource, RuntimeOptions, feature_metadata::FeatureRuntime},
+    identity::{Automatic, Ids},
     podman,
     provider::{Executor, Provider},
 };
 
 /// Hash only resolved creation inputs. Per-session environment and user
 /// settings are read when a command starts and need no replacement.
-#[derive(Serialize)]
 pub(super) struct CreationPlan<'a> {
+    project: &'a Project,
     image: Image,
-    #[serde(skip_serializing_if = "Option::is_none")]
     features: Option<super::features::FeaturePlan<'a>>,
     pub(super) mounts: Vec<String>,
+    pub(super) default_mount_selinux: bool,
     pub(super) environment: BTreeMap<String, String>,
     // Keep the fingerprint compatible with containers created before these
     // workspace markers were added.
-    #[serde(skip)]
     workspace_uid: String,
     pub(super) user: Option<&'a str>,
     pub(super) folder: String,
-    // Keep the original boolean in v1 fingerprints for existing workspaces.
-    keep_id: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mapped_namespace: Option<&'a str>,
+    /// The project's settings. Only these enter the fingerprint: Feature
+    /// contributions derive from fingerprinted inputs.
+    pub(super) runtime: RuntimeOptions,
+    /// Authorized Feature contributions and the project's settings merged
+    /// with them, when any Feature contributes.
+    with_features: Option<(FeatureRuntime, RuntimeOptions)>,
+    pub(super) command: podman::ContainerCommand,
+    pub(super) mapping: Option<crate::identity::Mapping>,
     create_hooks: [Option<&'a crate::devcontainer::LifecycleCommand>; 3],
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PlanPurpose {
+    Create,
+    Resume,
+}
+
+// These fields and their order belong to the v1 digest, not the status JSON.
+#[derive(Serialize)]
+struct FingerprintIds {
+    uid: u32,
+    gid: u32,
+}
+
+impl From<Ids> for FingerprintIds {
+    fn from(ids: Ids) -> Self {
+        Self {
+            uid: ids.uid,
+            gid: ids.gid,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct FingerprintMapping<'a> {
+    session: FingerprintIds,
+    process: FingerprintIds,
+    origin: &'static str,
+    selector: &'a str,
+}
+
+impl<'a> From<&'a Automatic> for FingerprintMapping<'a> {
+    fn from(mapping: &'a Automatic) -> Self {
+        Self {
+            session: mapping.session.into(),
+            process: mapping.process.into(),
+            origin: mapping.origin.key(),
+            selector: &mapping.selector,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -56,34 +101,56 @@ enum Image {
     },
 }
 
-impl<'a> CreationPlan<'a> {
-    pub(super) fn resolve(
+impl Image {
+    fn resolve(
         executor: &Executor,
-        project: &'a Project,
-        workspace: &str,
+        project: &Project,
+        vars: &devcontainer::Variables<'_>,
     ) -> Result<Self> {
-        let config = project.config();
-        let source = project.root();
-        let folder = substituted_workspace_folder(executor, config, &source, workspace)?;
-        if let Some(reason) = super::environment::workspace_folder_problem(&folder, false) {
-            bail!("{reason}");
-        }
-        let mounts = resolved_mounts(executor, config, &source, &folder, workspace)?;
-        let environment = resolved_container_environment(
-            executor,
-            &config.environment.container,
-            &source,
-            &folder,
-            workspace,
-        )?;
-        let vars = devcontainer::Variables {
-            source: &source,
-            folder: &folder,
-            workspace,
-            provider: executor.provider_name(),
-        };
+        Ok(match ImageInputs::resolve(executor, project, vars)? {
+            ImageInputs::Registry(image) => Self::Registry(image),
+            ImageInputs::Dockerfile {
+                file,
+                context,
+                args,
+                target,
+                cache_from,
+                options,
+            } => Self::Dockerfile {
+                checksum: dockerfile_checksum(executor, &file)?,
+                file,
+                context,
+                args,
+                target,
+                cache_from,
+                options,
+            },
+        })
+    }
+}
+
+/// The image inputs the configuration alone decides. Only the Dockerfile's
+/// contents wait for `initializeCommand`, which may generate the file.
+enum ImageInputs {
+    Registry(String),
+    Dockerfile {
+        file: String,
+        context: String,
+        args: BTreeMap<String, String>,
+        target: Option<String>,
+        cache_from: Vec<String>,
+        options: Vec<String>,
+    },
+}
+
+impl ImageInputs {
+    fn resolve(
+        executor: &Executor,
+        project: &Project,
+        vars: &devcontainer::Variables<'_>,
+    ) -> Result<Self> {
         let resolve = |value: &str| vars.substitute(value, |key| executor.environment(key), None);
-        let image = match &config.source {
+        Ok(match &project.config().source {
             ContainerSource::Image(reference) => {
                 let image = resolve(reference)?;
                 ensure!(
@@ -92,19 +159,26 @@ impl<'a> CreationPlan<'a> {
                         && !image.chars().any(char::is_whitespace),
                     "invalid container image reference"
                 );
-                Image::Registry(image)
+                Self::Registry(image)
             }
             ContainerSource::Build(build) => {
-                let directory = project.config_directory();
-                let file = join_path(&directory, &resolve(&build.dockerfile)?);
-                let context = join_path(&directory, &resolve(&build.context)?);
-                let checksum = dockerfile_checksum(executor, &file)?;
+                let directory = project.config_directory()?;
+                let path = |name: &str, value: &str| -> Result<String> {
+                    let path = resolve(value)?;
+                    ensure!(
+                        !path.is_empty() && !path.chars().any(char::is_control),
+                        "build.{name} must be a non-empty path without control characters"
+                    );
+                    Ok(join_path(directory, &path))
+                };
+                let file = path("dockerfile", &build.dockerfile)?;
+                let context = path("context", &build.context)?;
                 let args = resolved_container_environment(
                     executor,
                     &build.args,
-                    &source,
-                    &folder,
-                    workspace,
+                    vars.source,
+                    vars.folder,
+                    vars.workspace,
                 )?;
                 ensure!(
                     args.keys().all(|key| !key.is_empty() && !key.contains('=')),
@@ -123,10 +197,9 @@ impl<'a> CreationPlan<'a> {
                     .collect::<Result<Vec<_>>>()?;
                 let options = podman::build_options(&options)?;
                 podman::validate_cache_sources(&cache_from)?;
-                Image::Dockerfile {
+                Self::Dockerfile {
                     file,
                     context,
-                    checksum,
                     args,
                     target,
                     cache_from,
@@ -134,23 +207,147 @@ impl<'a> CreationPlan<'a> {
                 }
             }
             _ => bail!("workspace needs an image or Dockerfile"),
+        })
+    }
+}
+
+/// Validate static declarations with the same resolvers used by the full plan
+/// and session environment. Local Feature files and container values may only
+/// exist after hooks run, so these checks deliberately do not read them.
+pub(super) fn check_configuration(project: &Project) -> Result<()> {
+    let config = project.config();
+    super::features::configured_declarations(config, &|text| Ok(text.to_owned()))?;
+    let source = project.root()?;
+    let vars = devcontainer::Variables {
+        source,
+        folder: "",
+        workspace: "",
+        provider: "",
+    };
+    for value in config.environment.container.values() {
+        vars.substitute(value, |_| Ok(None), None)?;
+    }
+    for value in config.environment.remote.values().flatten() {
+        vars.substitute(value, |_| Ok(None), Some(&[]))?;
+    }
+    Ok(())
+}
+
+/// Check what a new subdirectory binding can check before it is saved: the
+/// default mount, through the operation's own policy, and the image inputs.
+pub(super) fn check_configured_inputs(
+    executor: &Executor,
+    project: &Project,
+    workspace: &str,
+    purpose: PlanPurpose,
+) -> Result<()> {
+    let (folder, ..) = workspace_mounts(executor, project, workspace, purpose)?;
+    let source = project.root()?;
+    let vars = devcontainer::Variables {
+        source,
+        folder: &folder,
+        workspace,
+        provider: executor.provider_name(),
+    };
+    ImageInputs::resolve(executor, project, &vars)?;
+    Ok(())
+}
+
+/// Resolve mounts and compare each fresh default source with the physical root
+/// verified earlier in this operation, before trusting it as a bind source.
+pub(super) fn workspace_mounts(
+    executor: &Executor,
+    project: &Project,
+    workspace: &str,
+    purpose: PlanPurpose,
+) -> Result<(String, Option<DefaultMountSource>, Vec<String>)> {
+    let config = project.config();
+    project.reverify_root(executor)?;
+    let source = project.root()?;
+    let folder = substituted_workspace_folder(executor, config, source, workspace)?;
+    if let Some(reason) = super::environment::workspace_folder_problem(&folder, false) {
+        bail!("{reason}");
+    }
+    let default_source = if config.workspace.mount.is_none() {
+        Some(match purpose {
+            PlanPurpose::Create => DefaultMountSource::validate(executor, source)?,
+            PlanPurpose::Resume => DefaultMountSource::resolve(executor, source)?,
+        })
+    } else {
+        None
+    };
+    if project.physical_subdir().is_some()
+        && let Some(mount) = &default_source
+    {
+        mount.ensure_source(source)?;
+    }
+    let mounts = resolved_mounts(
+        executor,
+        config,
+        source,
+        &folder,
+        workspace,
+        default_source.as_ref(),
+    )?;
+    Ok((folder, default_source, mounts))
+}
+
+impl<'a> CreationPlan<'a> {
+    pub(super) fn resolve(
+        executor: &Executor,
+        project: &'a Project,
+        workspace: &str,
+        purpose: PlanPurpose,
+        runtime: RuntimeOptions,
+    ) -> Result<Self> {
+        let config = project.config();
+        let source = project.root()?;
+        let (folder, default_source, mounts) =
+            workspace_mounts(executor, project, workspace, purpose)?;
+        let environment = resolved_container_environment(
+            executor,
+            &config.environment.container,
+            source,
+            &folder,
+            workspace,
+        )?;
+        let vars = devcontainer::Variables {
+            source,
+            folder: &folder,
+            workspace,
+            provider: executor.provider_name(),
+        };
+        let resolve = |value: &str| vars.substitute(value, |key| executor.environment(key), None);
+        let image = Image::resolve(executor, project, &vars)?;
+        // Feature options and users were resolved with the project. On SSH
+        // they are not expanded again, so a provider value that holds an
+        // expression fails the Feature checks instead of reading another
+        // variable. The local provider keeps its second pass.
+        let features = match executor.provider() {
+            Provider::Local { .. } => {
+                super::features::FeaturePlan::resolve(executor, project, resolve)?
+            }
+            Provider::Ssh { .. } => super::features::FeaturePlan::resolve(
+                executor,
+                project,
+                |text| Ok(text.to_owned()),
+            )?,
         };
         let hooks = &config.lifecycle;
         Ok(Self {
+            project,
             image,
-            features: super::features::FeaturePlan::resolve(executor, project, resolve)?,
+            features,
             mounts,
+            default_mount_selinux: default_source.is_some_and(|source| source.selinux_enabled),
             environment,
             workspace_uid: vars.devcontainer_id()?,
             user: config.environment.container_user.as_deref(),
             folder,
-            keep_id: !config.runtime.run_args.is_empty(),
-            mapped_namespace: config
-                .runtime
-                .run_args
-                .first()
-                .map(String::as_str)
-                .filter(|arg| *arg != "--userns=keep-id"),
+            runtime,
+            with_features: None,
+            command: container_command(config),
+            mapping: None,
             create_hooks: [
                 hooks.on_create.as_ref(),
                 hooks.update_content.as_ref(),
@@ -160,42 +357,256 @@ impl<'a> CreationPlan<'a> {
     }
 
     pub(super) fn fingerprint(&self) -> Result<String> {
-        hex_digest("v1:", &Sha256::digest(serde_json::to_vec(self)?))
+        hex_digest("v1:", &Sha256::digest(self.fingerprint_bytes()?))
     }
 
+    pub(super) fn verify_record(&self, created: &podman::ManagedContainer) -> Result<()> {
+        ensure!(
+            self.mapping == created.mapping,
+            "created container has an invalid user mapping record"
+        );
+        if let Some(mapping) = &created.mapping {
+            crate::progress::emit(
+                crate::progress::Level::Info,
+                format_args!("User mapping: {}", mapping.description()),
+            );
+        }
+        Ok(())
+    }
+
+    fn fingerprint_bytes(&self) -> Result<Vec<u8>> {
+        // Preserve the v1 field order and omissions while reading live mounts:
+        // the legacy default-mount comparison temporarily swaps the first mount.
+        #[derive(Serialize)]
+        struct CompatibilityView<'a, 'b> {
+            image: &'a Image,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            features: Option<&'a super::features::FeaturePlan<'b>>,
+            mounts: &'a [String],
+            environment: &'a BTreeMap<String, String>,
+            user: Option<&'a str>,
+            folder: &'a str,
+            keep_id: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            mapped_namespace: Option<&'a str>,
+            create_hooks: &'a [Option<&'b crate::devcontainer::LifecycleCommand>; 3],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            init: Option<bool>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            security_options: Vec<&'static str>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            cap_add: Vec<&'static str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            network_mode: Option<&'static str>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            raw_run_args: Vec<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            user_mapping: Option<FingerprintMapping<'a>>,
+            // Present only for `false`, so earlier v1 fingerprints still match.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            override_command: Option<bool>,
+            // Appended last and omitted when empty, so earlier digests match.
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            published_ports: Vec<String>,
+        }
+        // This spelling belongs to the persisted v1 fingerprint format.
+        let mapped_namespace = match self.runtime.user_namespace() {
+            Some(devcontainer::UserNamespace::KeepId(Some(mapping))) => Some(format!(
+                "--userns=keep-id:uid={},gid={}",
+                mapping.uid(),
+                mapping.gid()
+            )),
+            Some(devcontainer::UserNamespace::KeepId(None)) | None => None,
+        };
+        Ok(serde_json::to_vec(&CompatibilityView {
+            image: &self.image,
+            features: self.features.as_ref(),
+            mounts: &self.mounts,
+            environment: &self.environment,
+            user: self.user,
+            folder: &self.folder,
+            keep_id: self.runtime.user_namespace().is_some(),
+            mapped_namespace: mapped_namespace.as_deref(),
+            create_hooks: &self.create_hooks,
+            init: self.runtime.init().then_some(true),
+            security_options: self
+                .runtime
+                .security_options()
+                .iter()
+                .map(|option| option.as_str())
+                .collect(),
+            cap_add: self
+                .runtime
+                .cap_add()
+                .iter()
+                .map(|capability| capability.as_str())
+                .collect(),
+            network_mode: self
+                .runtime
+                .network_mode()
+                .map(devcontainer::NetworkMode::as_str),
+            raw_run_args: self
+                .runtime
+                .raw_run_args()
+                .iter()
+                .map(devcontainer::RawRunArg::argument)
+                .collect(),
+            user_mapping: self
+                .mapping
+                .as_ref()
+                .and_then(crate::identity::Mapping::automatic)
+                .map(FingerprintMapping::from),
+            override_command: (self.command == podman::ContainerCommand::Image).then_some(false),
+            published_ports: self
+                .runtime
+                .published_ports()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        })?)
+    }
+
+    pub(super) fn legacy_default_fingerprint(&mut self, source: &str) -> Result<String> {
+        let mount = self.mounts.first_mut().context("workspace mount missing")?;
+        let current = std::mem::replace(
+            mount,
+            format!("type=bind,source={source},target={}", self.folder),
+        );
+        let fingerprint = self.fingerprint();
+        *self.mounts.first_mut().context("workspace mount missing")? = current;
+        fingerprint
+    }
+
+    /// Create the container under `name` and return it once the name proves
+    /// it is the one Podman created: owned by this target and, during a
+    /// rebuild, labeled with this transaction's token. Podman's printed ID is
+    /// never acted on before that check.
     pub(super) fn create(
         &self,
         executor: &Executor,
         name: &str,
         workspace: &str,
-        image: &str,
+        image: &podman::PreparedImage,
         fingerprint: &str,
         rebuild_token: Option<&str>,
-    ) -> Result<String> {
+    ) -> Result<podman::ManagedContainer> {
+        let runtime = self.effective_runtime();
         let mut environment = self.environment.clone();
+        let namespace = runtime.user_namespace().map(|namespace| match namespace {
+            devcontainer::UserNamespace::KeepId(None) => podman::UserNamespace::KeepId,
+            devcontainer::UserNamespace::KeepId(Some(mapping)) => {
+                podman::UserNamespace::KeepIdMapped {
+                    uid: mapping.uid(),
+                    gid: mapping.gid(),
+                }
+            }
+        });
         super::environment::add_workspace_markers(&mut environment, workspace, &self.workspace_uid);
-        podman::create(
+        let published_ports = super::publish::podman_ports(&self.runtime)?;
+        if !published_ports.is_empty() {
+            super::publish::require_local_engine(executor)?;
+        }
+        // Accepted limit: another process can replace a path between this last
+        // verification and Podman's own bind resolution: the bind source passed
+        // to Podman is still a pathname, not an open directory descriptor.
+        self.project.reverify_root(executor)?;
+        let id = podman::create(
             executor,
             &podman::ContainerSpec {
                 name,
                 workspace,
                 provider: executor.provider_name(),
-                image,
+                image: &image.id,
+                command: self.command,
+                image_user: image.metadata.remote_user.as_deref(),
+                mapping: self
+                    .mapping
+                    .as_ref()
+                    .context("missing user mapping decision")?,
                 fingerprint,
+                subdir_identity: self.project.subdir_identity()?.as_deref(),
                 rebuild_token,
                 folder: &self.folder,
                 mounts: &self.mounts,
                 environment: &environment,
                 user: self.user,
-                user_namespace: self
-                    .mapped_namespace
-                    .or(self.keep_id.then_some("--userns=keep-id")),
+                user_namespace: namespace,
+                init: runtime.init(),
+                security_options: &runtime
+                    .security_options()
+                    .iter()
+                    .map(|option| option.as_str())
+                    .collect::<Vec<_>>(),
+                cap_add: runtime.cap_add(),
+                raw_run_args: runtime.raw_run_args(),
+                features: self.with_features.as_ref().map(|(features, _)| features),
+                network_mode: runtime.network_mode().map(|mode| match mode {
+                    devcontainer::NetworkMode::Host => podman::NetworkMode::Host,
+                }),
+                published_ports: &published_ports,
             },
         )
         .inspect_err(|_| logs::record_failure("Podman could not create the workspace container"))
+        .map_err(|error| {
+            let failure = if rebuild_token.is_some() {
+                super::publish::Failure::Rebuild
+            } else {
+                super::publish::Failure::Create
+            };
+            super::publish::advise(
+                error,
+                &self.runtime,
+                failure,
+                workspace,
+                executor.provider_name(),
+            )
+        })?;
+        let created = match rebuild_token {
+            Some(token) => podman::staged_container(executor, name, workspace, token)?,
+            None => podman::managed_container(executor, name, workspace)?,
+        }
+        .filter(|created| created.id == id)
+        .with_context(|| {
+            format!(
+                "container name {name} on provider {:?} does not refer to the container {id} that Podman reported creating; refusing to alter either",
+                executor.provider_name()
+            )
+        })?;
+        if !published_ports.is_empty() {
+            super::publish::verify_created(executor, &created.id)?;
+        }
+        Ok(created)
     }
 
-    pub(super) fn image(&self, executor: &Executor) -> Result<String> {
+    /// The settings a container is created with and reported as in effect:
+    /// the project's, merged with authorized Feature contributions once
+    /// [`Self::prepare`] has built the Features.
+    pub(super) fn effective_runtime(&self) -> &RuntimeOptions {
+        self.with_features
+            .as_ref()
+            .map_or(&self.runtime, |(_, merged)| merged)
+    }
+
+    /// A resumed container is not rebuilt, so the Feature settings it was
+    /// created with come from the record sshpod labeled it with. A container
+    /// without a valid record contributes nothing beyond the project.
+    pub(super) fn resume_features(&mut self, container: &podman::ManagedContainer) {
+        self.with_features = container.feature_runtime.clone().map(|features| {
+            let merged = features.apply(&self.runtime);
+            (features, merged)
+        });
+    }
+
+    /// Build the image, authorize what its Features request, then resolve
+    /// the user mapping. Denial happens before any mapping probe.
+    pub(super) fn prepare(
+        &mut self,
+        executor: &Executor,
+        project: &Project,
+        approval: &super::runtime_policy::RuntimeApproval,
+    ) -> Result<podman::PreparedImage> {
+        // Host initialization may have switched the active Podman connection.
+        super::publish::check_engine(executor, &self.runtime)?;
         let base = match &self.image {
             Image::Registry(image) => Ok(image.clone()),
             Image::Dockerfile {
@@ -217,20 +628,55 @@ impl<'a> CreationPlan<'a> {
             )
             .inspect_err(|_| logs::record_failure("Podman could not build the workspace image")),
         }?;
+        let mut image =
+            podman::inspect_image(executor, &base, matches!(self.image, Image::Registry(_)))?;
         if let Some(features) = &self.features {
             executor.progress(format_args!("Building Dev Container Features"));
-            features
-                .build(executor, &base)
-                .inspect_err(|_| logs::record_failure("Could not build the Dev Container Features"))
-        } else {
-            Ok(base)
+            let built = features
+                .build(executor, &image.id, &image.metadata)
+                .inspect_err(|_| {
+                    logs::record_failure("Could not build the Dev Container Features");
+                })?;
+            (image.id, image.process_user) = (built.id, built.process_user);
+            let merged = super::runtime::authorize_features(
+                approval,
+                &self.runtime,
+                &built.runtime,
+                executor.provider_name(),
+            )
+            .inspect_err(|_| {
+                logs::record_failure("Feature runtime settings are not approved");
+            })?;
+            self.with_features = merged.map(|merged| (built.runtime, merged));
         }
+        self.mapping = Some(super::mapping::resolve(executor, self, project, &image)?);
+        Ok(image)
+    }
+}
+
+/// Normalization defaults image and Dockerfile sources to `overrideCommand: true`.
+pub(super) fn container_command(
+    config: &devcontainer::NormalizedDevContainer,
+) -> podman::ContainerCommand {
+    if config.runtime.override_command == Some(false) {
+        podman::ContainerCommand::Image
+    } else {
+        podman::ContainerCommand::Override
     }
 }
 
 fn dockerfile_checksum(executor: &Executor, file: &str) -> Result<String> {
     if matches!(executor.provider(), Provider::Ssh { .. }) {
-        let output = executor.run("sha256sum", &["--".into(), file.into()])?;
+        // Through stdin, so the record never contains, or escapes, the path.
+        let output = executor.run(
+            "/bin/sh",
+            &[
+                "-c".into(),
+                r#"exec sha256sum < "$1""#.into(),
+                "sshpod-dockerfile-checksum".into(),
+                file.into(),
+            ],
+        )?;
         let digest = output
             .split_whitespace()
             .next()
@@ -265,3 +711,6 @@ pub(super) fn hex_digest(prefix: &str, bytes: &[u8]) -> Result<String> {
     }
     Ok(value)
 }
+
+#[cfg(test)]
+mod tests;

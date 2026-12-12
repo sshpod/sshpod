@@ -15,9 +15,58 @@ sshpod check --config .devcontainer/rust/devcontainer.json
 For SSH providers it also checks authentication, Git, and utilities used for
 remote checkouts. It uses an existing trusted host key and non-interactive
 authentication. The report includes each check and returns a nonzero exit
-status if a required check fails. Unavailable prerequisites and optional tools
-such as the Dev Container CLI appear as skipped. Plain `doctor` retains the
-local Podman version check.
+status if a required check fails. A `warn` result is advisory and never
+changes the exit status. Unavailable prerequisites and optional tools such as
+the Dev Container CLI appear as skipped. Plain `doctor` retains the local
+Podman version check.
+
+## Runtime checks
+
+The Podman runtime check reads the engine's rootless mode, effective user
+namespace mappings, and SELinux status from the same `podman info` call, in
+the same SSH connection as every other check. When the runtime is unavailable
+these rows are skipped.
+
+| Check | pass | warn | fail or skip |
+| --- | --- | --- | --- |
+| `Rootless` | rootless Podman | rootful Podman, or unknown | none |
+| `Subordinate UIDs`, `Subordinate GIDs` | a mapped range larger than one ID | the mappings could not be read | fail: rootless with no range larger than one ID; skip: rootful |
+| `SELinux` | enforcing, or disabled | permissive, or enabled with an unknown mode | none |
+
+- Rootful Podman warns because containers then run with the provider user's
+  root authority; sshpod is designed for rootless Podman.
+- Subordinate UIDs and GIDs are graded separately. A rootless engine whose
+  mappings contain only the caller's own ID cannot give a container more than
+  one ID, which usually breaks image extraction and `keep-id`. Ask the
+  provider administrator to add ranges for the user to `/etc/subuid` and
+  `/etc/subgid` (or the configured identity service), install `newuidmap`
+  and `newgidmap`, then run `podman system migrate`. The check reads the
+  engine's effective mappings, not those files, and a mapped range does not
+  prove that every `keep-id` mapping a project requests fits.
+- The provider's `/sys/fs/selinux/enforce` is read directly, rather than
+  through the configured Podman executable, whenever the engine's projection
+  is captured. Its value is used only when the engine runs on the provider
+  and reports SELinux enabled. A remote engine (for example a Podman machine)
+  reports only whether SELinux is enabled: disabled is reported as disabled,
+  and an enabled remote engine's mode is unknown. With SELinux
+  enforcing, the default workspace mount already relabels the checkout with
+  `relabel=shared`, so `devcontainer.json` needs no SELinux options for it;
+  see [troubleshooting](../README.md#troubleshooting-commands).
+- If the engine rejects the projection, for example an older Podman without
+  one of its fields, sshpod checks readiness with a plain `podman info` and
+  reports these facts as unknown. Engine output is validated and never echoed;
+  output over 2 KiB, malformed values, and a timed-out or oversized probe also
+  leave them unknown.
+
+The same probe reports host facts as inventory: logical CPUs, total memory,
+and available storage in the current directory locally or, over SSH, an
+estimate for the default checkout directory under the login directory. Facts
+are never compared or failed here, and each is `unknown` when it cannot be
+read, when its command fails, or when the provider is not Linux. Each fact
+command, including the whole storage lookup, is limited to 5 seconds when the
+provider has `timeout(1)`; without it a hung mount can block the probe. A
+timeout or oversized output while reading facts leaves them unknown without
+failing the readiness checks.
 
 On an SSH provider, when `loginctl` reports the non-root account's lingering
 setting, the report includes **Login lingering**. A disabled setting produces
@@ -35,6 +84,45 @@ runtime settings. With `--provider`, it also runs the provider readiness checks
 and exits unsuccessfully if either report identifies a blocker. It also checks
 for the Compose backend or Dev Container CLI when the project needs them. It performs no
 clone, container build, or lifecycle hook.
+
+For each local Feature, `check` applies the reference rules `up` uses, then
+reads its `devcontainer-feature.json` as JSONC from a regular file beneath
+`.devcontainer`, opening each path component without following a symlink. It
+refuses symlinked Feature roots, a Feature containing a symlink or special
+file, and repeated keys, and reports the runtime settings it requests;
+settings that need approval also appear as `Requires approval` lines.
+Build-only properties such as `options` and `containerEnv` are accepted,
+unknown keys such as `$schema` are ignored, and unsupported runtime properties, such as
+`waitFor` or `initializeCommand`, are reported together with the project's,
+as is a `dependsOn` entry the project does not declare. `up` reads the staged
+manifest with the same rules before the build. OCI Features are named as
+unresolved, because their metadata is known only after the build:
+
+```text
+Feature "./.devcontainer/tool" requests runtime settings: init, capAdd NET_RAW
+Feature "ghcr.io/example/features/tool:1": runtime metadata unresolved
+Requires approval: cap-add:NET_RAW
+```
+
+An explicit `waitFor` is accepted and reported with its value, because sshpod
+always completes startup hooks through `postStartCommand` before it returns:
+
+```text
+Accepted: waitFor=updateContentCommand; sshpod waits through postStartCommand
+```
+
+The report always names the effective
+[`userEnvProbe`](session-environment.md#user-environment-probe) and whether
+the project set it or it is the default. `check` never runs the probe:
+
+```text
+userEnvProbe: loginInteractiveShell (default)
+```
+
+`hostRequirements` are [advisory](../README.md#host-requirements). With
+`--provider`, `check` prints a warning for each unmet or unknown CPU, memory,
+or storage requirement and still exits successfully when they are the only
+problems. A GPU request always warns that GPU access is not configured.
 
 Run `cargo test --locked --test workspace_session preflight::` to test both
 reports and offline workspace status.

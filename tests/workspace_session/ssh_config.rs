@@ -7,6 +7,52 @@ use anyhow::{Result, ensure};
 use super::{Fixture, script};
 
 #[test]
+fn local_stalling_inspection_is_bounded_and_cleaned_up() -> Result<()> {
+    stalling_inspection("local")
+}
+
+#[test]
+fn ssh_stalling_inspection_is_bounded_and_cleaned_up() -> Result<()> {
+    stalling_inspection("remote")
+}
+
+fn stalling_inspection(provider: &str) -> Result<()> {
+    let f = Fixture::new()?;
+    let podman = f.0.join("custom podman");
+    script(
+        &podman,
+        &fs::read_to_string(&podman)?.replace(
+            " echo observed",
+            " printf '%s\\n' \"$$\" > \"$HOME/inspection-pid\"\n exec sleep 35\n echo observed",
+        ),
+    )?;
+    let started = std::time::Instant::now();
+    let output = f
+        .command(provider)
+        .args(["ssh-config", "demo", "--provider", provider, "--check"])
+        .output()?;
+    assert!(!output.status.success());
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    let error = String::from_utf8(output.stderr)?;
+    assert!(
+        error.contains("workspace SSH relay check timed out"),
+        "{error}"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(34));
+    assert!(!f.0.join("relay-executions").exists());
+    let pid = fs::read_to_string(f.0.join("inspection-pid"))?;
+    let process = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", pid.trim()])
+        .output()?;
+    assert!(
+        process.stdout.is_empty(),
+        "inspection remains: {:?}",
+        process.stdout
+    );
+    Ok(())
+}
+
+#[test]
 fn prints_a_host_entry_and_relays_only_to_container_loopback() -> Result<()> {
     let f = Fixture::new()?;
     let snippet = f
@@ -157,5 +203,167 @@ fn checks_the_relay_for_an_ssh_banner_before_printing_the_entry() -> Result<()> 
         String::from_utf8_lossy(&verified.stderr)
     );
     assert!(String::from_utf8(verified.stdout)?.contains("Host demo.remote.sshpod"));
+    Ok(())
+}
+
+#[test]
+fn check_reports_missing_containers_and_unreachable_providers() -> Result<()> {
+    for provider in ["local", "remote"] {
+        let f = Fixture::new()?;
+        let missing = f
+            .command(provider)
+            .env("STATE", "missing")
+            .args(["ssh-config", "demo", "--provider", provider, "--check"])
+            .output()?;
+        assert!(!missing.status.success());
+        assert_eq!(missing.stdout, [] as [u8; 0]);
+        let error = String::from_utf8(missing.stderr)?;
+        assert!(error.contains("run sshpod up"), "{error}");
+        assert!(!error.contains("SSH identification line"), "{error}");
+        assert!(!f.0.join("relay-executions").exists());
+    }
+    let f = Fixture::new()?;
+    script(&f.0.join("ssh"), "#!/bin/sh\nexit 255\n")?;
+    let unreachable = f
+        .command("remote")
+        .args(["ssh-config", "demo", "--provider", "remote", "--check"])
+        .output()?;
+    assert!(!unreachable.status.success());
+    assert_eq!(unreachable.stdout, [] as [u8; 0]);
+    let error = String::from_utf8(unreachable.stderr)?;
+    assert!(error.contains("unreachable"), "{error}");
+    assert!(!error.contains("SSH identification line"), "{error}");
+    assert!(!f.0.join("relay-executions").exists());
+    Ok(())
+}
+
+#[test]
+fn check_bounds_and_escapes_only_the_first_child_error_line() -> Result<()> {
+    let f = Fixture::new()?;
+    script(
+        &f.0.join("socat"),
+        "#!/bin/sh\nprintf '%s\\n' \"$CHECK_DIAGNOSTICS\" >&2\nexit 1\n",
+    )?;
+    for (detail, expected) in [
+        (
+            "first\tfailure\u{1b}[31m\u{7}\rstill first".to_owned(),
+            "first\\tfailure\\u{1b}[31m\\u{7}\\rstill first".to_owned(),
+        ),
+        (
+            format!("first{}END", "界".repeat(400)),
+            format!("first{}", "界".repeat(169)),
+        ),
+    ] {
+        let output = f
+            .command("local")
+            .env(
+                "CHECK_DIAGNOSTICS",
+                format!(
+                    "ignored\nError: {detail}\nError: SECOND_ERROR\n{}",
+                    "diagnostic output\n".repeat(4096)
+                ),
+            )
+            .args(["ssh-config", "demo", "--provider", "local", "--check"])
+            .output()?;
+        assert!(!output.status.success());
+        assert_eq!(output.stdout, [] as [u8; 0]);
+        let stderr = String::from_utf8(output.stderr)?;
+        let error = stderr
+            .lines()
+            .find(|line| line.starts_with("Error: "))
+            .ok_or_else(|| anyhow::anyhow!("missing error: {stderr}"))?;
+        assert_eq!(error.strip_prefix("Error: "), Some(expected.as_str()));
+        assert!(!error.chars().any(char::is_control), "{error}");
+        assert!(!stderr.contains("SECOND_ERROR"), "{stderr}");
+        assert!(!stderr.contains("SSH identification line"), "{stderr}");
+    }
+    Ok(())
+}
+
+#[test]
+fn observed_shared_network_blocks_every_ssh_relay_port_before_probe_or_exec() -> Result<()> {
+    for provider in ["local", "remote"] {
+        let f = Fixture::new()?;
+        for mode in [
+            "host",
+            "HoSt",
+            "ns:/proc/1/ns/net",
+            "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pod",
+            "pod:NETWORK_SECRET",
+        ] {
+            for (action, check, port) in [
+                ("ssh-proxy", false, "22"),
+                ("ssh-proxy", false, "2222"),
+                ("ssh-proxy", true, "22"),
+                ("ssh-proxy", true, "2222"),
+                ("ssh-config", true, "22"),
+                ("ssh-config", true, "2222"),
+            ] {
+                let mut command = f.command(provider);
+                command
+                    .env(
+                        "RUNTIME_RESULT",
+                        serde_json::json!({"NetworkMode":mode}).to_string(),
+                    )
+                    .args([action, "demo", "--provider", provider, "--port", port]);
+                if check {
+                    command.arg("--check");
+                }
+                let output = command.output()?;
+                assert!(!output.status.success());
+                assert_eq!(output.stdout, [] as [u8; 0]);
+                let error = String::from_utf8(output.stderr)?;
+                assert!(error.contains("cannot relay ports"), "{error}");
+                if mode.eq_ignore_ascii_case("host") {
+                    assert!(error.contains("Podman host directly"), "{error}");
+                    if provider == "remote" {
+                        assert!(error.contains("remote host's own loopback"), "{error}");
+                        assert!(error.contains("SSH daemon"), "{error}");
+                    } else {
+                        assert!(error.contains("this host's own loopback"), "{error}");
+                        assert!(!error.contains("remote host"), "{error}");
+                    }
+                } else {
+                    assert!(
+                        error.contains("shares another network namespace"),
+                        "{error}"
+                    );
+                    assert!(!error.contains("loopback"), "{error}");
+                    assert!(!error.contains("Podman host directly"), "{error}");
+                }
+                assert!(!error.contains("SSH identification line"), "{error}");
+                assert!(!error.contains("/proc/1/ns/net"), "{error}");
+                assert!(!error.contains(&"a".repeat(64)), "{error}");
+                assert!(!error.contains("NETWORK_SECRET"), "{error}");
+                assert!(!f.0.join("relay-executions").exists());
+            }
+        }
+        let configured = f
+            .command(provider)
+            .env("RUNTIME_RESULT", r#"{"NetworkMode":"host"}"#)
+            .args(["ssh-config", "demo", "--provider", provider])
+            .output()?;
+        assert!(configured.status.success());
+        // Exec sessions remain usable without opening any TCP relay.
+        for action in ["exec", "ssh"] {
+            let mut command = f.command(provider);
+            command
+                .env("RUNTIME_RESULT", r#"{"NetworkMode":"host"}"#)
+                .args([action, "demo", "--provider", provider]);
+            if action == "exec" {
+                command.args(["--", "printf", "ordinary-access"]);
+            }
+            let output = command.output()?;
+            ensure!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if action == "exec" {
+                assert_eq!(output.stdout, b"ordinary-access");
+            }
+        }
+    }
     Ok(())
 }

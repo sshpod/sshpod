@@ -1,6 +1,8 @@
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
+pub(super) const ENVIRONMENT_SCOPES: [&str; 3] = ["localEnv", "env", "containerEnv"];
+
 /// Provider and workspace identity stay stable across stop/start and rebuild.
 pub(crate) struct Variables<'a> {
     pub(crate) source: &'a str,
@@ -10,6 +12,38 @@ pub(crate) struct Variables<'a> {
 }
 
 impl Variables<'_> {
+    /// Check expressions for the project phase without reading provider data.
+    pub(super) fn project_expressions_supported(mut text: &str) -> Result<bool> {
+        while let Some((_, suffix)) = text.split_once("${") {
+            let Some((expression, tail)) = suffix.split_once('}') else {
+                return Ok(false);
+            };
+            if expression.contains("${") {
+                return Ok(false);
+            }
+            match expression {
+                "localWorkspaceFolder"
+                | "containerWorkspaceFolder"
+                | "localWorkspaceFolderBasename"
+                | "containerWorkspaceFolderBasename"
+                | "devcontainerId" => {}
+                _ => {
+                    let (scope, args) = expression.split_once(':').unwrap_or((expression, ""));
+                    if !ENVIRONMENT_SCOPES.contains(&scope) {
+                        return Ok(false);
+                    }
+                    environment_arguments(args)?;
+                    ensure!(
+                        scope != "containerEnv",
+                        "containerEnv variables are supported only in remoteEnv"
+                    );
+                }
+            }
+            text = tail;
+        }
+        Ok(true)
+    }
+
     /// Return the stable ID of this provider, workspace, and checkout.
     pub(crate) fn devcontainer_id(&self) -> Result<String> {
         use std::fmt::Write;
@@ -51,7 +85,27 @@ impl Variables<'_> {
         })
     }
 
-    fn replace(text: &str, lookup: impl Fn(&str) -> Result<Option<String>>) -> Result<String> {
+    /// Visit, in order, each provider variable that [`Self::substitute`] reads
+    /// from `text`, parsing expressions exactly as substitution does. Like
+    /// substitution, an invalid reference ends the visit; the resolver reports
+    /// that error when it reaches the same text.
+    pub(crate) fn provider_variables<'t>(text: &'t str, mut visit: impl FnMut(&'t str)) {
+        let visited = Self::replace(text, |expr| {
+            if let Some(reference) = environment_reference(expr)?
+                && !reference.container
+            {
+                visit(reference.name);
+            }
+            Ok(None)
+        });
+        // Collection only reads names; the error belongs to resolution.
+        drop(visited);
+    }
+
+    fn replace<'t>(
+        text: &'t str,
+        mut lookup: impl FnMut(&'t str) -> Result<Option<String>>,
+    ) -> Result<String> {
         let mut output = String::with_capacity(text.len());
         let mut rest = text;
         while let Some((prefix, suffix)) = rest.split_once("${") {
@@ -96,17 +150,11 @@ impl Variables<'_> {
             }
             "devcontainerId" => self.devcontainer_id()?,
             _ => {
-                let (scope, args) = expr.split_once(':').unwrap_or((expr, ""));
-                if !matches!(scope, "localEnv" | "env" | "containerEnv") {
+                let Some(reference) = environment_reference(expr)? else {
                     return Ok(None);
-                }
-                let (name, fallback) = args.split_once(':').unwrap_or((args, ""));
-                ensure!(
-                    !name.is_empty()
-                        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
-                    "invalid environment variable name"
-                );
-                let value = if scope == "containerEnv" {
+                };
+                let name = reference.name;
+                let value = if reference.container {
                     container_env
                         .context("containerEnv variables are supported only in remoteEnv")?
                         .iter()
@@ -116,16 +164,65 @@ impl Variables<'_> {
                 } else {
                     host_env(name)?
                 };
-                value.unwrap_or_else(|| fallback.to_owned())
+                value.unwrap_or_else(|| reference.fallback.to_owned())
             }
         };
         Ok(Some(value))
     }
 }
 
+/// A `localEnv`, `env`, or `containerEnv` expression.
+struct EnvironmentReference<'a> {
+    container: bool,
+    name: &'a str,
+    fallback: &'a str,
+}
+
+fn environment_reference(expr: &str) -> Result<Option<EnvironmentReference<'_>>> {
+    let (scope, args) = expr.split_once(':').unwrap_or((expr, ""));
+    if !ENVIRONMENT_SCOPES.contains(&scope) {
+        return Ok(None);
+    }
+    let (name, fallback) = environment_arguments(args)?;
+    Ok(Some(EnvironmentReference {
+        container: scope == "containerEnv",
+        name,
+        fallback,
+    }))
+}
+
+fn environment_arguments(args: &str) -> Result<(&str, &str)> {
+    let (name, fallback) = args.split_once(':').unwrap_or((args, ""));
+    ensure!(
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+        "invalid environment variable name"
+    );
+    Ok((name, fallback))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn collected(text: &str) -> Vec<&str> {
+        let mut names = Vec::new();
+        Variables::provider_variables(text, |name| names.push(name));
+        names
+    }
+
+    #[test]
+    fn collects_only_the_provider_variables_substitution_reads() {
+        assert_eq!(
+            collected("${localEnv:A}${containerEnv:C}${env:B:x}${unknown:D}${HOME}${localEnv:A}"),
+            ["A", "B", "A"]
+        );
+        assert_eq!(collected("${localEnv:A:${localEnv:FALLBACK}}"), ["A"]);
+        assert_eq!(
+            collected("${localEnv:A} ${localEnv:B-C} ${localEnv:D}"),
+            ["A"]
+        );
+        assert_eq!(collected("${localEnv:} ${localEnv:A}"), [""; 0]);
+    }
 
     #[test]
     fn substitutes_all_scopes_without_recursively_expanding_values() -> Result<()> {

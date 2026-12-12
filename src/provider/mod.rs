@@ -1,6 +1,11 @@
 mod diagnostics;
+mod directory;
+mod environment;
 mod executor;
+pub(crate) mod facts;
+mod git_ref;
 mod git_url;
+mod private_file;
 pub(crate) mod probe;
 
 use std::{borrow::Cow, path::PathBuf};
@@ -8,8 +13,14 @@ use std::{borrow::Cow, path::PathBuf};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-pub(crate) use executor::{CommandOutput, Executor, ProviderUnavailable};
+pub(crate) use directory::DirectoryContext;
+pub(crate) use environment::{BoundEnvironment, VariableError};
+pub(crate) use executor::{
+    Bounded, CommandOutput, Executor, ProviderUnavailable, WithheldOutput, shell_quote,
+};
+pub(crate) use git_ref::validate_git_ref;
 pub(crate) use git_url::{git_repository_path, is_git_source, validate_network_git_source};
+pub(crate) use private_file::PrivateFile;
 
 /// A concrete place where sshpod invokes Podman.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
