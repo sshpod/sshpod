@@ -224,40 +224,49 @@ fn inspect_built(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{Conversation, probe::ProcessGroup};
     use crate::workspace::join_path;
+    use std::{
+        fs,
+        io::Write,
+        os::unix::process::CommandExt,
+        process::{Command, Stdio},
+    };
+    // The process-group and FIFO tests below run only on Linux, so their
+    // helpers and imports exist only there.
+    #[cfg(target_os = "linux")]
+    use crate::provider::{Conversation, probe::ProcessGroup};
+    #[cfg(target_os = "linux")]
     use rustix::{
         event::{PollFd, PollFlags, Timespec, poll},
         fd::OwnedFd,
         fs::{Mode, OFlags},
         io::Errno,
     };
+    #[cfg(target_os = "linux")]
     use sha2::{Digest, Sha256};
-    use std::{
-        fs,
-        io::Write,
-        os::unix::{fs::PermissionsExt, process::CommandExt},
-        path::Path,
-        process::{Command, Stdio},
-        time::Instant,
-    };
+    #[cfg(target_os = "linux")]
+    use std::{os::unix::fs::PermissionsExt, path::Path, time::Instant};
 
+    #[cfg(target_os = "linux")]
     fn temporary_directory() -> Result<String> {
         let output = Command::new("mktemp").arg("-d").output()?;
         ensure!(output.status.success(), "test directory");
         Ok(String::from_utf8(output.stdout)?.trim().to_owned())
     }
 
+    #[cfg(target_os = "linux")]
     fn sha256(bytes: &[u8]) -> Result<String> {
         crate::workspace::plan::hex_digest("", &Sha256::digest(bytes))
     }
 
+    #[cfg(target_os = "linux")]
     fn executable(path: &str, contents: &str) -> Result<()> {
         fs::write(path, contents)?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     /// The provider owner for `root`, with an empty lockfile and `features`
     /// given as reference, tree checksum and manifest checksum triples.
     fn owner(
@@ -290,6 +299,7 @@ mod tests {
 
     /// A FIFO named `name` that a fake builder or owner writes to; it reads EOF
     /// once every writer has exited.
+    #[cfg(target_os = "linux")]
     fn liveness(root: &str, name: &str) -> Result<(String, OwnedFd)> {
         let fifo = join_path(root, name);
         ensure!(
@@ -306,6 +316,7 @@ mod tests {
 
     /// Read from a FIFO until `expected` bytes arrive, or until EOF when every
     /// writer has closed it.
+    #[cfg(target_os = "linux")]
     fn drain(fifo: &OwnedFd, expected: Option<usize>) -> Result<Vec<u8>> {
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut received = Vec::new();
