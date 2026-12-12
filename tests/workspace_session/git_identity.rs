@@ -34,11 +34,31 @@ fn tree(root: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
         } else if entry.file_type()?.is_dir() {
             result.insert(path.clone(), Vec::new());
             result.extend(tree(&path)?);
-        } else {
+        } else if path
+            .extension()
+            .is_none_or(|extension| extension != "profraw")
+        {
+            // Coverage runs write profiles relative to each process's
+            // working directory; they are not Git configuration.
             result.insert(path.clone(), fs::read(path)?);
         }
     }
     Ok(result)
+}
+
+/// The paths whose presence or contents differ between two inventories.
+fn changed(
+    before: &BTreeMap<PathBuf, Vec<u8>>,
+    after: &BTreeMap<PathBuf, Vec<u8>>,
+) -> Vec<PathBuf> {
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|path| before.get(*path) != after.get(*path))
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 fn configs(home: &Path) -> Result<()> {
@@ -275,7 +295,12 @@ fn repeated_sessions(provider: &str) -> Result<()> {
         fs::read_to_string(f.0.join("events"))?,
         "start\nattach\nprobe\nshell\nattach\nprobe\nshell\nprobe\nattach\nprobe\nshell\nprobe\n"
     );
-    assert!(before == inventory(&f)?, "Git configuration tree changed");
+    let after = inventory(&f)?;
+    let changed = changed(&before, &after);
+    assert!(
+        changed.is_empty(),
+        "Git configuration tree changed: {changed:?}"
+    );
     assert_eq!(settings, fs::read(f.0.join("sshpod/config.yaml"))?);
     let mut state = tree(&f.0.join("sshpod"))?;
     for file in [
