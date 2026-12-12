@@ -280,6 +280,10 @@ fn ssh_lease_refuses_a_non_linux_provider_host_with_a_clear_message() -> Result<
         "{}",
         String::from_utf8_lossy(&up.stderr)
     );
+    // The fake Podman records `hook-args` on every `podman exec`, including the one `up` ran.
+    if let Err(error) = std::fs::remove_file(runtime.join("hook-args")) {
+        ensure!(error.kind() == std::io::ErrorKind::NotFound, "{error}");
+    }
     let worker = fake_agent(&f, 1)?;
     let out = f
         .command("remote")
