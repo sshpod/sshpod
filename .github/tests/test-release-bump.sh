@@ -2,6 +2,11 @@
 # Exercise bump failure recovery and changelog processing with disposable fixtures.
 set -euo pipefail
 root=$(git rev-parse --show-toplevel)
+if [[ -f "$root/CHANGELOG.md" ]] &&
+    grep -Eiq '^##[[:space:]]+\[Unreleased\]' "$root/CHANGELOG.md"; then
+    echo "Use ## Unreleased in CHANGELOG.md so the bump dates the pending entries." >&2
+    exit 1
+fi
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 for phase in baseline candidate candidate-deny; do
@@ -73,7 +78,7 @@ STUB
         continue
     fi
     if [[ "$(git show :CHANGELOG.md)" != staged || "$(cat CHANGELOG.md)" != $'staged\nunstaged' ]] ||
-        ! git diff --exit-code HEAD -- Cargo.toml Cargo.lock; then
+        ! git diff --no-ext-diff --exit-code HEAD -- Cargo.toml Cargo.lock; then
         cat "$log" >&2
         echo "The failed $phase test gate did not preserve the expected files" >&2
         exit 1
@@ -85,6 +90,25 @@ done
 mkdir "$temp/notes"
 cd "$temp/notes"
 changelog() { bash "$root/.github/scripts/changelog.sh" "$@"; }
+# Use the repository's real pending section, isolated from historical versions
+# so this regression remains useful after 0.4.0 has been released.
+if [[ -f "$root/CHANGELOG.md" ]] && grep -qx '## Unreleased' "$root/CHANGELOG.md"; then
+    awk '/^## / && ++sections == 2 { exit } { print }' "$root/CHANGELOG.md" > CHANGELOG.md
+    pending=$(awk '
+        /^## Unreleased$/ { inside = 1; next }
+        inside && (started || /[^[:space:]]/) { print; started = 1 }
+    ' CHANGELOG.md)
+    before=$(date -u +%F)
+    changelog release 0.4.0
+    after=$(date -u +%F)
+    grep -Eq "^## \[0\.4\.0\] - ($before|$after)$" CHANGELOG.md
+    if grep -q '^## Unreleased$' CHANGELOG.md; then
+        echo "The bump left the pending changelog section undated" >&2
+        exit 1
+    fi
+    [[ "$(changelog notes 0.4.0)" == "${pending:-$'### Changed\n- Updated dependencies.'}" ]]
+    echo "Passed: the real pending changelog section is dated and supplies the release notes"
+fi
 preamble=$'# Changelog\n\nRelease history.'
 previous=$'## [1.2.2] - 2026-01-01\n\n- Previous.'
 dependency_note=$'### Changed\n- Updated dependencies.'

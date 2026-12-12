@@ -4,7 +4,7 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
-## [Unreleased]
+## Unreleased
 
 - Add `up --subdir <path>` to use a subdirectory of a new SSH Git checkout
   as the workspace root for discovery, `${localWorkspaceFolder}`,

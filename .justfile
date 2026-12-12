@@ -4,7 +4,8 @@ default:
 import '.justfiles/release.just'
 
 export RELEASE_BUMP_BRANCH := "sandbox"
-export RELEASE_BUMP_FILES := "CHANGELOG.md"
+# Date the changelog only when it is tracked in the candidate commit.
+export RELEASE_BUMP_FILES := `git ls-tree --name-only HEAD -- CHANGELOG.md 2>/dev/null || true`
 
 _release-bump-metadata version:
     @bash .github/scripts/changelog.sh release {{quote(version)}}
