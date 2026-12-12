@@ -128,22 +128,22 @@ fn concurrent_private_commands_never_inherit_each_others_file() -> anyhow::Resul
         &podman,
         r#"#!/bin/sh
 [ "$1" = --env-file ] || exit 1
-
-# Probe descriptor paths by opening them. Directory listings and file-type
+# Record every other open descriptor, then a NUL and this command's own
+# file, without stopping early: on failure the test prints the record.
+# Descriptors are found by opening /dev/fd/N, because listings and file-type
 # tests on /dev/fd do not reliably identify inherited files on macOS.
-# Scan before consuming our own file since duplicated descriptors can share
-# an offset. A closed path skips the group; an open one becomes cat's stdin.
-(
-    exec > "$3" 2>/dev/null
-    fd=3
-    while [ "$fd" -le 255 ]; do
-        path=/dev/fd/$fd
-        if [ "$path" != "$2" ]; then
-            { cat || exit 1; } < "$path"
-        fi
-        fd=$((fd + 1))
-    done
-) && printf '\000' >> "$3" && cat "$2" >> "$3"
+exec > "$3" 2>&1
+fd=3
+while [ "$fd" -le 255 ]; do
+    path=/dev/fd/$fd
+    if [ "$path" != "$2" ] && { true < "$path"; } 2>/dev/null; then
+        printf 'open %s\n' "$path"
+        cat < "$path" || printf 'unreadable %s\n' "$path"
+    fi
+    fd=$((fd + 1))
+done
+printf '\000'
+cat "$2" || printf 'own file %s unreadable\n' "$2"
 "#,
     )?;
     fs::set_permissions(&podman, fs::Permissions::from_mode(0o755))?;
@@ -200,7 +200,7 @@ fn concurrent_private_commands_never_inherit_each_others_file() -> anyhow::Resul
         let record = record?;
         let (_, own) = record
             .rsplit_once('\0')
-            .context("missing --env-file record")?;
+            .with_context(|| format!("missing --env-file record: {record}"))?;
         assert!(own.contains(&format!("sentinel-{id}")), "{record}");
         assert!(
             !record.contains(&format!("sentinel-{}", 1 - id)),
