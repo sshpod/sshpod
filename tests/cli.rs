@@ -24,6 +24,8 @@ fn help_and_version_work_without_podman() -> anyhow::Result<()> {
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_sshpod"))
+            .env_remove("RUST_BACKTRACE")
+            .env_remove("RUST_LIB_BACKTRACE")
             .arg(flag)
             .env("PATH", "")
             .output()?;
@@ -44,6 +46,8 @@ fn help_and_version_work_without_podman() -> anyhow::Result<()> {
 fn rejects_unbounded_or_invalid_forwarding_close_waits() -> anyhow::Result<()> {
     for invalid in ["0", "31", "-1", "unlimited"] {
         let output = Command::new(env!("CARGO_BIN_EXE_sshpod"))
+            .env_remove("RUST_BACKTRACE")
+            .env_remove("RUST_LIB_BACKTRACE")
             .args(["forward", "demo", "--close-wait", invalid, "8080"])
             .env("PATH", "")
             .output()?;
@@ -55,6 +59,8 @@ fn rejects_unbounded_or_invalid_forwarding_close_waits() -> anyhow::Result<()> {
 #[test]
 fn doctor_reports_missing_podman_on_stderr() -> anyhow::Result<()> {
     let output = Command::new(env!("CARGO_BIN_EXE_sshpod"))
+        .env_remove("RUST_BACKTRACE")
+        .env_remove("RUST_LIB_BACKTRACE")
         .arg("doctor")
         .env("PATH", "")
         .output()?;
@@ -73,6 +79,8 @@ fn provider_add_list_and_delete_persist_configuration() -> anyhow::Result<()> {
     let binary = env!("CARGO_BIN_EXE_sshpod");
 
     let added = Command::new(binary)
+        .env_remove("RUST_BACKTRACE")
+        .env_remove("RUST_LIB_BACKTRACE")
         .args([
             "provider",
             "add",
@@ -99,6 +107,8 @@ fn provider_add_list_and_delete_persist_configuration() -> anyhow::Result<()> {
     assert!(contents.contains("sshArgs:"));
 
     let added = Command::new(binary)
+        .env_remove("RUST_BACKTRACE")
+        .env_remove("RUST_LIB_BACKTRACE")
         .args([
             "provider",
             "add",
@@ -110,6 +120,8 @@ fn provider_add_list_and_delete_persist_configuration() -> anyhow::Result<()> {
         .output()?;
     assert!(added.status.success());
     let listed = Command::new(binary)
+        .env_remove("RUST_BACKTRACE")
+        .env_remove("RUST_LIB_BACKTRACE")
         .args(["provider", "list"])
         .env("XDG_CONFIG_HOME", &directory)
         .output()?;
@@ -132,6 +144,8 @@ fn provider_add_list_and_delete_persist_configuration() -> anyhow::Result<()> {
     assert_eq!(String::from_utf8(listed.stdout)?, expected);
 
     let deleted = Command::new(binary)
+        .env_remove("RUST_BACKTRACE")
+        .env_remove("RUST_LIB_BACKTRACE")
         .args(["provider", "delete", "sandbox"])
         .env("XDG_CONFIG_HOME", &directory)
         .output()?;
@@ -156,6 +170,8 @@ fn up_without_devcontainer_stops_before_podman_or_workspace_persistence() -> any
     fs::write(&config, "providers:\n  local:\n    type: local\n")?;
 
     let output = Command::new(env!("CARGO_BIN_EXE_sshpod"))
+        .env_remove("RUST_BACKTRACE")
+        .env_remove("RUST_LIB_BACKTRACE")
         .args(["up", "demo"])
         .env("XDG_CONFIG_HOME", &xdg)
         .env("PATH", "")
@@ -214,6 +230,8 @@ fi
     )?;
     fs::write(&config, "providers:\n  local:\n    type: local\n")?;
     let output = Command::new(env!("CARGO_BIN_EXE_sshpod"))
+        .env_remove("RUST_BACKTRACE")
+        .env_remove("RUST_LIB_BACKTRACE")
         .args([
             "up",
             "demo",

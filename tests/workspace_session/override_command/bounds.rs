@@ -18,7 +18,6 @@ pub(super) const SHORT: (&str, &str) = ("SSHPOD_TEST_SHORT_PODMAN_TIMEOUT", "1")
 
 fn attach(f: &Fixture, provider: &str, environment: &[(&str, &str)]) -> Result<Output> {
     Ok(f.command(provider)
-        .env("SHELL", "/bin/sh")
         .envs(environment.iter().copied())
         .args(["ssh", "demo", "--provider", provider, "--start"])
         .stdin(Stdio::null())

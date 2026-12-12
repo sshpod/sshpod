@@ -18,6 +18,8 @@ def exercise(binary, host, tmp):
     name = "verify-" + uuid.uuid4().hex
     provider = "test"
     env = dict(os.environ, XDG_CONFIG_HOME=str(tmp / "client"))
+    env.pop("RUST_BACKTRACE", None)
+    env.pop("RUST_LIB_BACKTRACE", None)
     project = tmp / "project"
     fixture = Path(__file__).resolve().parents[1] / "fixtures/workflows/features"
     shutil.copytree(fixture, project)

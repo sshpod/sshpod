@@ -102,8 +102,8 @@ fn report_to(file: &str) -> String {
 /// The report of a hook that ran without probe values.
 fn unprobed(f: &Fixture) -> String {
     format!(
-        "{}:/usr/bin:/bin|unset|unset|unset|true|unset\n",
-        f.0.display()
+        "{}|unset|unset|unset|true|unset\n",
+        super::provider_fixture::path(f)
     )
 }
 
@@ -230,8 +230,8 @@ fn probed_values_reach_hooks_and_local_sessions_below_remote_env_and_session_ove
             assert_eq!(
                 String::from_utf8(session.stdout)?,
                 format!(
-                    "{}:/usr/bin:/bin|file|session|unset|true|unset\n",
-                    f.0.display()
+                    "{}|file|session|unset|true|unset\n",
+                    super::provider_fixture::path(&f)
                 )
             );
             assert_eq!(probes(&f), 1);

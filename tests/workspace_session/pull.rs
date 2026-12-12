@@ -168,6 +168,48 @@ fn updates_the_verified_checkout_as_the_workspace_user() -> Result<()> {
 }
 
 #[test]
+fn pull_treats_index_flags_as_ascii_under_shell_locale_collation() -> Result<()> {
+    let f = PullFixture::new()?;
+    // Bash 3 on macOS uses locale ranges. Newer Bash defaults to ASCII
+    // ranges, so disable that option when available to exercise the same bug.
+    let script = format!(
+        "shopt -u globasciiranges 2>/dev/null || :\n{}",
+        include_str!("../../src/workspace/pull.sh")
+    );
+    for flag in [None, Some("--assume-unchanged"), Some("--skip-worktree")] {
+        fixture_git(
+            &f.checkout,
+            &[
+                "update-index",
+                "--no-assume-unchanged",
+                "--no-skip-worktree",
+                ".gitignore",
+            ],
+        )?;
+        if let Some(flag) = flag {
+            fixture_git(&f.checkout, &["update-index", flag, ".gitignore"])?;
+        }
+        let output = std::process::Command::new("bash")
+            .env("LC_ALL", "en_US.UTF-8")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .current_dir(&f.checkout)
+            .args(["-c", &script, "sshpod-pull"])
+            .arg(&f.checkout)
+            .arg(URL)
+            .output()?;
+        assert_eq!(
+            output.status.success(),
+            flag.is_none(),
+            "{flag:?}: {output:?}"
+        );
+        if flag.is_some() {
+            assert!(String::from_utf8(output.stderr)?.contains("checkout is dirty"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn refuses_dirty_detached_and_divergent_checkouts() -> Result<()> {
     let f = PullFixture::new()?;
     let head = f.head()?;

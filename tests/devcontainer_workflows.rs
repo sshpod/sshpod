@@ -72,6 +72,8 @@ impl Project {
     fn command(&self, binary: &str) -> Command {
         let mut cmd = Command::new(binary);
         cmd.current_dir(&self.dir)
+            .env_remove("RUST_BACKTRACE")
+            .env_remove("RUST_LIB_BACKTRACE")
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", self.home.join(".config"))
             .env("SSHPOD_WORKFLOW_WORKSPACE", &self.name)

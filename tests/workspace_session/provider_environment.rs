@@ -471,7 +471,7 @@ fn ssh_start_against_a_running_container_reads_variables_once() -> Result<()> {
 fn a_provider_edited_after_startup_never_passes_its_old_values_to_the_session() -> Result<()> {
     // The last startup hook repoints the provider at another host before the
     // session reloads the configuration.
-    let edit = "sed -i 's/host: my-alias/host: other-alias/' sshpod/config.yaml";
+    let edit = "sed -i.bak 's/host: my-alias/host: other-alias/' sshpod/config.yaml";
     let config = json!({
         "image": "alpine",
         "remoteEnv": {"B": "${localEnv:VALUE}"},

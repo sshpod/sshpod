@@ -332,6 +332,45 @@ fn initializes_nested_submodules_at_pinned_commits_for_every_ref_form() -> Resul
 }
 
 #[test]
+fn simulated_provider_ignores_system_lfs_process_during_nested_checkout() -> Result<()> {
+    let f = forge_fixture()?;
+    let (pins, _) = nested_forge(&f, &dev_container_module(""))?;
+    let system_config = f.0.join("system.gitconfig");
+    fs::write(
+        &system_config,
+        "[filter \"lfs\"]\n\tprocess = git-lfs filter-process\n\trequired = true\n",
+    )?;
+    script(
+        &f.0.join("git-lfs"),
+        "#!/bin/sh\nif [ \"$1\" = filter-process ]; then touch \"$HOME/system-filter-ran\"; exit 97; fi\nprintf '%s\\n' \"${GIT_LFS_SKIP_SMUDGE:-fetch}\" >> \"$HOME/lfs-smudges\"\nexec cat\n",
+    )?;
+    let provider_config = write_provider_config(
+        &f,
+        "[filter \"lfs\"]\n\tsmudge = git-lfs smudge -- %f\n\trequired = true\n",
+    )?;
+    let clone_command = || -> Result<_> {
+        let mut command = clone_script_command(&f, PARENT_URL, "", &provider_config)?;
+        command.env("GIT_CONFIG_SYSTEM", &system_config);
+        Ok(command)
+    };
+
+    // Prove that this system config takes precedence over the explicit smudge
+    // filter and breaks the nested checkout when fixture isolation is disabled.
+    let result = clone_command()?.env("GIT_CONFIG_NOSYSTEM", "0").output()?;
+    assert_names_uninitialized(&f, &result, &[".devcontainer/deep"])?;
+    let marker = f.0.join("system-filter-ran");
+    assert!(marker.is_file());
+    fs::remove_file(&marker)?;
+
+    let result = clone_command()?.output()?;
+    ensure!(result.status.success(), "{}", stderr(&result));
+    assert_pinned(&checkout(&f), &pins)?;
+    assert!(!marker.exists());
+    assert_eq!(fs::read_to_string(f.0.join("lfs-smudges"))?, "1\n");
+    Ok(())
+}
+
+#[test]
 fn a_relative_provider_hooks_path_never_runs_repository_hooks() -> Result<()> {
     let f = forge_fixture()?;
     let (pins, _) = nested_forge(&f, &dev_container_module(""))?;

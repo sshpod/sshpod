@@ -87,6 +87,8 @@ impl Drop for Cleanup {
 
 fn run(binary: &str, xdg: &Path, directory: &Path, args: &[&str]) -> anyhow::Result<String> {
     let output = Command::new(binary)
+        .env_remove("RUST_BACKTRACE")
+        .env_remove("RUST_LIB_BACKTRACE")
         .args(args)
         .env("XDG_CONFIG_HOME", xdg)
         .current_dir(directory)
@@ -331,6 +333,8 @@ fn dockerfile_target_user_environment_and_drift() -> anyhow::Result<()> {
     // util-linux script gives all three descriptors a terminal while retaining
     // the command's exit status. This test already targets rootless Linux.
     let terminal = Command::new("script")
+        .env_remove("RUST_BACKTRACE")
+        .env_remove("RUST_LIB_BACKTRACE")
         .args(["-qec", r#""$SSHPOD_BIN" exec "$SSHPOD_TEST_WORKSPACE" -- sh -c 'test -t 0 && test -t 1 && test -t 2 && exit 23'"#, "/dev/null"])
         .env("SSHPOD_BIN",binary).env("SSHPOD_TEST_WORKSPACE",workspace)
         .env("XDG_CONFIG_HOME",&xdg).current_dir(&project).output()?;

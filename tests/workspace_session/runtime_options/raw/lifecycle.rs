@@ -17,7 +17,6 @@ fn attach_explains_raw_approval_and_existing_containers_survive_revocation() -> 
         grant_provider(&f, provider)?;
         let output = f
             .command(provider)
-            .env("SHELL", "/bin/true")
             .args(["ssh", "demo", "--provider", provider, "--start"])
             .output()?;
         ensure!(

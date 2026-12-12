@@ -115,6 +115,8 @@ def test(binary, root, rust, forward, require_arm64):
     client_git = b'[gpg "ssh"]\n program = /usr/bin/ssh-keygen\n allowedSignersFile = ~/.config/git/signers\n'
     (home / ".gitconfig").write_bytes(client_git)
     env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"))
+    env.pop("RUST_BACKTRACE", None)
+    env.pop("RUST_LIB_BACKTRACE", None)
     env["SSHPOD_FIXTURE_SIDE"] = "client"
     env.pop("SSH_AUTH_SOCK", None)
     env.pop("GIT_CONFIG_GLOBAL", None)

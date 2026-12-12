@@ -18,7 +18,7 @@ if args:
             "PATH=/usr/bin:/bin:/usr/sbin:/sbin", 'PATH="$SSHPOD_FIXTURE_TRUSTED_PATH"'
         )
     # macOS has descriptor nodes under /dev/fd; the dedicated readlink shim
-    # asks lsof for the physical name that Linux exposes through procfs.
+    # asks F_GETPATH for the physical name that Linux exposes through procfs.
     command = command.replace("[ ! -d /proc/self/fd ]", "[ ! -d /dev/fd ]")
     command = command.replace("[ ! -f /proc/self/fd/3 ]", "[ ! -f /dev/fd/3 ]")
     args[-1] = command

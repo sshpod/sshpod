@@ -263,8 +263,26 @@ fn the_resolver_supports_deep_and_maximum_selectors_without_expanding_its_output
             selector.push('a');
         }
         assert_eq!(selector.len(), bytes);
-        let path = format!("{selector}/.devcontainer.json");
-        let f = monorepo(&[(&path, PLAIN_CONFIG)], &[])?;
+        // Darwin's PATH_MAX is smaller than the maximum selector plus the
+        // checkout prefix. Keep the full 1024-byte selector there by walking
+        // a self-link after 256 real levels; Linux also covers 512 real levels.
+        let compact = cfg!(target_os = "macos") && components == 512;
+        let physical = if compact {
+            format!(
+                "{}/aa",
+                std::iter::repeat_n("a", 256).collect::<Vec<_>>().join("/")
+            )
+        } else {
+            selector.clone()
+        };
+        let path = format!("{physical}/.devcontainer.json");
+        let link = format!("{}/a", physical.strip_suffix("/aa").unwrap_or(&physical));
+        let links = if compact {
+            vec![(link.as_str(), ".")]
+        } else {
+            Vec::new()
+        };
+        let f = monorepo(&[(&path, PLAIN_CONFIG)], &links)?;
         success(up(&f, &selector)?)?;
         success(sshpod(
             &f,

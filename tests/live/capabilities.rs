@@ -2,6 +2,8 @@ use super::*;
 
 fn run_with_defaults(fixture: &Cleanup, args: &[&str]) -> anyhow::Result<String> {
     let output = Command::new(env!("CARGO_BIN_EXE_sshpod"))
+        .env_remove("RUST_BACKTRACE")
+        .env_remove("RUST_LIB_BACKTRACE")
         .env("XDG_CONFIG_HOME", fixture.directory.join("xdg"))
         .env(
             "CONTAINERS_CONF_OVERRIDE",

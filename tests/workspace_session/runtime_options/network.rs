@@ -203,7 +203,6 @@ fn ssh_start_requires_provider_grant_and_reuse_survives_revocation() -> Result<(
         grant_provider(&f, provider)?;
         let output = f
             .command(provider)
-            .env("SHELL", "/bin/true")
             .args(["ssh", "demo", "--provider", provider, "--start"])
             .output()?;
         ensure!(

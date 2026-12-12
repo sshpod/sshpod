@@ -1,6 +1,6 @@
 //! Execute the simulated Linux provider with macOS utilities and descriptors.
 
-use std::fs;
+use std::{fs, os::unix::fs::symlink};
 
 use anyhow::{Context, Result};
 
@@ -26,30 +26,134 @@ fn simulated_path(f: &Fixture) -> String {
 pub(super) fn install(f: &Fixture) -> Result<()> {
     let bin = f.0.join("provider-bin");
     fs::create_dir_all(bin.join("transport"))?;
-    // CI supplies GNU coreutils through Homebrew's unprefixed gnubin PATH.
-    let timeout = std::env::split_paths(&std::env::var_os("PATH").context("missing PATH")?)
-        .map(|directory| directory.join("timeout"))
-        .find(|program| program.is_file())
-        .context("the simulated Linux provider needs GNU coreutils on PATH")?;
-    let timeout = format!(
-        "#!/bin/sh\nexec '{}' \"$@\"\n",
-        timeout.to_string_lossy().replace('\'', "'\\''")
-    );
-    script(&bin.join("timeout"), &timeout)?;
+    // Resolve before the fixture replaces PATH. CI puts Homebrew's GNU tools
+    // first; neither the ordinary provider nor its trusted reader may fall
+    // back to BSD implementations of Linux command arguments.
+    let search = std::env::var_os("PATH").context("missing PATH")?;
+    for name in [
+        "awk",
+        "cat",
+        "chmod",
+        "cp",
+        "cut",
+        "df",
+        "dirname",
+        "du",
+        "env",
+        "find",
+        "getconf",
+        "git",
+        "grep",
+        "head",
+        "id",
+        "ln",
+        "ls",
+        "mkdir",
+        "mktemp",
+        "mv",
+        "nproc",
+        "pwd",
+        "readlink",
+        "realpath",
+        "rm",
+        "rmdir",
+        "sed",
+        "sha256sum",
+        "sleep",
+        "sort",
+        "stat",
+        "tail",
+        "tar",
+        "test",
+        "timeout",
+        "touch",
+        "tr",
+        "uname",
+        "wc",
+        "xargs",
+    ] {
+        let program = std::env::split_paths(&search)
+            .map(|directory| directory.join(name))
+            .find(|program| program.is_file())
+            .with_context(|| format!("the simulated Linux provider needs {name} on PATH"))?;
+        let destination = if name == "readlink" {
+            "readlink-native"
+        } else {
+            name
+        };
+        symlink(fs::canonicalize(program)?, bin.join(destination))?;
+    }
     script(
         &bin.join("readlink"),
-        r#"#!/bin/sh
-if [ "$#" -eq 1 ] && [ "$1" = /proc/self/fd/3 ]; then
-    lsof -a -p "$$" -d 3 -Fn | sed -n 's/^n//p'
-else
-    exec /usr/bin/readlink "$@"
-fi
-"#,
+        include_str!("../fixtures/provider-readlink.py"),
     )?;
     script(
         &bin.join("transport/ssh"),
         include_str!("../fixtures/provider-ssh.py"),
     )
+}
+
+#[test]
+fn cli_fixture_removes_inherited_backtrace_settings() -> Result<()> {
+    let f = Fixture::new()?;
+    let command = f.command("remote");
+    for name in ["RUST_BACKTRACE", "RUST_LIB_BACKTRACE"] {
+        assert_eq!(
+            command.get_envs().find(|(key, _)| *key == name),
+            Some((std::ffi::OsStr::new(name), None))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn simulated_provider_preserves_descriptor_path_bytes() -> Result<()> {
+    let f = Fixture::new()?;
+    if !cfg!(target_os = "macos") {
+        install(&f)?;
+    }
+    let path = f.0.join("back\\slash ' and unicode-λ\n");
+    fs::write(&path, "configuration")?;
+    let output = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "exec 3< \"$1\"; exec \"$2\" /proc/self/fd/3",
+            "descriptor",
+        ])
+        .arg(&path)
+        .arg(f.0.join("provider-bin/readlink"))
+        .output()?;
+    anyhow::ensure!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, format!("{}\n", path.display()).as_bytes());
+    Ok(())
+}
+
+#[test]
+fn simulated_provider_resolves_gnu_utilities_without_the_host_path() -> Result<()> {
+    let f = Fixture::new()?;
+    if !cfg!(target_os = "macos") {
+        install(&f)?;
+    }
+    let output = std::process::Command::new("/bin/sh")
+        .env("PATH", f.0.join("provider-bin"))
+        .current_dir(&f.0)
+        .args(["-ec", r#"
+printf abc > 'file with spaces'
+test "$(sha256sum < 'file with spaces')" = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -'
+test "$(stat -c %s -- 'file with spaces')" = 3
+test "$(timeout 2 head -c 2 -- 'file with spaces')" = ab
+ln -s -- 'file with spaces' link
+test "$(readlink -- link)" = 'file with spaces'
+test "$(realpath -e -- link)" = "$PWD/file with spaces"
+directory=$(mktemp -d -- "$PWD/private.XXXXXXXX")
+test -d "$directory"
+find . -maxdepth 1 -type f -name 'file with spaces' -printf '%f\0' | sort -z > names
+test "$(head -c 16 names)" = 'file with spaces'
+tar --sort=name --mtime=@0 --numeric-owner --owner=0 --group=0 -cf archive -- 'file with spaces'
+"#])
+        .output()?;
+    anyhow::ensure!(output.status.success(), "{output:?}");
+    Ok(())
 }
 
 #[test]

@@ -144,6 +144,9 @@ pub(super) fn clone_script_command(
     command
         .current_dir(&parent)
         .env("HOME", &f.0)
+        .env("XDG_CONFIG_HOME", &f.0)
+        // Host LFS filters must not override the simulated provider's config.
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", global_config)
         .env("PATH", super::provider_fixture::path(f))
         .args(["-c", CLONE_SCRIPT, "sshpod-clone", CLONE_KEY, url])

@@ -1,5 +1,8 @@
 # Run as the workspace user with the verified bind mount as the working directory.
 set -eu
+# Git index status letters are ASCII; locale collation can put H in [a-z].
+LC_ALL=C
+export LC_ALL
 die() {
     printf '%s\n' "$1" >&2
     exit 1

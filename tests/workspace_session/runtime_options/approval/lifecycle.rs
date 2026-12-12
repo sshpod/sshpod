@@ -33,9 +33,7 @@ fn forbidden_checkout_changes_never_restart_a_stopped_container() -> Result<()> 
                 )?;
                 fs::write(f.0.join("operations"), "")?;
                 let mut command = f.command(provider);
-                command
-                    .env("SHELL", "/bin/true")
-                    .args([action, "demo", "--provider", provider]);
+                command.args([action, "demo", "--provider", provider]);
                 if action == "ssh" {
                     command.arg("--start");
                 }

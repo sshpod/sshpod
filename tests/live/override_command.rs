@@ -30,6 +30,8 @@ impl Workspace {
 
     fn command(&self, args: &[&str]) -> Result<std::process::Output> {
         let output = Command::new(env!("CARGO_BIN_EXE_sshpod"))
+            .env_remove("RUST_BACKTRACE")
+            .env_remove("RUST_LIB_BACKTRACE")
             .args(args)
             .env("XDG_CONFIG_HOME", self.fixture.directory.join("xdg"))
             .current_dir(self.fixture.directory.join("project"))

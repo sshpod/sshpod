@@ -266,15 +266,12 @@ else
 fi
 "#,
         )?;
-        // Linux names an open descriptor's file under /proc; clients without
-        // /proc ask lsof for the same name.
+        // Linux names an open descriptor's file under /proc; the macOS
+        // adapter obtains the exact bytes through F_GETPATH instead.
         script(
             &self.0.join("readlink"),
             r#"#!/bin/sh
-if [ "$#" -eq 1 ] && [ "$1" = /proc/self/fd/3 ] && [ ! -e /proc/self/fd ]; then
-    lsof -a -p "$$" -d 3 -Fn | sed -n 's/^n//p'
-    exit 0
-fi
+if [ -x "$HOME/provider-bin/readlink" ]; then exec "$HOME/provider-bin/readlink" "$@"; fi
 exec /usr/bin/readlink "$@"
 "#,
         )?;
@@ -305,6 +302,11 @@ exec /bin/mv "$3" "$4"
     fn command(&self, target: &str) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_sshpod"));
         c.env("HOME", &self.0)
+            // The simulated provider must use only fixture Git configuration.
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("RUST_BACKTRACE")
+            .env_remove("RUST_LIB_BACKTRACE")
             .env("MAPPING_FIXTURE", self.0.join("mapping-probe.sh"))
             .env_remove("MAPPING_USER")
             .env_remove("CU")
@@ -1035,6 +1037,7 @@ fn fixture_git(directory: &Path, args: &[&str]) -> Result<String> {
     let result = Command::new("git")
         .arg("-C")
         .arg(directory)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .args([
             "-c",
