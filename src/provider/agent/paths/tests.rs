@@ -332,13 +332,8 @@ fn validates_runtime_ownership_and_prunes_only_dead_sockets() -> Result<()> {
 // Bind without listening: even a concurrent fork that briefly inherits the
 // descriptor cannot make the stale fixture accept a connection.
 fn stale_socket(path: &Path) -> Result<()> {
-    use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, bind, socket_with};
-    let fd = socket_with(
-        AddressFamily::UNIX,
-        SocketType::STREAM,
-        SocketFlags::CLOEXEC,
-        None,
-    )?;
+    use rustix::net::{SocketAddrUnix, bind};
+    let fd = super::super::relay::probe_socket()?;
     bind(&fd, &SocketAddrUnix::new(path)?)?;
     Ok(())
 }

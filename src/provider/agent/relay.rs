@@ -178,10 +178,30 @@ fn retry_accept(error: &io::Error) -> bool {
         .any(|e| Some(e.raw_os_error()) == error.raw_os_error())
 }
 
+pub(super) fn probe_socket() -> rustix::io::Result<rustix::fd::OwnedFd> {
+    use rustix::net::{AddressFamily, SocketFlags, SocketType, socket_with};
+
+    #[cfg(not(target_vendor = "apple"))]
+    let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
+    #[cfg(target_vendor = "apple")]
+    let flags = SocketFlags::empty();
+
+    let socket = socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)?;
+    #[cfg(target_vendor = "apple")]
+    {
+        use rustix::{
+            fs::{OFlags, fcntl_getfl, fcntl_setfl},
+            io::{FdFlags, fcntl_setfd},
+        };
+        // Lease setup does not spawn children concurrently with the probe.
+        fcntl_setfd(&socket, FdFlags::CLOEXEC)?;
+        fcntl_setfl(&socket, fcntl_getfl(&socket)? | OFlags::NONBLOCK)?;
+    }
+    Ok(socket)
+}
+
 pub(super) fn clean_stale(directory: &Path, prefix: &str) -> Result<()> {
-    use rustix::net::{
-        AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with,
-    };
+    use rustix::net::{SocketAddrUnix, connect};
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         if !entry.file_type()?.is_socket()
@@ -194,12 +214,7 @@ pub(super) fn clean_stale(directory: &Path, prefix: &str) -> Result<()> {
         {
             continue;
         }
-        let socket = socket_with(
-            AddressFamily::UNIX,
-            SocketType::STREAM,
-            SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
-            None,
-        )?;
+        let socket = probe_socket()?;
         if connect(socket, &SocketAddrUnix::new(entry.path())?)
             == Err(rustix::io::Errno::CONNREFUSED)
             && match fs::symlink_metadata(entry.path()) {
@@ -226,6 +241,18 @@ pub(super) fn clean_stale(directory: &Path, prefix: &str) -> Result<()> {
 mod tests {
     use super::retry_accept;
     use rustix::io::Errno;
+
+    #[test]
+    fn probe_socket_is_nonblocking_and_close_on_exec() -> rustix::io::Result<()> {
+        use rustix::{
+            fs::{OFlags, fcntl_getfl},
+            io::{FdFlags, fcntl_getfd},
+        };
+        let socket = super::probe_socket()?;
+        assert!(fcntl_getfd(&socket)?.contains(FdFlags::CLOEXEC));
+        assert!(fcntl_getfl(&socket)?.contains(OFlags::NONBLOCK));
+        Ok(())
+    }
 
     #[test]
     fn interrupted_connections_and_resource_shortages_are_retryable() {
