@@ -1,6 +1,9 @@
 #[path = "workspace_session/attach_start.rs"]
 mod attach_start;
 
+#[path = "workspace_session/provider_fixture.rs"]
+mod provider_fixture;
+
 #[path = "workspace_session/preflight.rs"]
 mod preflight;
 
@@ -150,8 +153,12 @@ impl Fixture {
     fn new() -> Result<Self> {
         let out = Command::new("mktemp").args(["-d"]).output()?;
         ensure!(out.status.success(), "mktemp failed");
-        let f = Self(PathBuf::from(String::from_utf8(out.stdout)?.trim()));
+        // macOS temp directories may use /var, a symlink to /private/var.
+        let f = Self(fs::canonicalize(String::from_utf8(out.stdout)?.trim())?);
         let dir = &f.0;
+        if cfg!(target_os = "macos") {
+            provider_fixture::install(&f)?;
+        }
         fs::create_dir_all(dir.join("sshpod"))?;
         fs::create_dir(dir.join("project"))?;
         fs::write(
@@ -313,7 +320,7 @@ exec /bin/mv "$3" "$4"
             // terminal, which would stop a test run started from one.
             .env("SHELL", self.0.join("session-shell"))
             .stdin(Stdio::null())
-            .env("PATH", format!("{}:/usr/bin:/bin", self.0.display()))
+            .env("PATH", provider_fixture::path(self))
             .env("CID", ID)
             .env("STATE", "running")
             .env("MANAGED", "true")

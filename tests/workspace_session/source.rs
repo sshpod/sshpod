@@ -145,7 +145,7 @@ pub(super) fn clone_script_command(
         .current_dir(&parent)
         .env("HOME", &f.0)
         .env("GIT_CONFIG_GLOBAL", global_config)
-        .env("PATH", format!("{}:/usr/bin:/bin", f.0.display()))
+        .env("PATH", super::provider_fixture::path(f))
         .args(["-c", CLONE_SCRIPT, "sshpod-clone", CLONE_KEY, url])
         .arg(parent.join("checkout"))
         .arg(reference)

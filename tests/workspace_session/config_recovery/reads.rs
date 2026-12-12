@@ -1,7 +1,7 @@
 //! How each provider discovers and reads the selected configuration, and
 //! which read failures stay errors instead of permitting recovery.
 
-use std::{fs, os::unix::ffi::OsStrExt};
+use std::fs;
 
 use anyhow::Result;
 
@@ -52,7 +52,10 @@ esac"#,
 /// Both providers refuse a folder name that is not UTF-8 before selecting
 /// among names, so it cannot be confused with one holding U+FFFD.
 #[test]
+#[cfg(target_os = "linux")] // APFS rejects non-UTF-8 file names before sshpod can inspect them.
 fn discovery_rejects_folder_names_that_are_not_utf8() -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
     for (target, saved) in [
         ("local", false),
         ("remote", false),

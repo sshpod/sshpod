@@ -597,7 +597,7 @@ fn variables_podman_itself_reads_reach_only_the_container() -> Result<()> {
             "/sentinel/bin:/usr/bin:/bin|/sentinel/preload.so|unix:///sentinel/podman.sock\n",
             "{provider}"
         );
-        let host = format!("{}:/usr/bin:/bin|unset|unset", p.f.0.display());
+        let host = format!("{}|unset|unset", super::provider_fixture::path(&p.f));
         let records = p.read("podman-env")?;
         ensure!(!records.is_empty(), "{provider}: Podman never ran");
         for record in records.lines() {

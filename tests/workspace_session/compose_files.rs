@@ -169,7 +169,13 @@ fn passes_every_file_in_order_before_the_generated_override() -> Result<()> {
             compose_fingerprint(&saved).is_some_and(|value| value.starts_with("compose-v3:")),
             "{saved}"
         );
-        assert!(saved.contains(&format!("file: {base}")), "{saved}");
+        // YAML may fold long macOS temporary paths onto the next line.
+        let settings: Value = serde_saphyr::from_str(&saved)?;
+        assert_eq!(
+            settings.pointer(&format!("/targetOptions/demo/{provider}/compose/file")),
+            Some(&json!(base)),
+            "{saved}"
+        );
         succeeded(workspace_command(&f, provider, "down", &[])?)?;
         assert!(succeeded(workspace_command(&f, provider, "up", &[])?)?.contains("started"));
         succeeded(workspace_command(&f, provider, "delete", &[])?)?;

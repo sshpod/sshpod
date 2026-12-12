@@ -254,7 +254,7 @@ mod tests {
     use std::{
         fs,
         io::{self, Read},
-        os::unix::fs::symlink,
+        os::unix::fs::PermissionsExt,
         path::PathBuf,
         process::Command,
         time::Instant,
@@ -416,7 +416,9 @@ mod tests {
                         .context("read EOF after failed relay spawn")?,
                     0
                 );
-                symlink("/bin/cat", program)?;
+                // Multicall coreutils reject a cat symlink invoked as "podman".
+                fs::write(&program, "#!/bin/sh\nexec /bin/cat \"$@\"\n")?;
+                fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
                 let mut client = connect()?;
                 client
                     .write_all(&payload)

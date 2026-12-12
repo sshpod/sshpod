@@ -323,6 +323,7 @@ fn a_backslash_in_the_physical_path_does_not_break_the_dockerfile_checksum() -> 
 }
 
 #[test]
+#[cfg(target_os = "linux")] // macOS rejects paths this long before sshpod can validate them.
 fn check_reports_the_subdirectory_only_for_ssh_and_refuses_unnameable_ones() -> Result<()> {
     let f = monorepo(&[], &[])?;
     let project = f.0.join("project");

@@ -1,6 +1,6 @@
 //! Verify how `dockerComposeFile` entries and their paths reach the provider.
 
-use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt, os::unix::fs::symlink, path::Path};
+use std::{fs, os::unix::fs::symlink, path::Path};
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -251,7 +251,10 @@ exec /bin/sh -c "$6""#
 }
 
 #[test]
+#[cfg(target_os = "linux")] // APFS rejects non-UTF-8 file names before sshpod can inspect them.
 fn an_unbound_non_utf8_current_directory_fails_before_hooks_and_compose() -> Result<()> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
     let f = fixture()?;
     let settings = f.0.join("sshpod/config.yaml");
     let saved = fs::read_to_string(&settings)?;
@@ -383,7 +386,10 @@ fn invalid_utf8_in_remote_configuration_fails_before_hooks_and_compose() -> Resu
 }
 
 #[test]
+#[cfg(target_os = "linux")] // APFS rejects non-UTF-8 file names before sshpod can inspect them.
 fn a_checkout_path_that_is_not_utf8_fails_before_hooks_and_compose() -> Result<()> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
     let f = fixture()?;
     let marker = f.0.join("initialized");
     // The lossy spelling of the real checkout names a valid sibling project.

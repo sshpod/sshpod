@@ -275,6 +275,7 @@ fn the_resolver_supports_deep_and_maximum_selectors_without_expanding_its_output
 }
 
 #[test]
+#[cfg(target_os = "linux")] // macOS rejects paths this long before sshpod can validate them.
 fn a_long_physical_path_has_a_specific_error() -> Result<()> {
     let path = std::iter::repeat_n("abcdefghij", 100)
         .collect::<Vec<_>>()
