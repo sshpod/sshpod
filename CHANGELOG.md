@@ -4,7 +4,7 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
-## Unreleased
+## [0.4.0] - 2026-12-13
 
 - Add `secret map`, `secret unmap` and `secret maps` for automatic client file
   delivery before container hooks. Image and Dockerfile targets use a dedicated
