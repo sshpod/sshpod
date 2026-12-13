@@ -7,16 +7,13 @@ use std::{os::unix::process::ExitStatusExt, process::Command};
 
 use anyhow::{Context, Result};
 use rustix::process::{Pid, Signal, kill_process};
-use signal_hook::{
-    consts::signal::{SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH},
-    iterator::Signals,
-};
+use signal_hook::consts::signal::{SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH};
 
-use super::private_file::Inherited;
+use super::{private_file::Inherited, probe::signals};
 
 pub(super) fn run(mut command: Command, file: Inherited) -> Result<()> {
     // Install before spawning so even an immediately exiting child wakes us.
-    let mut signals = Signals::new([SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH])?;
+    let mut signals = signals::forwarding(&[SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH])?;
     file.attach(&mut command);
     let mut child = command.spawn().context("start session client")?;
     drop(command);

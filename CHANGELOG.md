@@ -4,6 +4,14 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
+## Unreleased
+
+- Ctrl-C/SIGTERM/SIGHUP during provider checks now stop and reap the checks
+  before sshpod exits. If a signal arrives while sshpod registers its first
+  handler at startup, it may be missed; send it again. If the kernel stalls
+  while loading an executable, interruption must wait for the load to return.
+  SIGKILL still works.
+
 ## [0.4.0] - 2026-12-13
 
 - Add `secret map`, `secret unmap` and `secret maps` for automatic client file

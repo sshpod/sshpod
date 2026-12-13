@@ -11,13 +11,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use signal_hook::{
-    consts::signal::{SIGCHLD, SIGHUP, SIGINT, SIGTERM},
-    iterator::Signals,
-};
+use signal_hook::consts::signal::{SIGCHLD, SIGHUP, SIGINT, SIGTERM};
 
 use super::{Relay, settings::Binding};
-use crate::provider::Executor;
+use crate::provider::{Executor, probe::signals};
 
 const MAX_PEERS: usize = 64;
 
@@ -53,7 +50,7 @@ pub(super) fn serve(
             })
         })
         .collect::<Result<_>>()?;
-    let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP, SIGCHLD])?;
+    let mut signals = signals::forwarding(&[SIGINT, SIGTERM, SIGHUP, SIGCHLD])?;
     let handle = signals.handle();
     let stopping = AtomicBool::new(false);
     thread::scope(|scope| {

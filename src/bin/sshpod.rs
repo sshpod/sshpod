@@ -1,8 +1,11 @@
+use std::sync::atomic::AtomicBool;
+
 use anyhow::Result;
 use sshpod::cli::{self, actions::Action};
 
 fn main() -> Result<()> {
     let action = cli::start()?;
+    let cancelled = cli::enable_probe_signals();
 
     match action {
         Action::Up {
@@ -94,11 +97,11 @@ fn main() -> Result<()> {
             mapping.as_deref(),
             close_wait,
         ),
-        action => inspection_action(action),
+        action => inspection_action(action, cancelled),
     }
 }
 
-fn inspection_action(action: Action) -> Result<()> {
+fn inspection_action(action: Action, cancelled: &AtomicBool) -> Result<()> {
     match action {
         Action::List => cli::actions::list::execute(),
         Action::Json(inspection) => cli::actions::json::execute(&inspection),
@@ -112,29 +115,14 @@ fn inspection_action(action: Action) -> Result<()> {
             provider,
             to,
             operation,
-        } => {
-            use signal_hook::{
-                consts::{SIGHUP, SIGINT, SIGTERM},
-                flag,
-            };
-            use std::sync::{Arc, atomic::AtomicBool};
-
-            let cancelled = Arc::new(AtomicBool::new(false));
-            cli::actions::secret::execute_with_transfer_hook(
-                &workspace,
-                provider.as_deref(),
-                &to,
-                &operation,
-                &cancelled,
-                || {
-                    // Keep default termination through interactive provider selection.
-                    for signal in [SIGINT, SIGTERM, SIGHUP] {
-                        flag::register(signal, Arc::clone(&cancelled))?;
-                    }
-                    Ok(())
-                },
-            )
-        }
+        } => cli::actions::secret::execute_with_transfer_hook(
+            &workspace,
+            provider.as_deref(),
+            &to,
+            &operation,
+            cancelled,
+            cli::handoff,
+        ),
         Action::Status {
             secrets,
             workspace,

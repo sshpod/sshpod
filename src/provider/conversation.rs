@@ -14,7 +14,7 @@ use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
     io::Errno,
-    process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid},
+    process::{Pid, Signal, kill_process, kill_process_group},
 };
 
 use super::probe::ProcessGroup;
@@ -246,26 +246,19 @@ impl Conversation {
         if let Some(status) = self.status {
             return Ok(Some(status));
         }
-        let pid = Pid::from_child(&self.child);
-        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
         loop {
-            match waitid(WaitId::Pid(pid), options) {
-                Ok(Some(_)) => break,
-                Ok(None) | Err(Errno::INTR) => {}
-                Err(error) => return Err(error).context("wait for private provider process"),
+            self.status = self
+                .group
+                .try_wait(&mut self.child)
+                .context("wait for private provider process")?;
+            if self.status.is_some() {
+                return Ok(self.status);
             }
             if deadline.interrupted() || Instant::now() >= deadline.until {
                 return Ok(None);
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        if matches!(self.group, ProcessGroup::Isolated) {
-            // Best effort: the group may hold no other process.
-            let _ = kill_process_group(pid, Signal::KILL);
-        }
-        let status = self.child.wait()?;
-        self.status = Some(status);
-        Ok(Some(status))
     }
 
     fn signal(&self, signal: Signal) {

@@ -1,20 +1,22 @@
 //! Bound read-only subprocess probes, including failed remote connections.
 
+mod reap;
+pub(crate) mod signals;
+
 use std::{
     fmt,
     io::{self, Read},
     os::{fd::OwnedFd, unix::process::CommandExt},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
+pub(crate) use self::reap::ProcessGroup;
+use self::reap::Reap;
 use super::Deadline;
 use anyhow::{Context, Result, ensure};
-use rustix::{
-    event::{PollFd, PollFlags, Timespec, poll},
-    process::{Pid, Signal, kill_process_group},
-};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 const OUTPUT_LIMIT: usize = 4096;
 
@@ -81,19 +83,6 @@ pub(super) fn wait_ready(
             )
         })
     }
-}
-/// The process group a probe's child runs in.
-#[derive(Clone, Copy)]
-pub(crate) enum ProcessGroup {
-    /// A new group, killed as a whole when the probe ends early, so a
-    /// descendant that holds an output pipe open cannot outlive the probe.
-    Isolated,
-    /// The caller's group. A child that may prompt on the controlling
-    /// terminal, such as SSH asking for a password or key passphrase, must
-    /// stay in the terminal's foreground group, or the prompt stops it with
-    /// `SIGTTIN` until the deadline. Only the child itself is killed when
-    /// the probe ends early.
-    Inherited,
 }
 
 /// What a probe does once a counted output stream passes its limit.
@@ -201,6 +190,12 @@ pub(super) fn quiet_status(
     group: ProcessGroup,
     timeout: Duration,
 ) -> Result<ExitStatus> {
+    let guard = signals::Guard::enter(group)?;
+    let deadline = Deadline {
+        until: Instant::now() + timeout,
+        cancelled: guard.as_ref().map(signals::Guard::cancelled),
+    };
+    ensure!(!deadline.interrupted(), "image presence probe interrupted");
     if matches!(group, ProcessGroup::Isolated) {
         command.process_group(0);
     }
@@ -210,19 +205,13 @@ pub(super) fn quiet_status(
         .stderr(Stdio::null())
         .spawn()
         .context("start image presence probe")?;
-    let mut child = Reap(Some(child), group);
-    let deadline = Instant::now() + timeout;
+    let mut child = Reap::new(child, group);
     loop {
-        if let Some(status) = child
-            .0
-            .as_mut()
-            .context("image probe is missing")?
-            .try_wait()?
-        {
-            child.0 = None;
+        if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        let remaining = time_left(deadline).context("image presence probe timed out")?;
+        ensure!(!deadline.interrupted(), "image presence probe interrupted");
+        let remaining = time_left(deadline.until).context("image presence probe timed out")?;
         thread::sleep(Duration::from_millis(10).min(remaining));
     }
 }
@@ -279,7 +268,12 @@ pub(super) fn run_binary<'a>(
     operation: &str,
     accept: impl Fn(&[u8]) -> bool,
 ) -> Result<ProbeOutput<Vec<u8>>> {
-    let deadline = timeout.into();
+    // Enter before spawning and outlive Reap, including on a spawn error.
+    let guard = signals::Guard::enter(group)?;
+    let mut deadline = timeout.into();
+    deadline.cancelled = deadline
+        .cancelled
+        .or_else(|| guard.as_ref().map(signals::Guard::cancelled));
     ensure!(!deadline.interrupted(), "probe interrupted");
     let overflow = streams.overflow;
     let (stdout, stdout_writer) = io::pipe().context("open probe output pipe")?;
@@ -293,7 +287,7 @@ pub(super) fn run_binary<'a>(
         .spawn()
         .with_context(|| format!("start {operation}"))?;
     drop(command);
-    let child = Reap(Some(child), group);
+    let child = Reap::new(child, group);
     let mut output = Vec::new();
     let mut diagnostics = Vec::new();
     let mut exceeded = false;
@@ -371,13 +365,7 @@ fn wait_for_completion(
     operation: &str,
 ) -> Result<ProbeOutput<Vec<u8>>> {
     loop {
-        if let Some(status) = child
-            .0
-            .as_mut()
-            .context("diagnostic probe is missing")?
-            .try_wait()?
-        {
-            child.0 = None;
+        if let Some(status) = child.try_wait()? {
             if exceeded {
                 return Err(OutputLimitExceeded {
                     operation: operation.to_owned(),
@@ -436,25 +424,6 @@ fn time_left(deadline: Instant) -> Option<Duration> {
     deadline
         .checked_duration_since(Instant::now())
         .filter(|remaining| !remaining.is_zero())
-}
-
-struct Reap(Option<Child>, ProcessGroup);
-
-impl Drop for Reap {
-    fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
-            // An isolated child owns a new process group. Kill it before reaping
-            // the leader so its ID cannot be reused while it still identifies
-            // this group. An inherited group is the caller's own.
-            if matches!(self.1, ProcessGroup::Isolated)
-                && let Some(group) = i32::try_from(child.id()).ok().and_then(Pid::from_raw)
-            {
-                let _ = kill_process_group(group, Signal::KILL);
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
 }
 
 pub(crate) fn client_command(executable: &std::path::Path, args: &[&str]) -> Command {

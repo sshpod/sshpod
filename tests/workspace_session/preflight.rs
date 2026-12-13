@@ -7,6 +7,9 @@ use serde_json::Value;
 
 use super::{Fixture, ROOTLESS_INFO, RUNTIME_FORMAT, projecting_podman, script};
 
+#[path = "preflight/interrupt.rs"]
+mod interrupt;
+
 #[test]
 fn up_rejects_readonly_environment_values_before_emitting_mount_arguments() -> Result<()> {
     let f = Fixture::new()?;

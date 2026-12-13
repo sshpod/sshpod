@@ -9,3 +9,4 @@ pub mod dispatch;
 
 mod start;
 pub use self::start::start;
+pub use crate::provider::probe::signals::{enable_probe_signals, handoff};
