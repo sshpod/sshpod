@@ -1,6 +1,6 @@
 pub(crate) mod agent;
 mod conversation;
-pub(crate) use conversation::Conversation;
+pub(crate) use conversation::{Conversation, Deadline};
 mod diagnostics;
 mod directory;
 mod environment;

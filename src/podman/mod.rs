@@ -18,6 +18,7 @@ mod mapping_info;
 mod ports;
 mod removal;
 mod runtime_info;
+pub(crate) mod secrets;
 mod strict_json;
 mod user_env;
 pub(crate) use account_probe::with_image_accounts;
@@ -50,7 +51,7 @@ pub(crate) use inspect::recovery_labels_are_owned;
 pub(crate) use inspect::{
     ContainerLookup, ManagedContainer, ObservedNetworkMode, RelayNetworkError, RuntimeObservation,
     container_exists, environment, lookup_container, managed_container, network_mode,
-    require_relay_network, runtime_observation, staged_container,
+    observe_runtime, require_relay_network, runtime_observation, staged_container,
 };
 
 use anyhow::{Context, Result, bail, ensure};

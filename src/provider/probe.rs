@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::Deadline;
 use anyhow::{Context, Result, ensure};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -269,15 +270,17 @@ pub(crate) fn client_read(mut command: Command, limit: usize) -> Result<ProbeOut
     )
 }
 
-pub(super) fn run_binary(
+pub(super) fn run_binary<'a>(
     mut command: Command,
     group: ProcessGroup,
     streams: Streams,
-    timeout: Duration,
+    timeout: impl Into<Deadline<'a>>,
     limit: usize,
     operation: &str,
     accept: impl Fn(&[u8]) -> bool,
 ) -> Result<ProbeOutput<Vec<u8>>> {
+    let deadline = timeout.into();
+    ensure!(!deadline.interrupted(), "probe interrupted");
     let overflow = streams.overflow;
     let (stdout, stdout_writer) = io::pipe().context("open probe output pipe")?;
     let (stderr, stderr_target) = streams.stderr.open()?;
@@ -291,7 +294,6 @@ pub(super) fn run_binary(
         .with_context(|| format!("start {operation}"))?;
     drop(command);
     let child = Reap(Some(child), group);
-    let deadline = Instant::now() + timeout;
     let mut output = Vec::new();
     let mut diagnostics = Vec::new();
     let mut exceeded = false;
@@ -299,10 +301,12 @@ pub(super) fn run_binary(
     let mut readers = [Some(stdout), stderr];
     let mut buffer = [0; 512];
     while readers.iter().any(Option::is_some) {
-        let Some(remaining) = time_left(deadline) else {
+        ensure!(!deadline.interrupted(), "probe interrupted");
+        let Some(remaining) = time_left(deadline.until) else {
             return timed_out(output, &diagnostics, exceeded, operation);
         };
-        let wait = Timespec::try_from(remaining).context("convert probe timeout")?;
+        let wait = Timespec::try_from(deadline.poll_interval(remaining))
+            .context("convert probe timeout")?;
         let mut polls = readers
             .iter()
             .flatten()
@@ -360,7 +364,7 @@ pub(super) fn run_binary(
 
 fn wait_for_completion(
     mut child: Reap,
-    deadline: Instant,
+    deadline: Deadline<'_>,
     output: Vec<u8>,
     diagnostics: &[u8],
     exceeded: bool,
@@ -387,7 +391,8 @@ fn wait_for_completion(
                 String::from_utf8_lossy(diagnostics).into_owned(),
             ));
         }
-        let Some(remaining) = time_left(deadline) else {
+        ensure!(!deadline.interrupted(), "probe interrupted");
+        let Some(remaining) = time_left(deadline.until) else {
             return timed_out(output, diagnostics, exceeded, operation);
         };
         thread::sleep(Duration::from_millis(10).min(remaining));

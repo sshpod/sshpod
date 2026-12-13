@@ -509,6 +509,7 @@ pub(crate) fn network_mode(executor: &Executor, id: &str) -> Result<Option<Obser
 
 #[derive(Default)]
 pub(crate) struct RuntimeObservation {
+    pub(crate) tmpfs: Option<Vec<String>>,
     pub(crate) agent_source: Option<String>,
     pub(crate) agent_mount: Option<bool>,
     pub(crate) security_options: Option<Vec<String>>,
@@ -544,6 +545,7 @@ impl RuntimeObservation {
             _ => (None, None),
         };
         Self {
+            tmpfs: fields.get("Tmpfs").and_then(super::secrets::destinations),
             recorded_raw_run_args: label("RawRunArgs")
                 .zip(label("Fingerprint"))
                 .and_then(|(manifest, fingerprint)| raw_run_args_manifest(manifest, fingerprint)),
@@ -566,6 +568,23 @@ impl RuntimeObservation {
 /// The caller supplies an ID verified by managed-container inspection or
 /// returned by the create call that made the container.
 pub(crate) fn runtime_observation(executor: &Executor, id: &str) -> Result<RuntimeObservation> {
+    observe_runtime(executor, id, false)
+}
+
+pub(crate) fn observe_runtime(
+    executor: &Executor,
+    id: &str,
+    secrets: bool,
+) -> Result<RuntimeObservation> {
+    let mut format = String::from(
+        r#"{"SecurityOpt":{{json .HostConfig.SecurityOpt}},"CapAdd":{{json .HostConfig.CapAdd}},"NetworkMode":{{json .HostConfig.NetworkMode}},"UsernsMode":{{json .HostConfig.UsernsMode}},"IDMappings":{{json .HostConfig.IDMappings}},"RawRunArgs":{{json (index .Config.Labels "sshpod.raw-run-args")}},"Fingerprint":{{json (index .Config.Labels "sshpod.fingerprint")}},"AgentSources":[{{range .Mounts}}{{if and (eq .Destination "/run/sshpod-agent") (eq .Type "bind")}}{{json .Source}},{{end}}{{end}}null]}"#,
+    );
+    if secrets {
+        format.pop();
+        format.push_str(r#","Tmpfs":"#);
+        format.push_str(super::secrets::DESTINATIONS);
+        format.push('}');
+    }
     // Separate inspection keeps ownership's format strict and this observation best-effort.
     let output = executor.run_bytes(
         &executor.provider().podman(),
@@ -573,7 +592,7 @@ pub(crate) fn runtime_observation(executor: &Executor, id: &str) -> Result<Runti
             "container".into(),
             "inspect".into(),
             "--format".into(),
-            r#"{"SecurityOpt":{{json .HostConfig.SecurityOpt}},"CapAdd":{{json .HostConfig.CapAdd}},"NetworkMode":{{json .HostConfig.NetworkMode}},"UsernsMode":{{json .HostConfig.UsernsMode}},"IDMappings":{{json .HostConfig.IDMappings}},"RawRunArgs":{{json (index .Config.Labels "sshpod.raw-run-args")}},"Fingerprint":{{json (index .Config.Labels "sshpod.fingerprint")}},"AgentSources":[{{range .Mounts}}{{if and (eq .Destination "/run/sshpod-agent") (eq .Type "bind")}}{{json .Source}},{{end}}{{end}}null]}"#.into(),
+            format,
             id.into(),
         ],
     );

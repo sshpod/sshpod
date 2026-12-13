@@ -1,3 +1,6 @@
+#[path = "workspace_session/secrets.rs"]
+mod secrets;
+
 #[path = "workspace_session/attach_start.rs"]
 mod attach_start;
 

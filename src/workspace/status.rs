@@ -37,6 +37,7 @@ pub(crate) struct WorkspaceStatus {
 }
 
 pub(crate) struct Status {
+    pub(crate) secrets: Option<podman::secrets::Inventory>,
     pub(crate) identity: SessionIdentity,
     pub(crate) agent_mount: Option<bool>,
     pub(crate) provider: String,
@@ -104,7 +105,12 @@ impl SetupState {
     }
 }
 
-pub(crate) fn status(store: &Store, workspace: &str, provider: Option<&str>) -> Result<Status> {
+pub(crate) fn status(
+    store: &Store,
+    workspace: &str,
+    provider: Option<&str>,
+    inspect_secrets: bool,
+) -> Result<Status> {
     validate_name(workspace, "workspace")?;
     let config = store.load()?;
     let target = resolve_configured_target(&config, workspace, provider)?;
@@ -115,6 +121,7 @@ pub(crate) fn status(store: &Store, workspace: &str, provider: Option<&str>) -> 
         .and_then(|w| w.targets.get(&target.provider_name))
         .context("workspace target disappeared")?;
     let LiveStatus {
+        secrets,
         container,
         state,
         observed,
@@ -125,11 +132,12 @@ pub(crate) fn status(store: &Store, workspace: &str, provider: Option<&str>) -> 
         ports,
         started_at,
         health,
-    } = match live_status(&executor, workspace, &target, &binding.agent_generations) {
+    } = match live_status(&executor, workspace, &target, binding, inspect_secrets) {
         Ok(status) => status,
         // Without the provider, show the recorded name or the name an
         // earlier release would have used.
         Err(error) if error.is::<ProviderUnavailable>() => LiveStatus {
+            secrets: None,
             container: target.container_name.clone().unwrap_or_else(|| {
                 crate::naming::legacy_container_name(workspace, &target.provider_name)
             }),
@@ -150,6 +158,7 @@ pub(crate) fn status(store: &Store, workspace: &str, provider: Option<&str>) -> 
         (start <= now).then(|| (now - start).as_secs())
     });
     Ok(Status {
+        secrets,
         started_at,
         uptime_seconds,
         health,
@@ -198,6 +207,7 @@ pub(crate) fn status(store: &Store, workspace: &str, provider: Option<&str>) -> 
 }
 
 struct LiveStatus {
+    secrets: Option<podman::secrets::Inventory>,
     container: String,
     state: String,
     observed: ObservedState,
@@ -214,20 +224,25 @@ fn live_status(
     executor: &Executor,
     workspace: &str,
     target: &super::ResolvedTarget,
-    generations: &[crate::config::AgentGeneration],
+    binding: &WorkspaceTarget,
+    inspect_secrets: bool,
 ) -> Result<LiveStatus> {
     let container::TargetContainer { name, current, .. } =
         container::resolve(executor, workspace, target.name_record())?;
     let observed = observed_container(current.as_ref());
     let mut runtime = current
         .as_ref()
-        .map(|container| podman::runtime_observation(executor, &container.id))
+        .map(|container| podman::observe_runtime(executor, &container.id, inspect_secrets))
         .transpose()?
         .unwrap_or_default();
     // A repository can bind its own directory at the agent target.
     if let Some(container) = &current {
         runtime.agent_mount = runtime.agent_mount.map(|_| {
-            super::agent::trusted_mount(container, generations, runtime.agent_source.as_deref())
+            super::agent::trusted_mount(
+                container,
+                &binding.agent_generations,
+                runtime.agent_source.as_deref(),
+            )
         });
     }
     let checkout = match checkout_path(executor, workspace, target) {
@@ -254,9 +269,56 @@ fn live_status(
         Some(root) => status_project(executor, workspace, target, root, &mut subdir_error),
         None => None,
     };
-    let mut identity = SessionIdentity::default();
+    let secrets = if inspect_secrets {
+        super::secrets::observe(
+            executor,
+            workspace,
+            target,
+            binding,
+            current.as_ref(),
+            project.as_ref(),
+            runtime.tmpfs.as_deref(),
+        )?
+    } else {
+        None
+    };
+    let identity = session_identity(
+        executor,
+        workspace,
+        target,
+        current.as_ref(),
+        project.as_ref(),
+        &runtime,
+    );
     let ports = observe_ports(executor, target, current.as_ref(), project.as_ref());
-    if let Some(container) = &current {
+    let (started_at, health) = running_observation(current.as_ref());
+    let state = current.map_or_else(|| "missing".to_owned(), |c| c.status);
+    let source = checkout.map_or_else(|| target.source.clone(), CheckoutRoot::into_string);
+    Ok(LiveStatus {
+        secrets,
+        started_at,
+        health,
+        container: name,
+        state,
+        observed,
+        source,
+        runtime,
+        identity,
+        subdir_error,
+        ports,
+    })
+}
+
+fn session_identity(
+    executor: &Executor,
+    workspace: &str,
+    target: &super::ResolvedTarget,
+    current: Option<&podman::ManagedContainer>,
+    project: Option<&super::Project>,
+    runtime: &podman::RuntimeObservation,
+) -> SessionIdentity {
+    let mut identity = SessionIdentity::default();
+    if let Some(container) = current {
         if !target.is_compose {
             identity.mapping.recorded.clone_from(&container.mapping);
             identity.mapping.observed.clone_from(&runtime.userns_mode);
@@ -273,7 +335,7 @@ fn live_status(
         } else {
             Some("legacy")
         };
-        if let Some(project) = &project {
+        if let Some(project) = project {
             let (user, origin) = crate::devcontainer::image_metadata::effective_user(
                 project.config().environment.remote_user.as_deref(),
                 container
@@ -303,21 +365,7 @@ fn live_status(
             }
         }
     }
-    let (started_at, health) = running_observation(current.as_ref());
-    let state = current.map_or_else(|| "missing".to_owned(), |c| c.status);
-    let source = checkout.map_or_else(|| target.source.clone(), CheckoutRoot::into_string);
-    Ok(LiveStatus {
-        started_at,
-        health,
-        container: name,
-        state,
-        observed,
-        source,
-        runtime,
-        identity,
-        subdir_error,
-        ports,
-    })
+    identity
 }
 
 fn running_observation(

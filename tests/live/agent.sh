@@ -24,7 +24,7 @@ cleanup() {
 }
 trap cleanup EXIT
 cat > "$source/.devcontainer.json" <<'JSON'
-{"build":{"dockerfile":"Containerfile"},"postStartCommand":"if test -n \"${SSH_AUTH_SOCK:-}\"; then ssh-add -l > hook; else echo disabled > hook; fi"}
+{"build":{"dockerfile":"Containerfile"},"mounts":["type=tmpfs,destination=/run/secrets,tmpfs-mode=0700,U=true"],"postStartCommand":"if test -n \"${SSH_AUTH_SOCK:-}\"; then ssh-add -l > hook; else echo disabled > hook; fi"}
 JSON
 printf '%s\n' 'FROM docker.io/library/alpine:latest' 'RUN apk add --no-cache openssh-client' > "$source/Containerfile"
 if [ -n "$host" ]; then
@@ -61,3 +61,24 @@ ssh-agent sh -eu -c '
     ssh-add -D
     "$bin" exec "$name" -- sh -c "ssh-add -l >/dev/null; test \$? -eq 1"
 ' sshpod-live-agent "$bin" "$workspace" "$root/key"
+
+if [ -n "$host" ]; then
+    # Keep the client sample outside the checkout and off the command line.
+    umask 077
+    for size in 32 4096; do
+        head -c "$size" /dev/urandom > "$root/sample"
+        "$bin" secret put "$workspace" "$root/sample" --provider "$provider" --to /run/secrets/app
+        "$bin" exec "$workspace" --no-forward-agent -- cat /run/secrets/app/sample > "$root/received"
+        cmp -s "$root/sample" "$root/received"
+        "$bin" status "$workspace" --secrets --provider "$provider" --output json > "$root/status"
+        python3 - "$root/status" <<'PY'
+import json, sys
+with open(sys.argv[1]) as status:
+    generation, = json.load(status)["secrets"]
+assert generation["current"] and generation["path"] == "/run/secrets/app"
+assert generation["entries"] == ["sample"]
+PY
+    done
+    "$bin" secret rm "$workspace" --provider "$provider" --to /run/secrets/app
+    "$bin" exec "$workspace" --no-forward-agent -- sh -c 'test ! -L /run/secrets/app && test ! -e /run/secrets/app'
+fi

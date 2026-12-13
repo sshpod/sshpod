@@ -5,6 +5,7 @@ use std::{process::ExitStatus, time::Duration};
 use anyhow::{Result, bail};
 
 use super::{Executor, ProbeOutput, Provider, ProviderUnavailable, WithheldOutput, probe};
+use crate::provider::Deadline;
 
 /// How long one file read may take, SSH authentication included.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -65,15 +66,20 @@ impl Executor {
     /// `limit` bytes of stdout and `timeout`. Errors name the operation only.
     /// SSH stays in the caller's process group so it can still prompt on the
     /// terminal; a killed client may leave the remote command running.
-    pub(crate) fn withheld_output(
+    pub(crate) fn withheld_output<'a>(
         &self,
         program: &str,
         args: &[String],
         operation: &str,
         limit: usize,
-        timeout: std::time::Duration,
+        timeout: impl Into<Deadline<'a>>,
     ) -> Result<WithheldOutput> {
-        self.capture_command(self.command(None, program, args), operation, limit, timeout)
+        self.capture_command(
+            self.command(None, program, args),
+            operation,
+            limit,
+            timeout.into(),
+        )
     }
 
     pub(crate) fn capture_session_probe(
@@ -88,7 +94,7 @@ impl Executor {
         if let Some(file) = inherited {
             file.attach(&mut command);
         }
-        self.capture_command(command, "Git identity probe", limit, timeout)
+        self.capture_command(command, "Git identity probe", limit, timeout.into())
     }
 
     fn capture_command(
@@ -96,7 +102,7 @@ impl Executor {
         command: std::process::Command,
         operation: &str,
         limit: usize,
-        timeout: Duration,
+        timeout: Deadline<'_>,
     ) -> Result<WithheldOutput> {
         let group = match self.provider {
             Provider::Local { .. } => probe::ProcessGroup::Isolated,

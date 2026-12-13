@@ -9,6 +9,7 @@ pub mod cli;
 mod config;
 pub mod devcontainer;
 mod diagnostics;
+mod file_manifest;
 mod identity;
 mod naming;
 pub mod podman;

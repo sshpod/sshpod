@@ -13,6 +13,7 @@ pub mod provider;
 pub mod provider_doctor;
 pub mod pull;
 pub mod rebuild;
+pub mod secret;
 pub mod session;
 pub mod ssh_config;
 pub mod status;
@@ -83,8 +84,21 @@ pub enum Action {
         /// Explicit provider selection, when supplied.
         provider: Option<String>,
     },
+    /// Manage files on the running container's tmpfs.
+    Secret {
+        /// Logical workspace name.
+        workspace: String,
+        /// Explicit provider selection, when supplied.
+        provider: Option<String>,
+        /// Absolute container path of the managed secret directory.
+        to: String,
+        /// Whether to publish files or remove the directory.
+        operation: secret::Operation,
+    },
     /// Inspect one workspace target.
     Status {
+        /// Include session file metadata in this observation.
+        secrets: bool,
         /// Logical workspace name.
         workspace: String,
         /// Explicit provider selection, when supplied.

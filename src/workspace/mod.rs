@@ -3,6 +3,7 @@
 mod account_mounts;
 mod agent;
 mod capacity;
+mod client_files;
 mod compatibility;
 mod compose;
 mod container;
@@ -25,6 +26,7 @@ mod removal;
 mod root;
 mod runtime;
 mod runtime_policy;
+pub(crate) mod secrets;
 mod selection;
 mod session;
 mod source;

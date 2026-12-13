@@ -72,7 +72,7 @@ fn configure(f: &Fixture, config: &Value) -> Result<()> {
     Ok(())
 }
 
-fn fixture() -> Result<Fixture> {
+pub(super) fn fixture() -> Result<Fixture> {
     let f = super::compose::fixture()?;
     let realpath = f.0.join("realpath");
     script(

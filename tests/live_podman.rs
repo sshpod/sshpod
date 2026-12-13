@@ -14,6 +14,8 @@ mod compose;
 mod network;
 #[path = "live/override_command.rs"]
 mod override_command;
+#[path = "live/secrets.rs"]
+mod secrets;
 #[path = "live/security_options.rs"]
 mod security_options;
 

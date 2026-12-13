@@ -17,10 +17,27 @@ use super::table::{self, Cell, Presentation};
 ///
 /// Returns an error when the provider, workspace, or output is unavailable.
 pub fn execute(workspace: &str, provider: Option<&str>) -> Result<()> {
-    let status = workspace::status(&Store::discover()?, workspace, provider)?;
+    execute_with_secrets(workspace, provider, false)
+}
+
+/// Include session file metadata when explicitly requested.
+///
+/// # Errors
+/// Returns an error when inspection or writing the result fails.
+pub fn execute_with_secrets(workspace: &str, provider: Option<&str>, secrets: bool) -> Result<()> {
+    let status = workspace::status(&Store::discover()?, workspace, provider, secrets)?;
+    let additional = if secrets {
+        secret_rows(&status)
+    } else {
+        Vec::new()
+    };
+    render(workspace, &status, &additional)
+}
+
+fn render(workspace: &str, status: &Status, additional: &[(&'static str, String)]) -> Result<()> {
     let stdout = io::stdout();
     let mut out = stdout.lock();
-    let setup = setup_hint(workspace, &status);
+    let setup = setup_hint(workspace, status);
     let source = super::list::display_source(&status.source);
     let security = match &status.security_options {
         None => "unavailable".to_owned(),
@@ -66,7 +83,7 @@ pub fn execute(workspace: &str, provider: Option<&str>) -> Result<()> {
             .as_deref()
             .unwrap_or("no health status reported"),
     );
-    let rows = status_rows(workspace, &status, &source)
+    let rows = status_rows(workspace, status, &source)
         .chain([
             ("User mapping", recorded.as_deref().unwrap_or("unavailable")),
             (
@@ -107,8 +124,47 @@ pub fn execute(workspace: &str, provider: Option<&str>) -> Result<()> {
         .chain(uptime.as_deref().map(|value| ("Uptime", value)))
         .chain(health.map(|value| ("Health", value)))
         .chain(setup.as_deref().map(|value| ("Setup", value)));
+    let rows = rows.chain(
+        additional
+            .iter()
+            .map(|(label, value)| (*label, value.as_str())),
+    );
     write_rows(&mut out, rows, Presentation::for_stdout(&stdout))?;
     Ok(())
+}
+
+fn secret_rows(status: &Status) -> Vec<(&'static str, String)> {
+    let Some(inventory) = &status.secrets else {
+        return vec![("Secrets", "unavailable".into())];
+    };
+    let mut rows = Vec::new();
+    if inventory.skipped {
+        rows.push(("Warning", super::secret::SKIPPED.into()));
+    }
+    if inventory.incomplete {
+        rows.push((
+            "Warning",
+            "secret inspection incomplete, cannot access every tmpfs as the session user".into(),
+        ));
+    }
+    if inventory.observations.is_empty() {
+        let label = if inventory.incomplete {
+            "unavailable"
+        } else {
+            "none"
+        };
+        rows.push(("Secrets", label.into()));
+    }
+    for set in &inventory.observations {
+        rows.extend([
+            ("Secrets", set.path.clone()),
+            ("Current", if set.current { "yes" } else { "no" }.into()),
+            ("Entries", set.entries.join(", ")),
+            ("Published at", set.published_at.to_string()),
+            ("Age", format_uptime(set.age_seconds)),
+        ]);
+    }
+    rows
 }
 
 fn write_rows<'a>(

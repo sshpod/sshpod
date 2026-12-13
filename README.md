@@ -718,6 +718,26 @@ Bind-mounted files, the provider checkout, named volumes and other targets are
 preserved. If the managed container is already missing, delete clears the
 remaining target binding.
 
+### Session secrets
+
+Publish client files to a running local or SSH workspace. Give the session
+user a private Podman tmpfs. For image and Dockerfile workspaces, add
+`"mounts": ["type=tmpfs,destination=/run/secrets,tmpfs-mode=0700,U=true"]`
+to `devcontainer.json`. For Compose, [define the tmpfs on the workspace
+service](docs/session-secrets.md#prepare-the-workspace) in the Compose file.
+
+```sh
+sshpod secret put demo ./config ./token --to /run/secrets/app
+sshpod status demo --secrets
+sshpod secret rm demo --to /run/secrets/app
+```
+
+A put replaces the whole set under a managed symlink. Supply up to 64 regular
+files totaling at most 1 MiB. Stopping the workspace clears the tmpfs.
+Use only trusted workspaces and providers. Privileged processes can read
+the files and tmpfs can swap. See [Session secrets](docs/session-secrets.md)
+for requirements, atomic replacement semantics and recovery.
+
 ### Git and SSH signing
 
 Use `sshpod ssh demo --git-identity`, `sshpod ssh demo --start --git-identity`, or
@@ -803,11 +823,13 @@ sshpod up <git-url> [--provider <name>] [--config <path>] [--name <workspace>] [
 sshpod down <workspace> [--provider <name>]
 sshpod rebuild <workspace> [--provider <name>]
 sshpod delete <workspace> [--provider <name>]
-sshpod status <workspace> [--provider <name>] [--output text|json]
+sshpod status <workspace> [--secrets] [--provider <name>] [--output text|json]
 sshpod logs <workspace> [--provider <name>]
 sshpod pull <workspace> [--provider <name>]
 
 # Sessions
+sshpod secret put <workspace> <client-path>... --to <container-dir> [--provider <name>]
+sshpod secret rm <workspace> --to <container-dir> [--provider <name>]
 sshpod ssh <workspace> [--provider <name>] [--start | --recover] [--env <NAME[=VALUE]>]... [--env-file <path>]...
 sshpod exec <workspace> [--provider <name>] [--recover] [--env <NAME[=VALUE]>]... [--env-file <path>]... -- <command> [args...]
 sshpod forward <workspace> [--provider <name>] [--close-wait <seconds>] [[LOCAL:]REMOTE]
@@ -1724,6 +1746,7 @@ workflows.
 - [Personal dotfiles](docs/dotfiles.md) for shell and editor setup.
 - [OpenSSH and editor access](docs/openssh.md) for a workspace SSH server.
 - [SSH agent forwarding](docs/agent-forwarding.md) for Git and signing in OpenSSH sessions.
+- [Session secrets](docs/session-secrets.md) for private files on container tmpfs.
 - [Session environment overrides](docs/session-environment.md) for local env files and per-command values.
 - [Workspace identity](docs/workspace-identity.md) for scripts running inside a workspace.
 - [Lifecycle progress](docs/progress.md) for timestamps, colors, and verbosity.

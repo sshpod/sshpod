@@ -23,6 +23,18 @@ sshpod doctor --output json | jq -r '.podman_version'
   For running containers, `started_at` is an RFC 3339 timestamp, uptime is an
   estimate based on the client clock, and `health` is Podman’s health-check
   status. These three fields are null for stopped or unavailable observations.
+- Only `status --secrets` includes `secrets`. Each [session secret generation](session-secrets.md)
+  has a `path`, an `entries` array of basenames, a `current` boolean,
+  `published_at` in Unix seconds and `age_seconds` estimated from client clocks.
+  An empty array means no verified generations. When inspection skips incomplete
+  or unrecognized generation entries, the response also includes
+  `"secrets_skipped": true`. When only some eligible tmpfs mounts are
+  accessible, `"secrets_incomplete": true` accompanies the observations
+  from accessible mounts. In this case `secrets` is null if no generations
+  could be verified. Null also indicates unavailable metadata, including
+  scans that keep changing during replacement. Invalid project configuration,
+  a confirmed session-user mismatch or loss of access to all eligible mounts
+  can cause the command to fail. No file contents are included.
 - `subdir_error` describes a saved subdirectory that cannot be verified, or,
   when the container exists, a configuration that no longer resolves inside it,
   while `state` still reports the container observation. It is `null` when

@@ -253,7 +253,8 @@ fn open_session(
         Some(container) => container,
         None => running_container(&executor, workspace, &target)?,
     };
-    if let Some(state) = super::compose_state(&settings, workspace, &target.provider_name) {
+    let compose_state = super::compose_state(&settings, workspace, &target.provider_name);
+    if let Some(state) = compose_state {
         super::compose::verify_project(Some(&container), state)?;
         if let Some(expected) = state.feature_image.as_deref() {
             super::compose::verify_image(&executor, &container, expected)?;
@@ -298,7 +299,7 @@ fn open_session(
             workspace,
         )?;
     }
-    verify_feature_plan(&executor, &settings, &target, workspace, &project)?;
+    verify_feature_plan(&executor, compose_state, &target, workspace, &project)?;
     run_session(
         &executor,
         workspace,
@@ -566,16 +567,14 @@ fn recover(
     )
 }
 
-fn verify_feature_plan(
+pub(super) fn verify_feature_plan(
     executor: &Executor,
-    settings: &crate::config::Config,
+    state: Option<&crate::config::ComposeState>,
     target: &super::ResolvedTarget,
     workspace: &str,
     project: &super::Project,
 ) -> Result<()> {
-    if let Some(state) = super::compose_state(settings, workspace, &target.provider_name)
-        .filter(|state| state.feature_image.is_some())
-    {
+    if let Some(state) = state.filter(|state| state.feature_image.is_some()) {
         let name = target.container_name.clone().unwrap_or_else(|| {
             crate::naming::legacy_container_name(workspace, &target.provider_name)
         });
@@ -618,7 +617,7 @@ fn attach(
     ))
 }
 
-fn running_container(
+pub(super) fn running_container(
     executor: &Executor,
     workspace: &str,
     target: &super::ResolvedTarget,

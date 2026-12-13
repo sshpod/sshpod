@@ -106,10 +106,39 @@ fn inspection_action(action: Action) -> Result<()> {
     match action {
         Action::List => cli::actions::list::execute(),
         Action::Json(inspection) => cli::actions::json::execute(&inspection),
-        Action::Status {
+        Action::Secret {
             workspace,
             provider,
-        } => cli::actions::status::execute(&workspace, provider.as_deref()),
+            to,
+            operation,
+        } => {
+            use signal_hook::{
+                consts::{SIGHUP, SIGINT, SIGTERM},
+                flag,
+            };
+            use std::sync::{Arc, atomic::AtomicBool};
+
+            let cancelled = Arc::new(AtomicBool::new(false));
+            cli::actions::secret::execute_with_transfer_hook(
+                &workspace,
+                provider.as_deref(),
+                &to,
+                &operation,
+                &cancelled,
+                || {
+                    // Keep default termination through interactive provider selection.
+                    for signal in [SIGINT, SIGTERM, SIGHUP] {
+                        flag::register(signal, Arc::clone(&cancelled))?;
+                    }
+                    Ok(())
+                },
+            )
+        }
+        Action::Status {
+            secrets,
+            workspace,
+            provider,
+        } => cli::actions::status::execute_with_secrets(&workspace, provider.as_deref(), secrets),
         Action::Customizations {
             workspace,
             provider,

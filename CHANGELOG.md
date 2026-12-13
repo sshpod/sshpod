@@ -6,6 +6,11 @@ may be combined or rewritten as the prototype evolves.
 
 ## Unreleased
 
+- Add `secret put`, `secret rm` and opt-in `status --secrets` for running
+  local and SSH workspaces. Publish up to 64 files totaling 1 MiB through
+  a managed link on verified Podman tmpfs. [Session secrets](docs/session-secrets.md)
+  covers provisioning, replacement, recovery and security limits.
+
 - Show usage examples in each command's `--help`.
 
 - Add per-session `--git-identity` to `ssh`, `ssh --start`, and `exec`.

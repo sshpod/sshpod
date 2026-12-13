@@ -20,6 +20,8 @@ pub enum Inspection {
     Workspaces,
     /// Details for one workspace target.
     Workspace {
+        /// Include session file metadata in this observation.
+        secrets: bool,
         /// Logical workspace name.
         workspace: String,
         /// Explicit provider selection, when needed.
@@ -39,9 +41,10 @@ pub fn execute(inspection: &Inspection) -> Result<()> {
     let result = match inspection {
         Inspection::Workspaces => workspaces()?,
         Inspection::Workspace {
+            secrets,
             workspace,
             provider,
-        } => status(workspace, provider.as_deref())?,
+        } => status(workspace, provider.as_deref(), *secrets)?,
         Inspection::Providers => providers()?,
         Inspection::Doctor => json!({ "podman_version": podman::version()? }),
     };
@@ -73,14 +76,14 @@ fn workspaces() -> Result<Value> {
     ))
 }
 
-fn status(name: &str, provider: Option<&str>) -> Result<Value> {
-    let state = workspace::status(&Store::discover()?, name, provider)?;
+fn status(name: &str, provider: Option<&str>, secrets: bool) -> Result<Value> {
+    let state = workspace::status(&Store::discover()?, name, provider, secrets)?;
     let setup = match state.setup {
         SetupState::Complete => "complete",
         SetupState::PendingHooks => "pending-hooks",
         SetupState::InterruptedRebuild => "interrupted-rebuild",
     };
-    Ok(json!({
+    let mut value = json!({
         "workspace": name,
         "provider": state.provider,
         "container": state.container,
@@ -106,7 +109,24 @@ fn status(name: &str, provider: Option<&str>) -> Result<Value> {
         "remote_user_source": state.identity.source,
         "image_metadata": state.identity.metadata.unwrap_or("unavailable"),
         "agent_mount": state.agent_mount,
-    }))
+    });
+    if secrets {
+        let object = value.as_object_mut().context("status object")?;
+        let observations = state.secrets.and_then(|inventory| {
+            if inventory.skipped {
+                object.insert("secrets_skipped".into(), Value::Bool(true));
+            }
+            if inventory.incomplete {
+                object.insert("secrets_incomplete".into(), Value::Bool(true));
+                if inventory.observations.is_empty() {
+                    return None;
+                }
+            }
+            Some(inventory.observations)
+        });
+        object.insert("secrets".into(), serde_json::to_value(observations)?);
+    }
+    Ok(value)
 }
 
 fn providers() -> Result<Value> {

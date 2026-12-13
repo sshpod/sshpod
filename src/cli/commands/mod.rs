@@ -64,7 +64,10 @@ pub fn new() -> Command {
             .arg(recover().conflicts_with("start")))
         .subcommand(workspace_command("logs", "Read the latest local workspace provisioning log", false))
         .subcommand(workspace_command("pull", "Fast-forward a running SSH workspace checkout", false))
-        .subcommand(workspace_command("status", "Inspect a workspace target", false).arg(output_format()))
+        .subcommand(secret_command())
+        .subcommand(workspace_command("status", "Inspect a workspace target", false).arg(output_format())
+            .arg(Arg::new("secrets").long("secrets").action(ArgAction::SetTrue)
+                .help("Inspect session secret names and age without reading contents")))
         .subcommand(workspace_command("delete", "Remove the workspace container and target binding; keep the checkout and volumes", false))
         .subcommand(workspace_command("customizations", "Print project tool customizations as JSON", false)
             .arg(Arg::new("tool").long("tool").value_name("NAME")
@@ -80,6 +83,33 @@ pub fn new() -> Command {
             "Check local Podman or a configured provider",
         ).arg(output_format()).arg(provider_name()))
         .mut_subcommands(examples::attach)
+}
+
+fn secret_command() -> Command {
+    let to = Arg::new("to")
+        .long("to")
+        .required(true)
+        .value_name("CONTAINER_DIR")
+        .help("Managed link under an existing session-user-owned tmpfs directory");
+    Command::new("secret")
+        .about("Manage session files on container tmpfs")
+        .subcommand_required(true)
+        .subcommand(
+            workspace_command(
+                "put",
+                "Publish or replace a complete set of session files",
+                false,
+            )
+            .arg(to.clone())
+            .arg(
+                Arg::new("paths")
+                    .value_name("CLIENT_PATH")
+                    .num_args(1..)
+                    .required(true)
+                    .value_parser(clap::value_parser!(std::path::PathBuf)),
+            ),
+        )
+        .subcommand(workspace_command("rm", "Remove a managed set of session files", false).arg(to))
 }
 
 fn session_environment(command: Command) -> Command {

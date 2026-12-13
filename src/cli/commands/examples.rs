@@ -74,7 +74,13 @@ const EXAMPLES: &[(&str, &str)] = &[
         "sshpod provider add vm --type ssh --host devbox --podman /usr/bin/podman --ssh-arg -oServerAliveInterval=30",
     ),
     examples!(
+        "secret",
+        "sshpod secret put myproject ./config --to /run/secrets/app",
+        "sshpod secret rm myproject --to /run/secrets/app",
+    ),
+    examples!(
         "status",
+        "sshpod status myproject --secrets",
         "sshpod status myproject --provider vm --output json"
     ),
     examples!("logs", "sshpod logs myproject --provider vm"),

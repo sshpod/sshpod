@@ -7,6 +7,7 @@ use crate::{
     cli::actions::{
         Action,
         json::Inspection,
+        secret::Operation,
         session::{Environment, SessionEntry},
     },
     workspace,
@@ -43,14 +44,8 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             provider: args.get_one::<String>("provider").cloned(),
             allow: allow_entries(args)?,
         }),
-        Some(("status", args)) if json(args) => Ok(Action::Json(Inspection::Workspace {
-            workspace: required_string(args, "workspace")?,
-            provider: args.get_one::<String>("provider").cloned(),
-        })),
-        Some(("status", args)) => Ok(Action::Status {
-            workspace: required_string(args, "workspace")?,
-            provider: args.get_one::<String>("provider").cloned(),
-        }),
+        Some(("secret", args)) => secret_action(args),
+        Some(("status", args)) => status_action(args),
         Some(("exec", args)) => Ok(Action::Exec {
             environment: Environment::from_matches(args),
             workspace: required_string(args, "workspace")?,
@@ -119,6 +114,45 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
         }),
         Some((name, _)) => bail!("unsupported command: {name}"),
     }
+}
+
+fn status_action(args: &ArgMatches) -> Result<Action> {
+    let workspace = required_string(args, "workspace")?;
+    let provider = args.get_one::<String>("provider").cloned();
+    let secrets = args.get_flag("secrets");
+    Ok(if json(args) {
+        Action::Json(Inspection::Workspace {
+            workspace,
+            provider,
+            secrets,
+        })
+    } else {
+        Action::Status {
+            workspace,
+            provider,
+            secrets,
+        }
+    })
+}
+
+fn secret_action(args: &ArgMatches) -> Result<Action> {
+    let (name, args) = args.subcommand().context("missing secret operation")?;
+    let operation = match name {
+        "put" => Operation::Put(
+            args.get_many::<std::path::PathBuf>("paths")
+                .context("missing client paths")?
+                .cloned()
+                .collect(),
+        ),
+        "rm" => Operation::Remove,
+        _ => bail!("unsupported secret operation"),
+    };
+    Ok(Action::Secret {
+        operation,
+        workspace: required_string(args, "workspace")?,
+        provider: args.get_one::<String>("provider").cloned(),
+        to: required_string(args, "to")?,
+    })
 }
 
 fn workspace_action(matches: &ArgMatches, up: bool) -> Result<Action> {
