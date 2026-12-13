@@ -88,6 +88,11 @@ pub fn new() -> Command {
 }
 
 fn secret_command() -> Command {
+    let destination = Arg::new("to")
+        .long("to")
+        .required(true)
+        .value_name("CONTAINER_FILE")
+        .help("Destination /run/sshpod-secrets/files/<name>");
     let to = Arg::new("to")
         .long("to")
         .required(true)
@@ -96,6 +101,33 @@ fn secret_command() -> Command {
     Command::new("secret")
         .about("Manage session files on container tmpfs")
         .subcommand_required(true)
+        .subcommand(
+            workspace_command(
+                "map",
+                "Save a client file path for automatic delivery on startup",
+                false,
+            )
+            .arg(
+                Arg::new("client")
+                    .value_name("CLIENT_FILE")
+                    .required(true)
+                    .value_parser(clap::value_parser!(std::path::PathBuf)),
+            )
+            .arg(destination.clone()),
+        )
+        .subcommand(
+            workspace_command(
+                "unmap",
+                "Forget a mapping; reconcile on the next startup",
+                false,
+            )
+            .arg(destination),
+        )
+        .subcommand(workspace_command(
+            "maps",
+            "List configured file paths without contacting the provider",
+            false,
+        ))
         .subcommand(
             workspace_command(
                 "put",

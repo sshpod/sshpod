@@ -455,6 +455,7 @@ pub(super) fn start_project(
     plan.forward_agent = agent != super::agent::Policy::Off;
     let legacy = current.as_ref().is_some_and(|c| c.fingerprint.is_none());
     let target = checkpoint.target()?;
+    plan.mapped_secrets = !target.secret_mappings.is_empty();
     let selection_changed = target.devcontainer.as_deref() != Some(project.config_path());
     if selection_changed {
         target.devcontainer = Some(project.config_path().to_owned());
@@ -464,7 +465,8 @@ pub(super) fn start_project(
     let (container, operation, user, sample) = if let Some(existing) = current {
         if existing.is_stopped() {
             next = next.or(Some(Hook::PostStart));
-            let sample = restart_stopped(checkpoint, executor, &plan, &existing, next)?;
+            let user = existing_user.as_deref();
+            let sample = restart_stopped(checkpoint, executor, &plan, &existing, user, next)?;
             (existing, "started", existing_user, sample)
         } else {
             ensure!(
@@ -485,6 +487,13 @@ pub(super) fn start_project(
             create_container(checkpoint, executor, project, &mut plan, &name, approval)?;
         (created, "created and started", user, sample)
     };
+    super::secrets::provision(
+        executor,
+        workspace,
+        &container,
+        user.as_deref(),
+        super::secrets::Inputs::Client(&checkpoint.target()?.secret_mappings),
+    )?;
     let generation = agent.hook_generation(executor, &container, existing_container)?;
     let dotfiles = checkpoint.dotfiles();
     let hooks = finish_hooks(
@@ -527,9 +536,13 @@ fn restart_stopped(
     executor: &Executor,
     plan: &CreationPlan<'_>,
     existing: &podman::ManagedContainer,
+    user: Option<&str>,
     next: Option<Hook>,
 ) -> Result<Option<Sample>> {
     let (workspace, provider) = (checkpoint.workspace, checkpoint.provider);
+    if plan.mapped_secrets {
+        super::secrets::check_mount_label(existing, user, workspace, provider)?;
+    }
     // initializeCommand may have changed the provider's engine.
     publish::check_engine(executor, &plan.runtime)?;
     checkpoint.save(next)?;

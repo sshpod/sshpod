@@ -9,7 +9,10 @@ use std::{
 
 use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, openat, statat};
 
-use crate::file_manifest::{MAX_BYTES, MAX_FILES, Payload, basename};
+use crate::{
+    config::SecretMapping,
+    file_manifest::{MAPPED, MAX_BYTES, MAX_FILES, Payload, basename},
+};
 
 #[derive(Debug)]
 pub(super) enum ClientFileError {
@@ -166,12 +169,27 @@ impl OpenFile {
 }
 
 pub(super) struct ClientFiles<'a> {
-    paths: &'a [PathBuf],
-    opened: Vec<OpenFile>,
+    opened: Vec<(&'a Path, OpenFile)>,
 }
 
 pub(super) fn open<'a>(
     paths: &'a [PathBuf],
+    destination: &str,
+) -> Result<ClientFiles<'a>, ClientFileError> {
+    open_set(paths.iter().map(|path| (path.as_path(), None)), destination)
+}
+
+pub(super) fn mapped(mappings: &[SecretMapping]) -> Result<ClientFiles<'_>, ClientFileError> {
+    open_set(
+        mappings
+            .iter()
+            .map(|entry| (entry.client.as_path(), Some(entry.to.as_str()))),
+        MAPPED,
+    )
+}
+
+fn open_set<'a>(
+    paths: impl ExactSizeIterator<Item = (&'a Path, Option<&'a str>)>,
     destination: &str,
 ) -> Result<ClientFiles<'a>, ClientFileError> {
     if !(1..=MAX_FILES).contains(&paths.len()) {
@@ -180,21 +198,26 @@ pub(super) fn open<'a>(
     let mut opened = Vec::with_capacity(paths.len());
     let mut total = 0usize;
     let mut names = HashSet::with_capacity(paths.len());
-    for (index, path) in paths.iter().enumerate() {
-        let file = OpenFile::open(path).map_err(|error| error.at(index, path))?;
+    for (index, (path, to)) in paths.enumerate() {
+        let mut file = OpenFile::open(path).map_err(|error| error.at(index, path))?;
+        if let Some(to) = to {
+            file.name = SecretMapping::name(to)
+                .map_err(|_| ClientFileError::Destination)?
+                .into();
+        }
         if destination.len() + 1 + file.name.len() > 4095 {
             return Err(ClientFileError::Destination.at(index, path));
         }
-        if !names.insert(path.file_name()) {
+        if !names.insert(file.name.clone()) {
             return Err(ClientFileError::Duplicate.at(index, path));
         }
         total = total
             .checked_add(file.length)
             .filter(|&size| size <= MAX_BYTES)
             .ok_or(ClientFileError::Size)?;
-        opened.push(file);
+        opened.push((path, file));
     }
-    Ok(ClientFiles { paths, opened })
+    Ok(ClientFiles { opened })
 }
 
 impl ClientFiles<'_> {
@@ -202,9 +225,8 @@ impl ClientFiles<'_> {
         let mut remaining = MAX_BYTES;
         self.opened
             .into_iter()
-            .zip(self.paths)
             .enumerate()
-            .map(|(index, (file, path))| {
+            .map(|(index, (path, file))| {
                 file.read(&mut remaining)
                     .map_err(|error| error.at(index, path))
             })

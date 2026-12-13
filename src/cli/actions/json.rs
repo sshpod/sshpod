@@ -112,6 +112,12 @@ fn status(name: &str, provider: Option<&str>, secrets: bool) -> Result<Value> {
         "image_metadata": state.identity.metadata.unwrap_or("unavailable"),
         "agent_mount": state.agent_mount,
     });
+    if !state.secret_mappings.is_empty() {
+        value.as_object_mut().context("status object")?.insert(
+            "secret_mappings".into(),
+            serde_json::to_value(&state.secret_mappings)?,
+        );
+    }
     if secrets {
         let object = value.as_object_mut().context("status object")?;
         let observations = state.secrets.and_then(|inventory| {

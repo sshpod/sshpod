@@ -738,7 +738,22 @@ See [checkout ownership and recovery](docs/workspace-identity.md#checkout-owners
 
 ### Session secrets
 
-Publish client files to a running local or SSH workspace. Give the session
+To deliver a client file before container hooks, save a mapping on a trusted
+local or SSH target (image or Dockerfile). No repository change is needed.
+
+```sh
+sshpod secret map demo ~/.kube/config --to /run/sshpod-secrets/files/kubeconfig
+sshpod secret maps demo
+sshpod rebuild demo  # once if the existing container lacks the dedicated tmpfs
+sshpod secret unmap demo --to /run/sshpod-secrets/files/kubeconfig
+sshpod up demo       # reconcile even if already running
+```
+
+`up`, `rebuild` and `ssh --start` publish the complete set on private tmpfs.
+Modes 0400/0500 restrict access but the owner can change them. After an
+external restart, run `sshpod up` to [restore mapped files](docs/session-secrets.md#automatic-mappings).
+
+For one-time delivery to a running local or SSH workspace, give the session
 user a private Podman tmpfs. For image and Dockerfile workspaces, add
 `"mounts": ["type=tmpfs,destination=/run/secrets,tmpfs-mode=0700,U=true"]`
 to `devcontainer.json`. For Compose, [define the tmpfs on the workspace
@@ -846,6 +861,9 @@ sshpod logs <workspace> [--provider <name>]
 sshpod pull <workspace> [--provider <name>]
 
 # Sessions
+sshpod secret map <workspace> <client-file> --to <container-file> [--provider <name>]
+sshpod secret unmap <workspace> --to <container-file> [--provider <name>]
+sshpod secret maps <workspace> [--provider <name>]
 sshpod secret put <workspace> <client-path>... --to <container-dir> [--provider <name>]
 sshpod secret rm <workspace> --to <container-dir> [--provider <name>]
 sshpod ssh <workspace> [--provider <name>] [--start | --recover] [--env <NAME[=VALUE]>]... [--env-file <path>]...

@@ -102,6 +102,11 @@ fn inspection_action(action: Action) -> Result<()> {
     match action {
         Action::List => cli::actions::list::execute(),
         Action::Json(inspection) => cli::actions::json::execute(&inspection),
+        Action::SecretMapping {
+            workspace,
+            provider,
+            operation,
+        } => operation.execute(&workspace, provider.as_deref()),
         Action::Secret {
             workspace,
             provider,

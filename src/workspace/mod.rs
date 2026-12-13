@@ -353,7 +353,8 @@ pub(crate) fn resume_for_attach(
         .as_ref()
         .is_some_and(|container| container.status == "running");
     // Startup persists the name at its first checkpoint, after approval.
-    if recorded && running && !pending_hook {
+    let ready_to_attach = running && !pending_hook;
+    if recorded && ready_to_attach {
         store.commit_target(
             &config,
             workspace,
@@ -361,15 +362,22 @@ pub(crate) fn resume_for_attach(
             TargetWrite::Update,
         )?;
     }
-    let ready = if running && !pending_hook {
-        resolved.current.map(|container| {
-            session::ReadyContainer::new(workspace, &executor, resolved.name, container)
-        })
+    let ready = if let Some(container) = resolved.current.filter(|_| ready_to_attach) {
+        let binding = binding_mut(&mut config, workspace, &target.provider_name)?;
+        let project =
+            secrets::provision_for_attach(&executor, workspace, &target, binding, &container)?;
+        Some(session::ReadyContainer::new(
+            workspace,
+            &executor,
+            resolved.name,
+            container,
+            project,
+        ))
     } else {
         None
     };
     let mut user_environment = user_env::UserEnvCache::default();
-    let startup = (!running || pending_hook)
+    let startup = (!ready_to_attach)
         .then(|| {
             crate::progress::timed("Starting", workspace, || {
                 start_target(
@@ -489,6 +497,7 @@ fn start_project(
         }
     }
     if let ContainerSource::Compose(compose) = &project.config().source {
+        secrets::check_compose(checkpoint.target()?)?;
         policy.compose()?;
         return compose::start(checkpoint, executor, &project, compose, user_environment);
     }

@@ -40,6 +40,8 @@ struct Config {
 }
 
 pub(crate) struct ManagedContainer {
+    /// Creation intent only; delivery independently verifies the tmpfs.
+    pub(crate) secret_user: Option<String>,
     pub(crate) agent_generation: Option<String>,
     pub(crate) id: String,
     image: String,
@@ -139,7 +141,7 @@ impl Label {
 /// projection is built from this list, so the parser cannot read a label the
 /// projection omits: a missing one silently reads as absent, which once
 /// disabled every agent generation on a real provider.
-const LABELS: [Label; 12] = [
+const LABELS: [Label; 13] = [
     Label::any("sshpod.managed"),
     Label::any("sshpod.provider"),
     Label::any("sshpod.workspace"),
@@ -152,6 +154,7 @@ const LABELS: [Label; 12] = [
     Label::bounded("sshpod.user-mapping", 512),
     Label::bounded("sshpod.feature-runtime", 2048),
     Label::bounded("sshpod.agent-generation", 16),
+    Label::bounded("sshpod.secret-user", 256),
 ];
 
 // Avoid transferring the container environment and unrelated inspect data
@@ -221,6 +224,7 @@ fn inspect(
         user_mapping,
         feature_runtime,
         agent_generation,
+        secret_user,
     ] = LABELS.map(|label| labels.remove(label.key));
     if token.is_some_and(|expected| rebuild_token.as_deref() != Some(expected)) {
         return Ok(ContainerLookup::Absent);
@@ -255,6 +259,7 @@ fn inspect(
             crate::devcontainer::feature_metadata::FeatureRuntime::recorded(record, fp)
         });
     Ok(ContainerLookup::Owned(Box::new(ManagedContainer {
+        secret_user: secret_user.filter(|user| !user.is_empty()),
         // A claim only: callers trust it with an observed bind or a record.
         agent_generation: agent_generation
             .filter(|name| crate::provider::agent::valid_generation(name)),

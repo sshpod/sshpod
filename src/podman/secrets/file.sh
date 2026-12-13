@@ -15,6 +15,6 @@ while read -r key value; do
         break
     fi
 done < /proc/self/fdinfo/3
-[ "$verified" = yes ] && chmod 600 "$file" || exit 1
+[ "$verified" = yes ] && chmod "${4:-600}" "$file" || exit 1
 printf 'ready\n'
 exec cat >&3

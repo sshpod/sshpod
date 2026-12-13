@@ -6,6 +6,11 @@ may be combined or rewritten as the prototype evolves.
 
 ## Unreleased
 
+- Add `secret map`, `secret unmap` and `secret maps` for automatic client file
+  delivery before container hooks. Image and Dockerfile targets use a dedicated
+  tmpfs. [Automatic mappings](docs/session-secrets.md#automatic-mappings)
+  explains the one-time rebuild and how to refresh files after a restart.
+
 - Add `secret put`, `secret rm` and opt-in `status --secrets` for running
   local and SSH workspaces. Publish up to 64 files totaling 1 MiB through
   a managed link on verified Podman tmpfs. [Session secrets](docs/session-secrets.md)

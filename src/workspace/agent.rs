@@ -241,7 +241,7 @@ fn owned_generation(
     }
 }
 
-pub(super) fn validate_mounts(mounts: &[String]) -> Result<()> {
+pub(super) fn validate_mounts(mounts: &[String], mapped_secrets: bool) -> Result<()> {
     use std::path::{Component, Path};
     // Images commonly make /var/run a symlink to /run, so its forms reach
     // the agent directory too.
@@ -270,6 +270,9 @@ pub(super) fn validate_mounts(mounts: &[String]) -> Result<()> {
                     "ambiguous agent mount destination"
                 );
                 let clean: std::path::PathBuf = path.components().collect();
+                if mapped_secrets {
+                    super::secrets::check_path(&clean)?;
+                }
                 ensure!(
                     reserved
                         .iter()

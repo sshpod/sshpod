@@ -15,7 +15,7 @@ pub(crate) use commit::{ComposeRetention, TargetWrite};
 pub(crate) use lock::{LockError, LockGuard};
 pub(crate) use model::{
     AgentGeneration, CheckoutToken, ComposeState, Config, Dotfiles, Hook, RebuildJournal,
-    WorkspaceTarget,
+    SecretMapping, WorkspaceTarget,
 };
 pub(crate) use receipts::ReceiptProblem;
 pub(crate) use store::{ReceiptCleanupError, Store, UnsyncedSaveError};

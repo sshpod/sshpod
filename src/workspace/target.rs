@@ -141,6 +141,7 @@ fn new_target(
             .cloned(),
         purge_pending: false,
         agent_generations: Vec::new(),
+        secret_mappings: Vec::new(),
         source,
         git_ref: request.git_ref.map(str::to_owned),
         dotfiles: None,

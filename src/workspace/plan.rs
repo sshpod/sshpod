@@ -24,6 +24,7 @@ use crate::{
 pub(super) struct CreationPlan<'a> {
     project: &'a Project,
     pub(super) forward_agent: bool,
+    pub(super) mapped_secrets: bool,
     image: Image,
     features: Option<super::features::FeaturePlan<'a>>,
     pub(super) mounts: Vec<String>,
@@ -338,6 +339,7 @@ impl<'a> CreationPlan<'a> {
         Ok(Self {
             project,
             forward_agent: false,
+            mapped_secrets: false,
             image,
             features,
             mounts,
@@ -492,13 +494,15 @@ impl<'a> CreationPlan<'a> {
         fingerprint: &str,
         options: CreationOptions<'_>,
     ) -> Result<podman::ManagedContainer> {
-        let CreationOptions {
-            rebuild_token,
-            inventory,
-        } = options;
+        let rebuild_token = options.rebuild_token;
+        let inventory = options.inventory;
         // Feature metadata and runArgs reject mount options at parse time.
         // These resolved mounts are the repository mounts that reach create.
-        super::agent::validate_mounts(&self.mounts)?;
+        super::agent::validate_mounts(&self.mounts, self.mapped_secrets)?;
+        let secrets = self
+            .mapped_secrets
+            .then(|| super::secrets::mount(self.project, self, image))
+            .transpose()?;
         let runtime = self.effective_runtime();
         let mut environment = self.environment.clone();
         let namespace = runtime.user_namespace().map(|namespace| match namespace {
@@ -526,6 +530,7 @@ impl<'a> CreationPlan<'a> {
             podman::create(
                 executor,
                 &podman::ContainerSpec {
+                    secrets: secrets.as_deref(),
                     name,
                     workspace,
                     provider: executor.provider_name(),

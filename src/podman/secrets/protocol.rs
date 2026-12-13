@@ -107,7 +107,12 @@ fn mount(line: &str) -> Option<Mount> {
     })
 }
 
-pub(super) fn verify(parent: &str, evidence: &str, recorded: &[String]) -> Result<Mount, Error> {
+pub(super) fn verify(
+    parent: &str,
+    evidence: &str,
+    recorded: &[String],
+    dedicated: bool,
+) -> Result<Mount, Error> {
     if evidence.len() > LIMIT || !evidence.ends_with('\n') {
         return Err(Error::Storage);
     }
@@ -132,11 +137,17 @@ pub(super) fn verify(parent: &str, evidence: &str, recorded: &[String]) -> Resul
         }
     }
     let selected = covering.ok_or(Error::Storage)?;
+    // A different recorded tmpfs covering the reserved directory cannot
+    // substitute for its own mount, even after the ownership check.
+    if dedicated && selected.path != parent {
+        return Err(Error::Storage);
+    }
     if !absolute(&selected.path) || !selected.tmpfs || !recorded.contains(&selected.path) {
         return Err(Error::Storage);
     }
     for other in mounts {
         if other.path == selected.path
+            || (dedicated && Path::new(&other.path).starts_with(parent))
             || Path::new(&other.path)
                 .strip_prefix(&selected.path)
                 .is_ok_and(|rest| rest.as_os_str().as_encoded_bytes().starts_with(b".sshpod-"))
@@ -235,7 +246,23 @@ mod tests {
     const BASE: &str = "1 0 0:3 / / rw - overlay overlay rw\n2 1 0:42 / /run/s rw,nosuid shared:3 - tmpfs tmpfs rw\n";
 
     #[test]
+    fn mapped_files_require_an_exact_unshadowed_tmpfs() {
+        let root = crate::file_manifest::MOUNT;
+        let recorded = ["/run".into(), root.into()];
+        let covering = BASE.replace("/run/s", "/run");
+        assert!(verify(root, &covering, &recorded, false).is_ok());
+        assert!(verify(root, &covering, &recorded, true).is_err());
+        let exact = format!("{covering}3 2 0:4 / {root} rw - tmpfs tmpfs rw\n");
+        assert!(verify(root, &exact, &recorded, true).is_ok());
+        let nested = format!("{exact}4 3 0:5 / {root}/files rw - tmpfs tmpfs rw\n");
+        assert!(verify(root, &nested, &recorded, true).is_err());
+    }
+
+    #[test]
     fn requires_unambiguous_managed_mount_and_decodes_mountinfo() -> anyhow::Result<()> {
+        let verify = |parent: &str, evidence: &str, recorded: &[String]| {
+            super::verify(parent, evidence, recorded, false)
+        };
         let recorded = destinations(&json!(["/run/s", "/run/s", null])).ok_or(Error::Storage)?;
         assert_eq!(recorded, ["/run/s"]);
         for malformed in [

@@ -94,7 +94,7 @@ impl Live {
         cmd
     }
 
-    fn configure(&self) -> Result<String> {
+    fn configure(&self, mapped: bool) -> Result<String> {
         let info = self
             .command("podman")
             .args([
@@ -140,6 +140,9 @@ impl Live {
             .output()
             .context("register test provider")?;
         ensure!(added.status.success(), "register test provider");
+        if mapped {
+            self.map_before_creation()?;
+        }
         let up = self
             .command(BINARY)
             .args(["up", &self.name, "--provider", "local"])
@@ -175,6 +178,44 @@ impl Live {
             "expected a single owned container"
         );
         Ok(value)
+    }
+
+    fn map_before_creation(&self) -> Result<()> {
+        let config = self.root.join("config/sshpod/config.yaml");
+        let mut settings: serde_json::Value =
+            serde_saphyr::from_str(&fs::read_to_string(&config)?)?;
+        settings.as_object_mut().context("config object")?.insert(
+            "workspaces".into(),
+            serde_json::json!({
+                (self.name.clone()): {"targets":{"local":{"source":self.root.join("project")}}}
+            }),
+        );
+        fs::write(config, serde_saphyr::to_string(&settings)?)?;
+        fs::write(
+            self.root.join("project/.devcontainer.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "image":"docker.io/library/busybox:1.37",
+                "remoteUser":"1000:1000",
+                "updateRemoteUserUID":false,
+                "postCreateCommand":r#"cd /run/sshpod-secrets/files &&
+                [ "$(stat -c '%a:%u:%g' .)" = 500:1000:1000 ] &&
+                [ "$(stat -c '%a:%u:%g' token)" = 400:1000:1000 ] &&
+                [ "$(wc -c < token)" -eq 32 ] && [ ! -w token ] && touch /tmp/hook-saw-file"#
+            }))?,
+        )?;
+        let result = self
+            .command(BINARY)
+            .args(["secret", "map", &self.name])
+            .arg(self.root.join("sentinel"))
+            .args([
+                "--to",
+                "/run/sshpod-secrets/files/token",
+                "--provider",
+                "local",
+            ])
+            .output()?;
+        ensure!(result.status.success(), "map client input");
+        Ok(())
     }
 
     fn status(&self, entries: &[&str]) -> Result<()> {
@@ -562,9 +603,48 @@ fn write_payload(root: &Path) -> Result<([u8; 32], Vec<u8>)> {
 
 #[test]
 #[ignore = "requires rootless native Podman on Linux and BusyBox 1.37 or network access"]
+fn mapped_secrets_before_post_create() -> Result<()> {
+    let test = Live::new()?;
+    let (sentinel, _) = write_payload(&test.root)?;
+    let id = test.configure(true)?;
+    let read = test
+        .probe(
+            &id,
+            "test -f /tmp/hook-saw-file && cat /run/sshpod-secrets/files/token",
+        )
+        .output()?;
+    ensure!(
+        read.status.success() && read.stdout == sentinel,
+        "postCreate did not see mapped file"
+    );
+    test.scan()?;
+    ensure!(
+        test.command(BINARY)
+            .args(["delete", &test.name, "--provider", "local"])
+            .output()?
+            .status
+            .success(),
+        "delete failed"
+    );
+    ensure!(
+        test.command("podman")
+            .args(["container", "exists", &id])
+            .output()?
+            .status
+            .code()
+            == Some(1),
+        "container still present"
+    );
+    test.scan()
+}
+
+#[test]
+#[ignore = "requires rootless native Podman on Linux and BusyBox 1.37 or network access"]
 fn session_secrets_on_rootless_tmpfs() -> Result<()> {
     let test = Live::new().context("prepare isolated engine directories")?;
-    let id = test.configure().context("configure rootless workspace")?;
+    let id = test
+        .configure(false)
+        .context("configure rootless workspace")?;
     let (sentinel, bytes) = write_payload(&test.root)?;
     let overlay = test
         .put("/tmp/app", &["payload"])

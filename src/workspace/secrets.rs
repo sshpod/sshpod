@@ -1,25 +1,29 @@
-//! Operations on a running target only. No lifecycle actions or record changes.
+//! Operator-configured paths and verified session delivery.
 use std::{
     fmt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
 use super::{Project, ResolvedTarget, client_files, mapping, session};
 use crate::{
-    config::{Store, WorkspaceTarget},
+    config::{SecretMapping, Store, WorkspaceTarget},
     file_manifest,
     podman::{
         self,
-        secrets::{Inventory, SecretRuntimeError, Session, Sweep},
+        secrets::{Destination, Inventory, SecretRuntimeError, Session, Sweep},
     },
     provider::{Deadline, Executor, validate_name},
 };
 use anyhow::{Context, Result};
 
 #[derive(Debug)]
-enum SecretError {
+pub(super) enum SecretError {
+    MissingMount,
+    Compose,
+    Reserved,
+    Conflict,
     Target,
     Instance,
     Identity,
@@ -28,6 +32,10 @@ enum SecretError {
 impl fmt::Display for SecretError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::MissingMount => "missing the dedicated secret tmpfs for this session user",
+            Self::Compose => "automatic secret mappings require an image or Dockerfile workspace; use secret put for Compose",
+            Self::Reserved => "path overlaps the reserved secret directory /run/sshpod-secrets (or /var/run/sshpod-secrets)",
+            Self::Conflict => "secret destination already mapped to a different file; unmap it first",
             Self::Target => "invalid --to path; use a normalized absolute path with short ASCII components and no reserved names",
             Self::Instance => "cannot verify the running container's start time",
             Self::Identity => "load the original project and session user to access secrets",
@@ -35,6 +43,232 @@ impl fmt::Display for SecretError {
     }
 }
 impl std::error::Error for SecretError {}
+
+pub(super) fn check_path(path: &Path) -> Result<()> {
+    if path
+        .components()
+        .any(|p| p == std::path::Component::ParentDir)
+        || [file_manifest::MOUNT, "/var/run/sshpod-secrets"]
+            .iter()
+            .any(|root| path.starts_with(root) || Path::new(root).starts_with(path))
+    {
+        return Err(SecretError::Reserved.into());
+    }
+    Ok(())
+}
+
+/// Record the same session identity used by `mapping::session_user`, even
+/// when it differs from the container process user.
+pub(super) fn mount(
+    project: &Project,
+    plan: &super::plan::CreationPlan<'_>,
+    image: &podman::PreparedImage,
+) -> Result<String> {
+    use crate::identity::{Mapping, Selector};
+    check_path(Path::new(&plan.folder))?;
+    if let Some(auto) = plan.mapping.as_ref().and_then(Mapping::automatic) {
+        return Ok(auto.session.to_string());
+    }
+    let Some(user) = crate::devcontainer::image_metadata::effective_user(
+        project.config().environment.remote_user.as_deref(),
+        image.metadata.remote_user.as_deref(),
+    )
+    .0
+    else {
+        return Ok("@".into());
+    };
+    Selector::parse(user)?;
+    Ok(user.into())
+}
+
+pub(crate) fn maps(
+    store: &Store,
+    workspace: &str,
+    provider: Option<&str>,
+) -> Result<Vec<SecretMapping>> {
+    validate_name(workspace, "workspace")?;
+    let mut config = store.load()?;
+    let target = super::resolve_configured_target(&config, workspace, provider)?;
+    Ok(std::mem::take(
+        &mut super::binding_mut(&mut config, workspace, &target.provider_name)?.secret_mappings,
+    ))
+}
+
+pub(crate) fn edit(
+    store: &Store,
+    workspace: &str,
+    provider: Option<&str>,
+    to: &str,
+    client: Option<&Path>,
+) -> Result<()> {
+    validate_name(workspace, "workspace")?;
+    SecretMapping::name(to)?;
+    let (_guards, mut config, target) = super::guard_configured_target(store, workspace, provider)?;
+    let provider = &target.provider_name;
+    let mappings = &mut super::binding_mut(&mut config, workspace, provider)?.secret_mappings;
+    if let Some(client) = client {
+        if target.is_compose {
+            return Err(SecretError::Compose.into());
+        }
+        // Joining rather than canonicalizing preserves symlinks and traversal
+        // for the descriptor-relative validator. No bytes are read here.
+        let client = std::env::current_dir()?.join(client);
+        if let Some(previous) = mappings.iter_mut().find(|entry| entry.to == to) {
+            if previous.client != client {
+                return Err(SecretError::Conflict.into());
+            }
+            // Path equality ignores trailing `/` and `/.`; validate the actual argument.
+            previous.client = client;
+            client_files::mapped(mappings)?;
+            return Ok(());
+        }
+        mappings.push(SecretMapping {
+            client,
+            to: to.into(),
+        });
+        client_files::mapped(mappings)?;
+    } else {
+        mappings.retain(|entry| entry.to != to);
+    }
+    store.commit(|fresh| {
+        super::binding_mut(fresh, workspace, provider)?.secret_mappings = std::mem::take(mappings);
+        Ok(())
+    })
+}
+
+pub(super) fn check_compose(binding: &WorkspaceTarget) -> Result<()> {
+    if !binding.secret_mappings.is_empty() {
+        return Err(SecretError::Compose.into());
+    }
+    Ok(())
+}
+
+/// Reconcile under the target lock without running host initialization.
+pub(super) fn provision_for_attach(
+    executor: &Executor,
+    workspace: &str,
+    target: &ResolvedTarget,
+    binding: &WorkspaceTarget,
+    container: &podman::ManagedContainer,
+) -> Result<Option<Box<Project>>> {
+    if binding.secret_mappings.is_empty() && container.secret_user.is_none() {
+        return Ok(None);
+    }
+    // A standalone mount still needs reconciliation after the last unmap.
+    let reject_compose = || {
+        check_compose(binding)?;
+        anyhow::bail!(
+            "workspace already has a standalone container; delete it before switching to Compose"
+        )
+    };
+    if target.is_compose || container.compose_project.is_some() {
+        return reject_compose();
+    }
+    let project = super::project::load_session_project(executor, target, workspace)
+        .map_err(super::project::InvalidConfiguration::into_ordinary)?;
+    if matches!(
+        project.config().source,
+        crate::devcontainer::ContainerSource::Compose(_)
+    ) {
+        return reject_compose();
+    }
+    let user = mapping::session_user(&project, container, false, workspace, &target.provider_name)?;
+    provision(
+        executor,
+        workspace,
+        container,
+        user.as_deref(),
+        Inputs::Client(&binding.secret_mappings),
+    )?;
+    Ok(Some(Box::new(project)))
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Inputs<'a> {
+    Client(&'a [SecretMapping]),
+    Loaded(&'a [file_manifest::Payload]),
+}
+
+fn rebuild_hint(workspace: &str, provider: &str) -> String {
+    format!("rebuild once with sshpod rebuild {workspace} --provider {provider}")
+}
+
+pub(super) fn check_mount_label(
+    container: &podman::ManagedContainer,
+    user: Option<&str>,
+    workspace: &str,
+    provider: &str,
+) -> Result<()> {
+    if container.secret_user.as_deref() != Some(user.unwrap_or("@")) {
+        return Err(anyhow::Error::new(SecretError::MissingMount)
+            .context(rebuild_hint(workspace, provider)));
+    }
+    Ok(())
+}
+
+/// One link owns the entire configured set. The creation label survives
+/// removal of the last mapping, so even an empty set can be reconciled.
+pub(super) fn provision(
+    executor: &Executor,
+    workspace: &str,
+    container: &podman::ManagedContainer,
+    user: Option<&str>,
+    inputs: Inputs<'_>,
+) -> Result<()> {
+    let (count, mappings, snapshot) = match inputs {
+        Inputs::Client(mappings) => (mappings.len(), Some(mappings), None),
+        Inputs::Loaded(files) => (files.len(), None, Some(files)),
+    };
+    if count == 0 && container.secret_user.is_none() {
+        return Ok(());
+    }
+    let provider = executor.provider_name();
+    check_mount_label(container, user, workspace, provider)?;
+    let opened = mappings
+        .filter(|mappings| !mappings.is_empty())
+        .map(client_files::mapped)
+        .transpose()
+        .context("validate mapped client secrets before workspace hooks")?;
+    let session = Session::new(executor, &container.id, user)?;
+    let liveness = podman::Liveness::new(executor, &container.id, podman::Logs::Deferred);
+    let sample = liveness.confirm(None)?;
+    let deadline = podman::time_limit(Duration::from_secs(30 + u64::try_from(count)?)).into();
+    let mounts = session.inspect(deadline).map_err(|error| match error {
+        SecretRuntimeError::Storage => {
+            anyhow::Error::new(error).context(rebuild_hint(workspace, provider))
+        }
+        other => guidance(other, workspace, provider),
+    })?;
+    if !mounts.iter().any(|root| root == file_manifest::MOUNT) {
+        return Err(anyhow::Error::new(SecretError::MissingMount)
+            .context(rebuild_hint(workspace, provider)));
+    }
+    session
+        .prepare_owner(&mounts, deadline)
+        .context("assign the verified secret tmpfs to the session user; check chown support")?;
+    let loaded = opened.map(client_files::ClientFiles::load).transpose()?;
+    let files = snapshot
+        .or(loaded.as_deref())
+        .filter(|files| !files.is_empty());
+    let sweep = session
+        .change(
+            Destination::Mapped,
+            &super::new_token()?,
+            files,
+            &mounts,
+            deadline,
+        )
+        .map_err(|error| guidance(error, workspace, provider))
+        .context("provision mapped secrets before workspace hooks")?;
+    if sweep == Sweep::Skipped {
+        crate::progress::emit(
+            crate::progress::Level::Warn,
+            format_args!("Skipped incomplete or unrecognized secret generations"),
+        );
+    }
+    liveness.recheck(&sample)?;
+    Ok(())
+}
 
 fn reset_hint(workspace: &str, provider: &str) -> String {
     format!("to clear the entire tmpfs run sshpod down {workspace} --provider {provider}")
@@ -78,6 +312,9 @@ pub(crate) fn change(
         .transpose()?;
     let executor = Executor::new(&target.provider_name, &target.provider);
     let container = session::running_container(&executor, workspace, &target)?;
+    if container.secret_user.is_some() {
+        check_path(Path::new(destination))?;
+    }
     let sample = podman::Sample::observed(container.started_at.as_deref(), Instant::now())
         .ok_or(SecretError::Instance)?;
     let compose = super::compose_state(&settings, workspace, &target.provider_name);
@@ -123,7 +360,13 @@ pub(crate) fn change(
         .with_context(context)?;
     let files = inputs.map(client_files::ClientFiles::load).transpose()?;
     session
-        .change(destination, &token, files.as_deref(), &mounts, deadline)
+        .change(
+            Destination::Manual(destination),
+            &token,
+            files.as_deref(),
+            &mounts,
+            deadline,
+        )
         .map_err(|error| match error {
             SecretRuntimeError::Transfer(_) if cancelled.load(Ordering::Relaxed) => {
                 SecretRuntimeError::Interrupted

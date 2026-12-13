@@ -2,9 +2,12 @@
 //! candidate has completed setup and acquired the canonical container name.
 //! Before that point recovery restores the original; after it recovery only
 //! finishes retirement of the original.
+mod restore;
+
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
+use restore::Restored;
 
 use super::{
     Project, UpResult, binding_mut, container, lifecycle, load_project,
@@ -20,7 +23,7 @@ use crate::{
     devcontainer::Diagnostic,
     naming,
     podman::{
-        self, ContainerCommand, ContainerLookup, Liveness, Logs, ManagedContainer, Outcome, Sample,
+        self, ContainerCommand, ContainerLookup, Liveness, Logs, ManagedContainer, Sample,
         StartupError, StoppedRemoval,
     },
     provider::{Executor, ProviderUnavailable, shell_quote, validate_name},
@@ -38,25 +41,6 @@ pub(super) fn require_idle(config: &Config, workspace: &str, provider: &str) -> 
     Ok(())
 }
 
-/// What rollback confirmed about the restored original, checked through the
-/// canonical name against the original's ID once the names are restored.
-enum Restored {
-    /// Running when the rebuild started with it running, otherwise untouched.
-    Confirmed,
-    /// Confirmed not to be running.
-    Stopped(StartupError),
-    /// Running, but as a different instance than the one first observed.
-    Restarted(StartupError),
-    /// Its state could not be read, so it may or may not be running.
-    Unknown(StartupError),
-    /// Left stopped, because the ports it was created to publish could not
-    /// be confirmed to land on the provider's loopback.
-    Held(anyhow::Error),
-    /// The canonical name no longer refers to the original, so it was not
-    /// restored.
-    Displaced,
-}
-
 struct Replacement<'a> {
     agent: super::agent::Policy,
     store: &'a Store,
@@ -67,6 +51,8 @@ struct Replacement<'a> {
     staging: String,
     backup: String,
     journal: RebuildJournal,
+    /// Never journal the bytes. Interrupted recovery reads the client files anew.
+    payload: Vec<crate::file_manifest::Payload>,
     /// The dotfiles the latest commit saved for this target. The replacement's
     /// hooks install these, so the decision that reached disk is the one that
     /// runs, not the snapshot the rebuild started from.
@@ -97,6 +83,7 @@ impl<'a> Replacement<'a> {
             executor,
             workspace,
             journal,
+            payload: Vec::new(),
             dotfiles,
             discarded: false,
         }
@@ -215,6 +202,13 @@ impl<'a> Replacement<'a> {
         // reported after cleanup.
         let sample = startup::start_container(self.executor, &id, plan.command, Logs::Deferred)
             .map_err(advise)?;
+        super::secrets::provision(
+            executor,
+            workspace,
+            &candidate,
+            user.as_deref(),
+            super::secrets::Inputs::Loaded(&self.payload),
+        )?;
         // Never advance the old container's hook checkpoint. An interrupted
         // candidate is discarded, including its partial writable layer.
         let generation = self
@@ -364,54 +358,6 @@ impl<'a> Replacement<'a> {
         }
     }
 
-    /// Confirm that the restored original keeps running one instance when
-    /// the rebuild found it running, starting it first when `start` is set.
-    /// Every probe resolves the canonical name and verifies the original's
-    /// ID, and the rollback's ownership inspection is the first sample only
-    /// when it saw the original running with a start marker. The names are
-    /// restored either way, so the journal is cleared and `up` continues from
-    /// the hook checkpoint. An unknown outcome is never retried here.
-    fn restored(
-        &mut self,
-        original: &ManagedContainer,
-        inspected: Instant,
-        start: bool,
-    ) -> Result<Restored> {
-        let outcome = self.journal.was_running.then(|| {
-            // The original's command mode is unknown here, so it gets the
-            // stricter check.
-            let liveness = Liveness::named(self.executor, &self.name, &original.id, Logs::Retained);
-            if start {
-                liveness.start()
-            } else {
-                let first = (original.status == "running")
-                    .then(|| Sample::observed(original.started_at.as_deref(), inspected))
-                    .flatten();
-                liveness.confirm(first)
-            }
-        });
-        self.persist(true)?;
-        Ok(match outcome {
-            None | Some(Ok(_)) => Restored::Confirmed,
-            Some(Err(error)) => match error.outcome() {
-                Outcome::Stopped => Restored::Stopped(error),
-                Outcome::Restarted => Restored::Restarted(error),
-                Outcome::Unknown => Restored::Unknown(error),
-                Outcome::Gone => Restored::Displaced,
-            },
-        })
-    }
-
-    /// How to continue with the original, whose creation settings the
-    /// failed configuration no longer matches: `up` would report drift.
-    fn up_advice(&self, purpose: &str) -> String {
-        format!(
-            "restore the original creation settings in the Dev Container configuration, then run sshpod up {} --provider {} to {purpose}",
-            self.workspace,
-            self.executor.provider_name()
-        )
-    }
-
     fn displaced(&self) -> String {
         format!(
             "the original container {} no longer holds the workspace name {} on provider {:?}, so it was not restored; check which container holds that name before running sshpod up {} --provider {}",
@@ -464,6 +410,7 @@ impl<'a> Replacement<'a> {
             Err(recovery) => format!(
                 "rollback also failed ({recovery:#}){logs}; run sshpod rebuild {workspace} --provider {provider} to recover"
             ),
+            Ok(Restored::Unprovisioned(failure)) => format!("rebuild failed; {failure:#}{logs}"),
             Ok(Restored::Stopped(stopped)) => format!(
                 "rebuild failed; restored the original workspace container, but it is not running ({stopped}){logs}; {}",
                 self.up_advice("start it again")
@@ -705,6 +652,7 @@ fn recover(
     }
     match txn.rollback()? {
         Restored::Confirmed => {}
+        Restored::Unprovisioned(failure) => return Err(failure),
         Restored::Stopped(stopped) => {
             return Err(anyhow::Error::from(stopped).context(format!(
                 "restored the original container after an interrupted rebuild, but it is not running; {}",
@@ -810,6 +758,7 @@ fn rebuild_target_runtime(
     let mut plan =
         CreationPlan::resolve(&executor, &project, workspace, PlanPurpose::Create, runtime)?;
     plan.forward_agent = target.agent != super::agent::Policy::Off;
+    plan.mapped_secrets = !saved.secret_mappings.is_empty();
     let image = plan.prepare(&executor, &project, approval)?;
     let fingerprint = plan.fingerprint()?;
     let journal = RebuildJournal {
@@ -827,6 +776,11 @@ fn rebuild_target_runtime(
     checkout.record(binding);
     let mut txn = Replacement::new(store, config, &executor, workspace, journal, name.clone());
     txn.agent = target.agent;
+    if plan.mapped_secrets {
+        txn.payload = super::client_files::mapped(&txn.target()?.secret_mappings)
+            .and_then(super::client_files::ClientFiles::load)
+            .context("validate mapped client secrets before stopping the original")?;
+    }
     ensure!(
         txn.inspect(&txn.staging)?.is_none() && txn.inspect(&txn.backup)?.is_none(),
         "temporary rebuild name is occupied; existing containers preserved"

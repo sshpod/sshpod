@@ -16,6 +16,8 @@ use super::{Fixture, script};
 
 #[path = "secrets/coordinator.rs"]
 mod coordinator;
+#[path = "secrets/mappings.rs"]
+mod mappings;
 
 const CONTENT: &[u8] = b"ephemeral-marker\0\x10\x11\n";
 

@@ -70,6 +70,7 @@ pub(crate) struct AgentMount<'a> {
 }
 
 pub(crate) struct ContainerSpec<'a> {
+    pub(crate) secrets: Option<&'a str>,
     pub(crate) agent: Option<AgentMount<'a>>,
     pub(crate) name: &'a str,
     pub(crate) workspace: &'a str,
@@ -372,6 +373,10 @@ fn labels(spec: &ContainerSpec<'_>) -> Vec<String> {
     // Likewise, an empty value overrides an image's claim to a generation.
     args.extend([
         "--label".into(),
+        format!("sshpod.secret-user={}", spec.secrets.unwrap_or_default()),
+    ]);
+    args.extend([
+        "--label".into(),
         format!(
             "sshpod.agent-generation={}",
             spec.agent.map_or("", |agent| agent.generation)
@@ -380,13 +385,16 @@ fn labels(spec: &ContainerSpec<'_>) -> Vec<String> {
     args
 }
 
-fn create_args(spec: &ContainerSpec<'_>) -> Result<Invocation> {
-    let mut args = vec![
-        "create".to_owned(),
-        "--name".to_owned(),
-        spec.name.to_owned(),
-    ];
-    args.extend(labels(spec));
+fn operator_mounts(args: &mut Vec<String>, spec: &ContainerSpec<'_>) {
+    if spec.secrets.is_some() {
+        args.extend([
+            "--mount".into(),
+            format!(
+                "type=tmpfs,destination={},tmpfs-mode=0700,U=true",
+                crate::file_manifest::MOUNT
+            ),
+        ]);
+    }
     if let Some(agent) = spec.agent {
         args.extend([
             "--mount".into(),
@@ -402,6 +410,16 @@ fn create_args(spec: &ContainerSpec<'_>) -> Result<Invocation> {
             ),
         ]);
     }
+}
+
+fn create_args(spec: &ContainerSpec<'_>) -> Result<Invocation> {
+    let mut args = vec![
+        "create".to_owned(),
+        "--name".to_owned(),
+        spec.name.to_owned(),
+    ];
+    args.extend(labels(spec));
+    operator_mounts(&mut args, spec);
     if let Some(auto) = spec.mapping.automatic() {
         anyhow::ensure!(
             spec.user_namespace.is_none(),

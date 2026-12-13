@@ -24,6 +24,8 @@ fn repository_cannot_enable_forwarding_and_operator_mount_does_not_change_finger
         project.runtime_options()?,
     )?;
     assert!(!plan.forward_agent);
+    assert!(!plan.mapped_secrets);
+    plan.mapped_secrets = true;
     plan.forward_agent = true;
     assert_eq!(
         plan.fingerprint()?,
@@ -46,11 +48,16 @@ fn all_repository_mount_forms_must_leave_agent_tree_unshadowed() -> Result<()> {
         "/var/run/sshpod-agent-neighbor",
         "/var/lib/data",
         "/var/run/docker.sock",
+        "/run/sshpod-secrets-neighbor",
     ];
     for target in [
         "/",
         "/run",
         "/run/sshpod-agent",
+        "/run/sshpod-secrets",
+        "/var/run/sshpod-secrets",
+        "/run//sshpod-secrets/files",
+        "/var/./run/sshpod-secrets/child",
         "/run//sshpod-agent/sub",
         "/run/./sshpod-agent",
         "/./run/sshpod-agent",
@@ -85,7 +92,7 @@ fn all_repository_mount_forms_must_leave_agent_tree_unshadowed() -> Result<()> {
                 project.runtime_options()?,
             )?;
             assert_eq!(
-                crate::workspace::agent::validate_mounts(&plan.mounts).is_ok(),
+                crate::workspace::agent::validate_mounts(&plan.mounts, true).is_ok(),
                 allowed.contains(&target),
                 "{document}"
             );

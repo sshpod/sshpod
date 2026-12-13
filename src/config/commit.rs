@@ -84,19 +84,21 @@ impl Config {
             .workspaces
             .get(workspace)
             .and_then(|w| w.targets.get(provider));
-        // Inheriting the global dotfiles is decided by the configuration on
-        // disk, which an operator may have edited since the operation began.
-        let inherit_dotfiles = match (write, saved) {
+        // Lifecycle checkpoints must preserve operator edits made on disk
+        // since the operation began.
+        let mut entry = entry.clone();
+        match (write, saved) {
             (TargetWrite::Insert, Some(_)) => bail!(
                 "workspace {workspace:?} on provider {provider:?} was configured by another sshpod operation; retry the command"
             ),
-            (TargetWrite::Insert, None) => self.dotfiles.is_some(),
-            (TargetWrite::Update, Some(saved)) => saved.inherit_dotfiles,
-            (TargetWrite::Update, None) => entry.inherit_dotfiles,
-        };
-        self.ensure_unique_names(workspace, provider, entry)?;
-        let mut entry = entry.clone();
-        entry.inherit_dotfiles = inherit_dotfiles;
+            (TargetWrite::Insert, None) => entry.inherit_dotfiles = self.dotfiles.is_some(),
+            (TargetWrite::Update, Some(saved)) => {
+                entry.inherit_dotfiles = saved.inherit_dotfiles;
+                entry.secret_mappings.clone_from(&saved.secret_mappings);
+            }
+            (TargetWrite::Update, None) => {}
+        }
+        self.ensure_unique_names(workspace, provider, &entry)?;
         self.workspaces
             .entry(workspace.to_owned())
             .or_default()

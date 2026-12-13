@@ -48,6 +48,8 @@ pub(super) struct ReadyContainer {
     provider: Provider,
     name: String,
     container: podman::ManagedContainer,
+    /// Reuse the project that selected the recipient for mapped files.
+    project: Option<Box<super::Project>>,
 }
 
 impl ReadyContainer {
@@ -56,6 +58,7 @@ impl ReadyContainer {
         executor: &Executor,
         name: String,
         container: podman::ManagedContainer,
+        project: Option<Box<super::Project>>,
     ) -> Self {
         Self {
             workspace: workspace.to_owned(),
@@ -63,19 +66,16 @@ impl ReadyContainer {
             provider: executor.provider().clone(),
             name,
             container,
+            project,
         }
     }
 
-    fn for_target(
-        self,
-        workspace: &str,
-        target: &super::ResolvedTarget,
-    ) -> Option<podman::ManagedContainer> {
+    fn for_target(self, workspace: &str, target: &super::ResolvedTarget) -> Option<Self> {
         (self.workspace == workspace
             && self.provider_name == target.provider_name
             && self.provider == target.provider
             && target.container_name.as_deref() == Some(&self.name))
-        .then_some(self.container)
+        .then_some(self)
     }
 }
 
@@ -250,9 +250,9 @@ fn open_session(
     } else {
         executor
     };
-    let container = match ready {
-        Some(container) => container,
-        None => running_container(&executor, workspace, &target)?,
+    let (container, project) = match ready {
+        Some(ready) => (ready.container, ready.project),
+        None => (running_container(&executor, workspace, &target)?, None),
     };
     let compose_state = super::compose_state(&settings, workspace, &target.provider_name);
     if let Some(state) = compose_state {
@@ -264,7 +264,10 @@ fn open_session(
     if mode.relays() {
         podman::require_relay_network(&executor, &container)?;
     }
-    let loaded = load(store, &executor, &target, workspace, mode)?;
+    let loaded = match project {
+        Some(project) => Loaded::Valid(project),
+        None => load(store, &executor, &target, workspace, mode)?,
+    };
     let compose = target.is_compose
         || container.compose_project.is_some()
         || matches!(&loaded, Loaded::Valid(project)

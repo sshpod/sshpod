@@ -23,6 +23,8 @@ sshpod doctor --output json | jq -r '.podman_version'
   For running containers, `started_at` is an RFC 3339 timestamp, uptime is an
   estimate based on the client clock, and `health` is Podman’s health-check
   status. These three fields are null for stopped or unavailable observations.
+- When configured, `secret_mappings` lists the target's `client` and `to`
+  paths. This is configuration, not confirmation of delivery.
 - Only `status --secrets` includes `secrets`. Each [session secret generation](session-secrets.md)
   has a `path`, an `entries` array of basenames, a `current` boolean,
   `published_at` in Unix seconds and `age_seconds` estimated from client clocks.

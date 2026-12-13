@@ -7,7 +7,7 @@ use crate::{
     cli::actions::{
         Action,
         json::Inspection,
-        secret::Operation,
+        secret::{Mapping, Operation},
         session::{Environment, SessionEntry},
     },
     workspace,
@@ -134,6 +134,8 @@ fn status_action(args: &ArgMatches) -> Result<Action> {
 
 fn secret_action(args: &ArgMatches) -> Result<Action> {
     let (name, args) = args.subcommand().context("missing secret operation")?;
+    let workspace = required_string(args, "workspace")?;
+    let provider = args.get_one::<String>("provider").cloned();
     let operation = match name {
         "put" => Operation::Put(
             args.get_many::<std::path::PathBuf>("paths")
@@ -142,12 +144,29 @@ fn secret_action(args: &ArgMatches) -> Result<Action> {
                 .collect(),
         ),
         "rm" => Operation::Remove,
+        "map" | "unmap" | "maps" => {
+            let operation = match name {
+                "map" => Mapping::Map(
+                    args.get_one::<std::path::PathBuf>("client")
+                        .context("missing client path")?
+                        .clone(),
+                    required_string(args, "to")?,
+                ),
+                "unmap" => Mapping::Unmap(required_string(args, "to")?),
+                _ => Mapping::List,
+            };
+            return Ok(Action::SecretMapping {
+                workspace,
+                provider,
+                operation,
+            });
+        }
         _ => bail!("unsupported secret operation"),
     };
     Ok(Action::Secret {
         operation,
-        workspace: required_string(args, "workspace")?,
-        provider: args.get_one::<String>("provider").cloned(),
+        workspace,
+        provider,
         to: required_string(args, "to")?,
     })
 }

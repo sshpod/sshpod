@@ -26,11 +26,19 @@ pub fn execute(workspace: &str, provider: Option<&str>) -> Result<()> {
 /// Returns an error when inspection or writing the result fails.
 pub fn execute_with_secrets(workspace: &str, provider: Option<&str>, secrets: bool) -> Result<()> {
     let status = workspace::status(&Store::discover()?, workspace, provider, secrets)?;
-    let additional = if secrets {
-        secret_rows(&status)
-    } else {
-        Vec::new()
-    };
+    let mut additional = status
+        .secret_mappings
+        .iter()
+        .map(|entry| {
+            (
+                "Secret mapping",
+                format!("{} -> {}", entry.client.display(), entry.to),
+            )
+        })
+        .collect::<Vec<_>>();
+    if secrets {
+        additional.extend(secret_rows(&status));
+    }
     render(workspace, &status, &additional)
 }
 

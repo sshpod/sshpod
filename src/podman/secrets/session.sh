@@ -197,6 +197,13 @@ on_mount() (
     exit 1
 )
 
+if [ "$op" = owner ]; then
+    # Pin the verified root as cwd. Never chown through a link or recurse.
+    [ "$M" = "$parent" ] && cd -P "$M" && [ "$(pwd -P)" = "$M" ] &&
+        on_mount . && chmod 700 . && chown "$selector" .
+    exit $?
+fi
+
 # Verify both the link's physical destination and an independent marker.
 managed_or_absent() (
     exists "$T" || exit 0
@@ -220,6 +227,8 @@ retire() (
     done
     if exists "$gen/files"; then
         directory "$gen/files" && on_mount "$gen/files" || exit 1
+        # Only a verified, retired generation may become writable again.
+        chmod 700 "$gen/files" || exit 1
         for pair in $entries; do
             file=$gen/files/${pair%:*}
             if exists "$file"; then
@@ -363,6 +372,7 @@ for file in "$stage/files"/* "$stage/files"/.[!.]* "$stage/files"/..?*; do
     done
     fail short
 done
+if [ "$op" = mapped ]; then chmod 500 "$stage/files" || fail storage; fi
 managed_or_absent || fail unmanaged
 candidate=$T.sshpod-next-$token
 if exists "$candidate"; then fail unmanaged; fi

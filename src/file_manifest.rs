@@ -2,6 +2,8 @@
 
 pub(crate) const MAX_FILES: usize = 64;
 pub(crate) const MAX_BYTES: usize = 1 << 20;
+pub(crate) const MOUNT: &str = "/run/sshpod-secrets";
+pub(crate) const MAPPED: &str = "/run/sshpod-secrets/files";
 
 pub(crate) struct Payload {
     pub(crate) name: String,

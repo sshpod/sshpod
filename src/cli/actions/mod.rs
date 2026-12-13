@@ -88,6 +88,15 @@ pub enum Action {
         /// Explicit provider selection, when supplied.
         provider: Option<String>,
     },
+    /// Manage automatic delivery paths offline.
+    SecretMapping {
+        /// Logical workspace name.
+        workspace: String,
+        /// Explicit provider selection, when supplied.
+        provider: Option<String>,
+        /// Configuration operation.
+        operation: secret::Mapping,
+    },
     /// Manage files on the running container's tmpfs.
     Secret {
         /// Logical workspace name.

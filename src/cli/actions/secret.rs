@@ -11,6 +11,39 @@ use crate::{config::Store, podman::secrets::Sweep, workspace};
 
 pub(super) const SKIPPED: &str = "skipped incomplete or unrecognized secret generations";
 
+/// Offline management of a target's automatic deliveries.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Mapping {
+    /// Save a client file and its destination.
+    Map(PathBuf, String),
+    /// Forget a destination.
+    Unmap(String),
+    /// Print configured paths.
+    List,
+}
+
+impl Mapping {
+    /// # Errors
+    /// Returns an error on invalid input, configuration or output failure.
+    pub fn execute(&self, workspace: &str, provider: Option<&str>) -> Result<()> {
+        let store = Store::discover()?;
+        match self {
+            Self::Map(client, to) => {
+                workspace::secrets::edit(&store, workspace, provider, to, Some(client))
+            }
+            Self::Unmap(to) => workspace::secrets::edit(&store, workspace, provider, to, None),
+            Self::List => {
+                let mappings = workspace::secrets::maps(&store, workspace, provider)?;
+                let mut out = io::stdout().lock();
+                for mapping in mappings {
+                    writeln!(out, "{} -> {}", mapping.client.display(), mapping.to)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Replace a directory of files or remove the managed link.
 #[derive(Debug, Eq, PartialEq)]
 pub enum Operation {

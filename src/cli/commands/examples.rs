@@ -77,6 +77,9 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     examples!(
         "secret",
+        "sshpod secret map myproject ./config --to /run/sshpod-secrets/files/config",
+        "sshpod secret maps myproject",
+        "sshpod secret unmap myproject --to /run/sshpod-secrets/files/config",
         "sshpod secret put myproject ./config --to /run/secrets/app",
         "sshpod secret rm myproject --to /run/secrets/app",
     ),

@@ -37,6 +37,7 @@ pub(crate) struct WorkspaceStatus {
 }
 
 pub(crate) struct Status {
+    pub(crate) secret_mappings: Vec<crate::config::SecretMapping>,
     pub(crate) secrets: Option<podman::secrets::Inventory>,
     pub(crate) identity: SessionIdentity,
     pub(crate) agent_mount: Option<bool>,
@@ -184,6 +185,7 @@ pub(crate) fn status(
         (start <= now).then(|| (now - start).as_secs())
     });
     Ok(Status {
+        secret_mappings: binding.secret_mappings.clone(),
         secrets,
         started_at,
         uptime_seconds,

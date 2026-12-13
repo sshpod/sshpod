@@ -113,6 +113,57 @@ impl std::fmt::Debug for CheckoutToken {
     }
 }
 
+/// Only paths belong in the operator's configuration. Never resolve a
+/// relative client path against the working directory of a later invocation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SecretMapping {
+    pub(crate) client: PathBuf,
+    pub(crate) to: String,
+}
+
+impl SecretMapping {
+    pub(crate) fn name(to: &str) -> Result<&str> {
+        use crate::file_manifest::{MAPPED, basename};
+        to.strip_prefix(MAPPED)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .filter(|name| basename(name))
+            .with_context(|| format!("use --to {MAPPED}/<name> with a single portable filename"))
+    }
+
+    fn validate_all(mappings: &[Self]) -> Result<()> {
+        ensure!(
+            mappings.len() <= crate::file_manifest::MAX_FILES,
+            "at most 64 secret mappings per target"
+        );
+        let mut names = std::collections::HashSet::new();
+        for mapping in mappings {
+            ensure!(
+                names.insert(Self::name(&mapping.to)?),
+                "duplicate secret mapping destination"
+            );
+            let path = &mapping.client;
+            ensure!(
+                path.is_absolute()
+                    && path
+                        .to_str()
+                        .is_some_and(|s| !s.chars().any(char::is_control)
+                            && !s.ends_with('/')
+                            && !s.ends_with("/."))
+                    && !path
+                        .components()
+                        .any(|part| part == std::path::Component::ParentDir)
+                    && path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(crate::file_manifest::basename),
+                "use an absolute client file path without traversal and with a portable basename"
+            );
+        }
+        Ok(())
+    }
+}
+
 /// Source used for a workspace on one provider.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -128,6 +179,8 @@ pub(crate) struct WorkspaceTarget {
     // Cleanup inventory, never authority to attach a session.
     #[serde(skip)]
     pub(crate) agent_generations: Vec<AgentGeneration>,
+    #[serde(skip)]
+    pub(crate) secret_mappings: Vec<SecretMapping>,
     pub(crate) source: String,
     #[serde(default, rename = "gitRef", skip_serializing)]
     pub(crate) git_ref: Option<String>,
@@ -444,6 +497,9 @@ impl Config {
                     "workspace {name:?} has invalid Compose state on provider {provider:?}"
                 );
                 target.validate_recorded_names(name, provider)?;
+                SecretMapping::validate_all(&target.secret_mappings).with_context(|| {
+                    format!("invalid secret mappings for {name:?} on {provider:?}")
+                })?;
                 if let Some(rebuild) = &target.rebuild {
                     let valid_id =
                         |id: &str| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit());

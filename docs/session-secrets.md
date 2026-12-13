@@ -5,9 +5,67 @@ workspace until you replace them, remove them, or stop the container. This
 works with local and SSH providers running native Linux Podman. Podman remote
 mode, including a provider configured with `CONTAINER_HOST`, is unsupported.
 
+## Automatic mappings
+
+On a trusted image or Dockerfile target, save client paths in your own sshpod
+config. Only this config can request files. Repository `secrets` metadata
+remains inert. Compose users should use manual delivery below.
+
+```sh
+sshpod secret map demo ~/.kube/config --to /run/sshpod-secrets/files/kubeconfig --provider vm
+sshpod secret maps demo --provider vm
+sshpod rebuild demo --provider vm
+sshpod status demo --secrets --provider vm
+sshpod secret unmap demo --to /run/sshpod-secrets/files/kubeconfig --provider vm
+sshpod up demo --provider vm
+```
+
+`map`, `maps` and `unmap` operate offline on an existing workspace binding.
+They never start a container or transfer file contents. `map` checks the
+client files and saves absolute paths. Repeating an identical mapping or
+removing an absent one is safe. Unmap before changing a destination's source.
+Alternatively, edit `targetOptions` in `config.yaml` under the workspace and
+provider names. Use absolute client paths, without shell expansion:
+
+```yaml
+targetOptions:
+  demo:
+    vm:
+      secretMappings:
+        - client: /home/me/.kube/config
+          to: /run/sshpod-secrets/files/kubeconfig
+```
+
+Use a unique filename directly under `/run/sshpod-secrets/files/`. The
+`put` limits and naming rules below apply, except that destination names
+replace client basenames. At creation sshpod reserves `/run/sshpod-secrets`
+and adds a mode 0700 tmpfs owned by the session user when mappings exist.
+For an explicit session user, sshpod runs `chmod` and `chown` as container
+root on the verified mount root only. This step receives no file data.
+The session user performs all staging, publication and removal.
+Keep workspace folders and mounts clear of it and its `/var/run` alias.
+Rebuild once if the container lacks the mount or its session user changed.
+Preserve work in the writable layer before rebuilding.
+
+Every `up` (even when running), `ssh --start` and `rebuild` stages all files
+and swaps one `files` link before container lifecycle commands or dotfiles.
+Failure blocks hooks. The provider's `initializeCommand` and the container
+entrypoint run earlier and cannot rely on the files. A removed mapping
+disappears at the next successful reconciliation; removing the last mapping
+removes the managed link then. Use `down` to clear tmpfs immediately.
+If you edit mappings in `config.yaml` during startup or rebuild, delivery
+may use the earlier snapshot, but the next start applies your edits.
+After a restart outside sshpod the files are missing until the next sshpod
+startup. Plain `ssh` and `exec` do not refresh files.
+
+Published files are mode 0400 and their containing directory is mode 0500.
+These permissions restrict access, **not immutability**: the mount remains
+writable and the session user can change permissions or copy the data.
+The security limits below apply to every delivery.
+
 ## Prepare the workspace
 
-Give the session user a private, writable tmpfs. For image and Dockerfile
+For manual `put`, give the session user a private, writable tmpfs. For image and Dockerfile
 workspaces, include this mount in `devcontainer.json` before creation.
 
 ```json
@@ -137,8 +195,8 @@ visible. The next successful put or removal reclaims the old generation.
 Use only a trusted provider and trusted workspace. sshpod checks both the
 Podman tmpfs record and the container's covering mount, then verifies each
 open destination's mount ID before sending bytes. There is no disk fallback.
-The session user creates private directories with mode 0700 and files with
-mode 0600. File bytes travel through non-terminal stdin pipes directly into
+For manual puts the session user creates private directories with mode 0700
+and files with mode 0600. File bytes travel through non-terminal stdin pipes directly into
 tmpfs. sshpod keeps them out of arguments, environment variables, provider
 temporary files, workspace records and diagnostics. Treat paths, filenames,
 sizes and timing as visible metadata.

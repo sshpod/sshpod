@@ -139,9 +139,18 @@ type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Mode {
     Put,
+    Mapped,
+    Owner,
     Remove,
     Status,
     File,
+}
+
+// A legacy manual destination can have exactly the same path as a mapped set.
+#[derive(Clone, Copy)]
+pub(crate) enum Destination<'a> {
+    Manual(&'a str),
+    Mapped,
 }
 
 pub(crate) struct Session<'a> {
@@ -160,7 +169,9 @@ impl<'a> Session<'a> {
 
     fn args(&self, mode: Mode) -> Vec<String> {
         let mut args = vec!["exec".into(), "-i".into(), "--detach-keys=".into()];
-        if let Some(user) = self.user {
+        if mode == Mode::Owner {
+            args.extend(["--user".into(), "0:0".into()]);
+        } else if let Some(user) = self.user {
             args.extend(["--user".into(), user.into()]);
         }
         args.extend([
@@ -171,6 +182,8 @@ impl<'a> Session<'a> {
             "sh".into(),
             match mode {
                 Mode::Put => "put",
+                Mode::Mapped => "mapped",
+                Mode::Owner => "owner",
                 Mode::Remove => "rm",
                 Mode::Status => "status",
                 Mode::File => "file",
@@ -258,9 +271,31 @@ impl<'a> Session<'a> {
             .private_conversation(&self.executor.provider().podman(), args)?)
     }
 
+    /// Podman's U option follows the process user, not an explicit session
+    /// override. Give only the verified mount root to the latter. This
+    /// process receives a mount ID, never a manifest or file contents.
+    pub(crate) fn prepare_owner(&self, recorded: &[String], deadline: Deadline<'_>) -> Result<()> {
+        use crate::file_manifest::{MAPPED, MOUNT};
+        if self.user.is_none() {
+            return Ok(());
+        }
+        let mut args = self.args(Mode::Owner);
+        args.push(MAPPED.into());
+        let mut control = self.start(&args)?;
+        let mount = evidence(&mut control, Destination::Mapped, recorded, deadline)?;
+        if mount.path != MOUNT {
+            return Err(Error::Storage);
+        }
+        control.write(format!("{MOUNT} {}\n", mount.id).as_bytes(), deadline)?;
+        if !control.complete(deadline)?.success() {
+            return Err(Error::Inaccessible);
+        }
+        Ok(())
+    }
+
     pub(crate) fn change(
         &self,
-        target: &str,
+        destination: Destination<'_>,
         nonce: &str,
         files: Option<&[Payload]>,
         recorded: &[String],
@@ -269,14 +304,15 @@ impl<'a> Session<'a> {
         if let Some(reason) = stopped(deadline) {
             return Err(reason);
         }
-        let mut args = self.args(if files.is_some() {
-            Mode::Put
-        } else {
-            Mode::Remove
-        });
+        let (target, mode) = match destination {
+            Destination::Manual(path) => (path, Mode::Put),
+            Destination::Mapped => (crate::file_manifest::MAPPED, Mode::Mapped),
+        };
+        let mode = if files.is_some() { mode } else { Mode::Remove };
+        let mut args = self.args(mode);
         args.push(target.into());
         let mut control = self.start(&args)?;
-        let mount = evidence(&mut control, target, recorded, deadline).map_err(|error| {
+        let mount = evidence(&mut control, destination, recorded, deadline).map_err(|error| {
             // Before the manifest, a stalled peer cannot own a lock or stage.
             if let Some(reason) = stopped(deadline) {
                 control.terminate();
@@ -309,6 +345,9 @@ impl<'a> Session<'a> {
         for file in files {
             let mut args = self.args(Mode::File);
             args.extend([directory.clone(), file.name.clone(), mount.id.to_string()]);
+            if mode == Mode::Mapped {
+                args.push("400".into());
+            }
             let result = self
                 .start(&args)
                 .and_then(|mut writer| Ok(writer.binary("ready", &file.bytes, deadline)?));
@@ -331,7 +370,7 @@ impl<'a> Session<'a> {
 
 fn evidence(
     control: &mut Conversation,
-    target: &str,
+    destination: Destination<'_>,
     recorded: &[String],
     deadline: Deadline<'_>,
 ) -> Result<Mount> {
@@ -339,7 +378,10 @@ fn evidence(
     let Some(physical) = header.strip_prefix("mounts-v1 ") else {
         return Err(failure(&header));
     };
-    let (parent, _) = target.rsplit_once('/').ok_or(Error::Storage)?;
+    let parent = match destination {
+        Destination::Manual(path) => path.rsplit_once('/').ok_or(Error::Storage)?.0,
+        Destination::Mapped => crate::file_manifest::MOUNT,
+    };
     if parent != physical {
         return Err(Error::Storage);
     }
@@ -361,7 +403,12 @@ fn evidence(
         lines.push_str(&line);
         lines.push('\n');
     }
-    protocol::verify(parent, &lines, recorded)
+    protocol::verify(
+        parent,
+        &lines,
+        recorded,
+        matches!(destination, Destination::Mapped),
+    )
 }
 
 fn stopped(deadline: Deadline<'_>) -> Option<Error> {
