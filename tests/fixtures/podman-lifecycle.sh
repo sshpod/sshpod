@@ -21,6 +21,10 @@ case "$1" in
                 test -f state ;;
             inspect)
                 test -f state || exit 125
+                if [ "$4" = '{{json .Config.Env}}' ]; then
+                    test "$5" = "$CID"
+                    exec cat container-env.json
+                fi
                 case "$4" in *NetworkMode*)
                     test "$5" = "$CID"
                     printf '%s' "${RUNTIME_RESULT:-}"

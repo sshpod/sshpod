@@ -1,6 +1,9 @@
 use super::*;
 use anyhow::{Result, ensure};
 
+#[path = "feature_build.rs"]
+mod feature_build;
+
 /// Removes the Compose project if an assertion fails before `delete`.
 struct Workspace<'a> {
     fixture: &'a Cleanup,

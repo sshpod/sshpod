@@ -243,6 +243,100 @@ fn probed_values_reach_hooks_and_local_sessions_below_remote_env_and_session_ove
 }
 
 #[test]
+fn remote_path_extends_the_inspected_container_path_in_exec_and_ssh() -> Result<()> {
+    for provider in ["local", "remote"] {
+        let f = fixture(
+            LIFECYCLE,
+            &json!({
+                "image":"alpine",
+                "remoteEnv":{"PATH":"${containerEnv:PATH}:/extra/bin"}
+            }),
+        )?;
+        fs::write(
+            f.0.join("container-env.json"),
+            r#"["OTHER_PATH=/wrong","PATH=/base/bin:/usr/bin:/bin"]"#,
+        )?;
+        // Explicit remoteEnv wins even when the probe returns another PATH.
+        fs::write(f.0.join("user-env-probe"), PROFILE)?;
+        success(&mut command(&f, provider, "up"))?;
+        let exec =
+            success(command(&f, provider, "exec").args(["--", "/bin/sh", "-c", "echo \"$PATH\""]))?;
+        let ssh = with_input(
+            &mut command(&f, provider, "ssh"),
+            b"echo \"$PATH\"\n".to_vec(),
+        )?;
+        for output in [exec, ssh] {
+            ensure!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                output.stdout, b"/base/bin:/usr/bin:/bin:/extra/bin\n",
+                "{provider}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn profile_only_command_runs_in_local_exec_and_both_ssh_shells() -> Result<()> {
+    for provider in ["local", "remote"] {
+        let f = fixture(
+            LIFECYCLE,
+            &json!({
+                "image":"alpine","remoteUser":"dev","updateRemoteUserUID":false,
+                "userEnvProbe":"loginInteractiveShell"
+            }),
+        )?;
+        let bin = f.0.join("profile-bin");
+        fs::create_dir(&bin)?;
+        script(
+            &bin.join("profile-only"),
+            "#!/bin/sh\necho \"found by $FIXTURE_USER\"\n",
+        )?;
+        fs::write(
+            f.0.join("session-login"),
+            "export PATH=\"$HOME/profile-bin:$PATH\"\n",
+        )?;
+        fs::write(
+            f.0.join("user-env-probe"),
+            r#". "$HOME/session-login"
+printf 'SSHPOD_USER_ENV_BEGIN\000PATH=%s\000SSHPOD_USER_ENV_END\000' "$PATH"
+"#,
+        )?;
+        success(&mut command(&f, provider, "up"))?;
+        let exec = command(&f, provider, "exec")
+            .args(["--", "profile-only"])
+            .output()?;
+        if provider == "local" {
+            ensure!(
+                exec.status.success(),
+                "{}",
+                String::from_utf8_lossy(&exec.stderr)
+            );
+            assert_eq!(exec.stdout, b"found by dev\n");
+        } else {
+            // Direct exec on an SSH provider deliberately skips the probe.
+            assert_eq!(exec.status.code(), Some(127));
+            assert_eq!(probes(&f), 0);
+        }
+        let shell = with_input(
+            &mut command(&f, provider, "ssh"),
+            b"profile-only\n".to_vec(),
+        )?;
+        ensure!(
+            shell.status.success(),
+            "{}",
+            String::from_utf8_lossy(&shell.stderr)
+        );
+        assert_eq!(shell.stdout, b"found by dev\n", "{provider}");
+    }
+    Ok(())
+}
+
+#[test]
 fn ssh_start_shares_one_probe_and_starts_the_ssh_shell_in_the_probe_mode() -> Result<()> {
     for (provider, shell_tail) in [("local", "\nsh\n"), ("remote", "\nsh\n-l\n-i\n")] {
         let f = fixture(

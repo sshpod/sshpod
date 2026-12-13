@@ -368,6 +368,24 @@ fn unsupported_or_unattributable_feature_metadata_fails_before_creation() -> Res
 }
 
 #[test]
+fn truncated_feature_label_stops_creation_before_user_mapping() -> Result<()> {
+    let f = feature_fixture(&json!({"remoteUser":"dev"}), &json!([]))?;
+    let label = format!(
+        r#"[{{"remoteUser":"base-user"}},{{"id":"{FEATURE}","customizations":{{"note":"Dev's guide"#
+    );
+    fs::write(
+        f.0.join("feature-inspection"),
+        json!([BUILT, label, "root"]).to_string(),
+    )?;
+    let stderr = failed(run(&f, "local", "up", &[])?)?;
+    assert!(
+        stderr.contains("invalid JSON in Feature image devcontainer.metadata"),
+        "{stderr}"
+    );
+    created_nothing(&f)
+}
+
+#[test]
 fn final_configuration_entry_stays_inert() -> Result<()> {
     for provider in ["local", "remote"] {
         let f = feature_fixture(

@@ -162,6 +162,52 @@ fn all_container_transports_fail_before_inspect_pull_or_build() -> Result<()> {
 }
 
 #[test]
+fn quoted_feature_metadata_preserves_session_user_and_overrides_across_up() -> Result<()> {
+    let f = fixture()?;
+    let mut config = configuration(&f)?;
+    set(&mut config, "remoteUser", json!("dev"))?;
+    configure(&f, &config)?;
+    let note = "Dev's \"guide\" at C:\\docs\ncafé";
+    let feature = json!({"id":FEATURE,"customizations":{"example":{"note":note}}});
+    let selectors = json!({"containerUser":"root","remoteUser":"dev"});
+    installed(&f, &[feature, selectors])?;
+
+    for restart in [false, false, true] {
+        if restart {
+            succeeded(workspace_command(&f, "local", "down", &[])?)?;
+        }
+        succeeded(workspace_command(&f, "local", "up", &[])?)?;
+        let overlay: Value = serde_json::from_slice(&fs::read(f.0.join("compose-override"))?)?;
+        assert_eq!(
+            overlay.pointer("/services/app/environment/COST"),
+            Some(&json!("$$42"))
+        );
+        fs::write(f.0.join("compose-exec-args"), "")?;
+        succeeded(workspace_command(&f, "local", "exec", &["--", "true"])?)?;
+        let args = fs::read_to_string(f.0.join("compose-exec-args"))?;
+        assert!(args.contains("\n--user\ndev\n"), "{args}");
+    }
+    Ok(())
+}
+
+#[test]
+fn truncated_feature_label_stops_compose_before_startup() -> Result<()> {
+    let f = fixture()?;
+    let mut config = configuration(&f)?;
+    set(&mut config, "remoteUser", json!("dev"))?;
+    configure(&f, &config)?;
+    let label = format!(r#"[{{"id":"{FEATURE}","customizations":{{"note":"Dev's guide"#);
+    fs::write(
+        f.0.join("feature-inspection"),
+        json!([BUILT, label, "root"]).to_string(),
+    )?;
+    denied(
+        &f,
+        "malformed devcontainer.metadata in Compose Feature image",
+    )
+}
+
+#[test]
 fn explicit_installation_selectors_override_inherited_metadata_and_image_groups() -> Result<()> {
     for (compose_user, explicit, expected) in [
         (None, None, "1234"),
