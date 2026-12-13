@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -180,10 +181,17 @@ ForceCommand {wrapper}
     else:
         config_path = repo / ".devcontainer.json"
         project_config = {"image": "docker.io/library/alpine:latest"}
+    destination = "/run/sshpod-secrets/files/token"
     project_config.update({
         "onCreateCommand": (
             "cp gitconfig.fixture ~/.gitconfig && "
             "printenv SSHPOD_WORKSPACE_ID > /tmp/sshpod-workspace-id"
+        ),
+        # Neither the initial clone nor the local forwarding target has a mapping.
+        "postCreateCommand": (
+            f'if [ "$SIDE" = provider ] && [ -e {destination} ]; then '
+            f'test "$(stat -c %a {destination})" = 400 && '
+            f'sha256sum {destination} > "$HOME/.fixture-secret-sha256"; fi'
         ),
         "workspaceFolder": "/project",
         "shutdownAction": "none",
@@ -206,7 +214,8 @@ ForceCommand {wrapper}
     ok("git", "add", ".")
     ok("git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
        "commit", "--no-gpg-sign", "-qm", "Create fixture")
-    ok("git", "remote", "add", "origin", f"git://127.0.0.1:{git_port}/project")
+    origin = f"git://127.0.0.1:{git_port}/project"
+    ok("git", "remote", "add", "origin", origin)
     assert not workspace_containers(workspace, "sandbox")
     with server(["git", "daemon", "--listen=127.0.0.1", f"--port={git_port}",
                  "--export-all", f"--base-path={root}", str(repo)], git_port), \
@@ -219,7 +228,17 @@ ForceCommand {wrapper}
             checks = json.loads(untrusted.stdout)["checks"]
             assert any(row["check"] == "SSH connection" and row["status"] == "fail" for row in checks), checks
             assert not (root / "known_hosts").exists()
+            # Let the first up create the binding and earn the clone's purge receipt.
             ok(binary, "up", workspace, "--provider", "sandbox", timeout=1200 if rust else 90)
+            secret = home / "client-token"
+            secret.touch(mode=0o600)
+            initial_token = uuid.uuid4().hex.encode()
+            secret.write_bytes(initial_token)
+            ok(binary, "secret", "map", workspace, secret, "--to", destination, "--provider", "sandbox")
+            mappings = ok(binary, "secret", "maps", workspace, "--provider", "sandbox")
+            assert mappings == f"{secret} -> {destination}\n".encode()
+            # The existing container needs a rebuild to mount the secret tmpfs.
+            ok(binary, "rebuild", workspace, "--provider", "sandbox", timeout=1200 if rust else 90)
             entry, = workspace_containers(workspace, "sandbox")
             container = entry["Name"]
             report = json.loads(ok(binary, "doctor", "--provider", "sandbox", "--output", "json"))
@@ -238,6 +257,8 @@ ForceCommand {wrapper}
             assert ok(binary, "exec", workspace, "--", "printenv", "SSHPOD") == b"true\n"
             hook_workspace = ok(binary, "exec", workspace, "--", "cat", "/tmp/sshpod-workspace-id")
             assert hook_workspace.decode().strip() == workspace
+            hook_digest = ok(binary, "exec", workspace, "--", "sh", "-c", "cat ~/.fixture-secret-sha256")
+            assert hook_digest.split()[0] == hashlib.sha256(initial_token).hexdigest().encode()
             if rust:
                 ok(binary, "exec", workspace, "--", "cargo", "build", "--offline")
                 assert ok(binary, "exec", workspace, "--", "cargo", "run", "--offline", "--quiet") == b"Hello from sshpod\n"
@@ -251,6 +272,11 @@ ForceCommand {wrapper}
             status_args = (binary, "status", workspace, "--output", "json")
             before = json.loads(ok(*status_args))
             assert before["container"] == container and before["started_at"], before
+            rotated_token = uuid.uuid4().hex.encode()
+            secret.write_bytes(rotated_token)
+            ok(binary, "up", workspace, "--provider", "sandbox")
+            rotated = ok(binary, "exec", workspace, "--", "sha256sum", destination)
+            assert rotated.split()[0] == hashlib.sha256(rotated_token).hexdigest().encode()
             disconnect_client([binary, "ssh", workspace], repo, env)
             tty_shell([binary, "ssh", workspace, "--start"], repo, env)
             reconnected = json.loads(ok(*status_args))
@@ -284,10 +310,33 @@ ForceCommand {wrapper}
             if forward:
                 from forwarding import exercise_both
                 exercise_both(binary, workspace, cid, repo, env, service_port, rust)
+            keys: list[str] = []
+            for line in (home / ".config/sshpod/config.yaml").read_text().splitlines():
+                field = line.lstrip()
+                depth = (len(line) - len(field)) // 2
+                key, _, value = field.partition(":")
+                keys[depth:] = [key]
+                if keys == ["targetOptions", workspace, "sandbox", "checkout"]:
+                    leaf = value.strip().strip("'\"")
+                    break
+            else:
+                raise AssertionError(f"Missing sandbox checkout for {workspace}")
+            checkout = remote / ".local/share/sshpod/workspaces" / leaf
+            assert (checkout / "reconnect-marker").read_bytes() == b"checkout-saved\n"
+            sibling = checkout.parent / "keep"
+            sibling.mkdir()
+            (sibling / "marker").write_bytes(b"outside checkout\n")
+            (checkout / "outside-link").symlink_to(sibling)
+            # The reconnect marker and other untracked fixture files need Git consent.
+            ok(binary, "delete", workspace, "--provider", "sandbox", "--purge", "--force",
+               stdin=sp.DEVNULL, start_new_session=True)
+            assert sp.run(["podman", "container", "exists", container]).returncode == 1
+            assert not checkout.exists()
+            assert (sibling / "marker").read_bytes() == b"outside checkout\n"
+            assert (repo / "gitconfig.fixture").read_bytes() == gitconfig
             assert (home / ".gitconfig").read_bytes() == client_git
             assert (remote / ".gitconfig").read_bytes() == server_git
-            ok(binary, "delete", workspace, "--provider", "sandbox")
-            assert sp.run(["podman", "container", "exists", container]).returncode == 1
+            assert sp.run(["podman", "volume", "exists", workspace]).returncode == 0
             assert b"Startup completed" in ok(binary, "logs", workspace, "--provider", "sandbox")
         finally:
             # Up can fail after creation. Only clean verified fixture IDs.
@@ -310,4 +359,5 @@ if __name__ == "__main__":
         test(str(args.binary.resolve()), Path(temp), args.rust, args.forward, args.require_arm64)
     if args.forward:
         print("Passed local and OpenSSH TCP forwarding, port conflicts, binary streams and foreground cleanup")
-    print("Passed loopback OpenSSH", "clone,", "terminal reconnect, streams, Git configuration and stop/start persistence")
+    print("Passed loopback OpenSSH clone, secret mapping and rotation, terminal reconnect,",
+          "streams, Git configuration, stop/start persistence and checkout purge")
