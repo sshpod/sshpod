@@ -6,6 +6,8 @@ may be combined or rewritten as the prototype evolves.
 
 ## Unreleased
 
+- Show usage examples in each command's `--help`.
+
 - Add per-session `--git-identity` to `ssh`, `ssh --start`, and `exec`.
   Client global identity fills fields missing in the workspace folder at
   session start. Injected fields override later edits and identities in

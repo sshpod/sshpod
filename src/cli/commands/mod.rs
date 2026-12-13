@@ -1,5 +1,7 @@
 //! Define command arguments, validation, and help text.
 
+mod examples;
+
 use clap::{
     Arg, ArgAction, ColorChoice, Command,
     builder::styling::{AnsiColor, Effects, Style, Styles},
@@ -77,13 +79,14 @@ pub fn new() -> Command {
         .subcommand(Command::new("doctor").about(
             "Check local Podman or a configured provider",
         ).arg(output_format()).arg(provider_name()))
+        .mut_subcommands(examples::attach)
 }
 
 fn session_environment(command: Command) -> Command {
     command
         .arg(Arg::new("git-identity").long("git-identity").action(ArgAction::SetTrue)
             .help("Fill missing workspace Git identity from client global settings for this session")
-            .long_help("Send missing user.name and user.email from client global Git settings to the provider for this session. The workspace-folder check runs once after attach hooks. Injected values override later edits and nested repositories. Existing Git environment configuration can conflict. SSH providers expose injected values in process arguments. sshpod never writes Git configuration. Editor and sshd sessions are excluded."))
+            .long_help("Supply the client's Git user.name and user.email for this session when the workspace does not configure them; sshpod never writes Git configuration. See https://www.sshpod.com/openssh#git-identity-for-ssh-and-exec"))
         .arg(
             Arg::new("env")
                 .long("env")
