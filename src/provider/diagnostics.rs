@@ -2,12 +2,12 @@ use std::{
     fs::File,
     io::{self, PipeReader, Read, Write},
     os::fd::{AsFd, OwnedFd},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use super::private_file::Inherited;
@@ -23,6 +23,8 @@ const IDLE_TIMEOUT: Timespec = Timespec {
 pub(super) enum Stdout {
     Diagnostics,
     Result,
+    /// A result of at most this many bytes; more output fails.
+    Limited(usize),
 }
 
 /// What a provider command receives besides its arguments.
@@ -55,7 +57,7 @@ pub(super) fn output(
         let drain = thread::Builder::new()
             .spawn_scoped(scope, move || relay(reader, finished))
             .context("start provisioning diagnostics reader")?;
-        let output = run(&mut command, input);
+        let output = run(&mut command, input, stdout);
         drop(command);
         finished.store(true, Ordering::Relaxed);
         let tail = drain
@@ -65,7 +67,7 @@ pub(super) fn output(
     })
 }
 
-fn run(command: &mut Command, input: Input<'_>) -> Result<Output> {
+fn run(command: &mut Command, input: Input<'_>, stdout: Stdout) -> Result<Output> {
     if matches!(input, Input::Bytes(_)) {
         command.stdin(Stdio::piped());
     }
@@ -86,14 +88,39 @@ fn run(command: &mut Command, input: Input<'_>) -> Result<Output> {
             .and_then(|mut stdin| stdin.write_all(bytes).context("send command input")),
         None => Ok(()),
     };
-    let output = child
-        .wait_with_output()
-        .context("wait for provider command")?;
+    let output = match stdout {
+        Stdout::Limited(limit) => limited(child, limit)?,
+        Stdout::Diagnostics | Stdout::Result => child
+            .wait_with_output()
+            .context("wait for provider command")?,
+    };
     // A failing process can close stdin before reporting its own error.
     if output.status.success() {
         written?;
     }
     Ok(output)
+}
+
+fn limited(mut child: Child, limit: usize) -> Result<Output> {
+    let mut stdout = Vec::new();
+    child
+        .stdout
+        .take()
+        .context("missing provider command output")?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut stdout)
+        .context("read provider command output")?;
+    if stdout.len() > limit {
+        // The result is already invalid; stopping the command is best effort.
+        let _killed = child.kill();
+        let _reaped = child.wait();
+        bail!("the command returned too much output (limit {limit} bytes)");
+    }
+    Ok(Output {
+        status: child.wait().context("wait for provider command")?,
+        stdout,
+        stderr: Vec::new(),
+    })
 }
 
 fn relay(mut reader: PipeReader, finished: &AtomicBool) -> String {

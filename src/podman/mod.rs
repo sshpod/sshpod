@@ -24,8 +24,8 @@ mod user_env;
 pub(crate) use account_probe::with_image_accounts;
 pub(crate) use build::{build_image, build_options, validate_cache_sources};
 pub(crate) use compose::{
-    ComposeModel, ComposeProject, compose_deadline, project_containers, remove_project,
-    stop_project,
+    ComposeModel, ComposeProject, ProjectRemoval, compose_deadline, project_containers,
+    remove_project, stop_project,
 };
 pub(crate) use environment_file::{
     assigned as assigned_environment, fits_private_file, warn_exposed,
@@ -42,7 +42,7 @@ pub(crate) use runtime_info::{FORMAT as RUNTIME_FORMAT, RuntimeInfo};
 pub(crate) use user_env::{CaptureFailure, ShellMode, capture as capture_user_environment};
 mod checkout_mount;
 mod inspect;
-pub(crate) use checkout_mount::checkout_mount;
+pub(crate) use checkout_mount::{PURGE_MOUNTS, checkout_mount};
 pub(crate) use commands::{
     InvalidCreatedId, LifecycleCommandFailed, SessionIo, exec_environment_fits, git_identity_probe,
     rename, session, session_uses_private_file,

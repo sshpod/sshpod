@@ -1,10 +1,13 @@
-# Called with the provider checkout parent as cwd and all inputs as arguments.
+# All inputs cross the provider boundary as separate arguments.
 set -eu
+record_ownership=${5:-}
+exec 8>&1 >&2
 umask 077
 key=$1
 repo=$2
 destination=$3
 reference=$4
+cd -P -- "${destination%/*}" || exit 1
 prefix=".sshpod-checkout-$key"
 # Large-file content is never fetched and Git never prompts. The protocol
 # allowlist is not exported: it applies to the submodule stage only, so the
@@ -24,6 +27,12 @@ if [ -L "$prefix.lock" ]; then
 fi
 exec 9>>"$prefix.lock"
 flock -n 9 || { printf '%s\n' 'Another sshpod clone is active for this checkout' >&2; exit 1; }
+for quarantine in .sshpod-owners/"$key".*.tree; do
+    if [ -e "$quarantine" ] || [ -L "$quarantine" ]; then
+        echo "Pending checkout purge; finish sshpod delete --purge before starting" >&2
+        exit 1
+    fi
+done
 if [ -e "$destination" ] || [ -L "$destination" ]; then
     printf '%s\n' 'Remote checkout destination became occupied; retry sshpod up' >&2
     exit 1
@@ -33,7 +42,19 @@ for abandoned in "$prefix".stage.*; do
         rm -r -- "$abandoned"
     fi
 done
+# Only a parent that no other account can write keeps the staging directory
+# from being replaced between its creation below and the descriptor opened on
+# it. Any other parent still gets a usable clone, never a receipt.
+private_parent=
+if [ "$record_ownership" = record ] && parent_mode=$(stat -c %a -- . 2>/dev/null) &&
+    [ "$((0$parent_mode & 18))" -eq 0 ]; then
+    private_parent=1
+fi
 staging=$(mktemp -d "$prefix.stage.XXXXXXXX")
+# Pin the private staging directory as created. A directory found at its name
+# later, or at the destination after publication, is not by itself evidence
+# that this invocation created it, so only this instance can earn a receipt.
+exec 7<"$staging"
 cleanup() {
     if [ -d "$staging" ]; then
         rm -r -- "$staging"
@@ -258,8 +279,94 @@ exec git -c core.hooksPath=/dev/null -c submodule.recurse=false -c submodule.act
     fi
     rm -r -- "$state"
 fi
+# Record the published tags so purge can tell whether a local tag was added
+# or moved without fetching. A provider without sha256sum records no receipt.
+tags=
+if [ "$record_ownership" = record ] &&
+    list=$(git_nohooks -C "$staging" for-each-ref --sort=refname --format='%(objectname) %(refname)' refs/tags); then
+    tags=$(printf '%s' "$list" | sha256sum 2>/dev/null) || tags=
+fi
 mv -nT -- "$staging" "$destination"
 if [ -e "$staging" ]; then
     printf '%s\n' 'Remote checkout destination became occupied; retry sshpod up' >&2
     exit 1
 fi
+
+# Ownership recording is optional. If this provider cannot establish every
+# invariant, the clone remains usable without acquiring deletion authority.
+# A caller may retain its one-use receipt only on fresh clone success, never
+# recover one by discovering a receipt beside an existing checkout.
+if [ "$record_ownership" != record ]; then exit 0; fi
+if [ -z "$private_parent" ]; then
+    printf '%s\n' 'Checkout ownership was not recorded because ~/.local/share/sshpod/workspaces on the provider is writable by group or others; run chmod go-w on it so later clones can be purged' >&2
+    exit 0
+fi
+# Do not make the subshell an `if` or `&&` condition: shells then disable
+# errexit inside it, which would let a failed identity check fall through.
+set +e
+(
+    set -eu
+    receipt=$(od -An -N16 -tx1 /dev/urandom | tr -d " \n")
+    case "$receipt" in *[!0123456789abcdef]*) exit 1 ;; esac
+    [ "${#receipt}" -eq 32 ]
+    case "$key" in *[!0123456789abcdef]*) exit 1 ;; esac
+    [ "${#key}" -eq 64 ]
+    parent=${destination%/*}
+    home=${parent%/.local/share/sshpod/workspaces}
+    [ -n "$home" ] && [ "$parent" = "$home/.local/share/sshpod/workspaces" ] || exit 1
+    cwd=$(pwd -P && printf .)
+    [ "${cwd%??}" = "$parent" ]
+    uid=$(id -u)
+    gid=$(id -g -- "$uid")
+    mount_id() {
+        awk '$1 == "mnt_id:" {print $2; found++} END {if (found != 1) exit 1}' "/proc/self/fdinfo/$1"
+    }
+    exec 6<"$home"
+    mount=$(mount_id 6)
+    parent_mode=$(stat -c %a -- "$parent")
+    [ "$((0$parent_mode & 18))" -eq 0 ]
+    for dir in "$home" "$home/.local" "$home/.local/share" "$home/.local/share/sshpod" "$parent" "$destination"; do
+        [ ! -L "$dir" ] && [ -d "$dir" ] || exit 1
+        exec 6<"$dir"
+        [ "$(mount_id 6)" = "$mount" ]
+        [ "$(stat -Lc %u -- /proc/self/fd/6)" = "$uid" ]
+        mode=$(stat -Lc %a -- /proc/self/fd/6)
+        [ "$((0$mode & 2))" -eq 0 ]
+        [ "$((0$mode & 16))" -eq 0 ] || [ "$(stat -Lc %g -- /proc/self/fd/6)" = "$gid" ]
+    done
+    [ /proc/self/fd/6 -ef /proc/self/fd/7 ]
+    owners=.sshpod-owners
+    if ! mkdir -m 700 -- "$owners" 2>/dev/null; then
+        [ -d "$owners" ] && [ ! -L "$owners" ] || exit 1
+    fi
+    exec 6<"$owners"
+    cd -P -- /proc/self/fd/6
+    [ "$(mount_id 6)" = "$mount" ] && [ "$(stat -c '%u:%a' .)" = "$uid:700" ] || exit 1
+    # Include birth time so immediate inode recycling cannot turn a new
+    # directory into the old checkout. A filesystem without it is ineligible.
+    born=$(LC_ALL=C TZ=UTC0 stat -Lc %w -- /proc/self/fd/7)
+    # GNU prints - and some other implementations ? when it is unknown.
+    case "$born" in [0-9]*) ;; *) exit 1 ;; esac
+    identity=$(stat -Lc '%d %i' -- /proc/self/fd/7)
+    tags=${tags%% *}
+    case "$tags" in *[!0123456789abcdef]*) exit 1 ;; esac
+    [ "${#tags}" -eq 64 ]
+    # Process arguments are visible to other accounts, so the receipt is
+    # never one, and private names carry only its digest.
+    digest=$(printf '%s' "$receipt" | sha256sum)
+    digest=${digest%% *}
+    case "$digest" in *[!0123456789abcdef]*) exit 1 ;; esac
+    [ "${#digest}" -eq 64 ]
+    record=$(mktemp -- .receipt.XXXXXXXX)
+    trap 'rm -f -- "$record"' EXIT
+    printf '%s\n' "$receipt" "$identity" "$born" "$tags" >"$record"
+    # No-replace publication: a truncated write or interrupted publication
+    # cannot expose a usable record. The file remains private outside Git.
+    ln -T -- "$record" "$key.$digest"
+    ln -fT -- "$record" "$key.current"
+    printf '%s\n' "$receipt" >&8
+) 2>/dev/null
+written=$?
+if [ "$written" -eq 0 ]; then exit 0; fi
+printf '%s\n' 'Checkout ownership could not be recorded; purge will keep this checkout' >&2
+exit 0

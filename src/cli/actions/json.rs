@@ -82,6 +82,7 @@ fn status(name: &str, provider: Option<&str>, secrets: bool) -> Result<Value> {
         SetupState::Complete => "complete",
         SetupState::PendingHooks => "pending-hooks",
         SetupState::InterruptedRebuild => "interrupted-rebuild",
+        SetupState::PendingPurge => "pending-purge",
     };
     let mut value = json!({
         "workspace": name,
@@ -95,6 +96,7 @@ fn status(name: &str, provider: Option<&str>, secrets: bool) -> Result<Value> {
         "subdir_error": state.subdir_error,
         "pending_hook": state.pending_hook.map(crate::config::Hook::name),
         "setup": setup,
+        "recovery": state.setup.recovery(name, &state.provider),
         "started_at": state.started_at.map(|time| time.to_string()),
         "uptime_seconds": state.uptime_seconds,
         "health": state.health,

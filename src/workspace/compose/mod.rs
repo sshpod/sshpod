@@ -222,17 +222,17 @@ pub(super) fn delete(
     executor: &Executor,
     current: Option<&podman::ManagedContainer>,
     state: &ComposeState,
-) -> Result<()> {
+) -> Result<podman::ProjectRemoval> {
     verify_project(current, state)?;
     executor.progress(format_args!("Removing the Compose services"));
-    podman::remove_project(executor, &state.project)?;
+    let mut removal = podman::remove_project(executor, &state.project)?;
     if state.feature_image.is_some() {
-        podman::remove_feature_tag(
+        removal.feature_tag = podman::remove_feature_tag(
             executor,
             &podman::feature_image_tag(&state.project, &state.fingerprint)?,
         )?;
     }
-    Ok(())
+    Ok(removal)
 }
 
 pub(super) fn verify_project(

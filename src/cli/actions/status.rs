@@ -207,16 +207,16 @@ fn format_uptime(seconds: i64) -> String {
 
 /// Include the selected provider so recovery works for workspaces with multiple targets.
 fn setup_hint(workspace: &str, status: &Status) -> Option<String> {
-    let provider = &status.provider;
-    match status.setup {
-        SetupState::Complete => None,
-        SetupState::PendingHooks => Some(format!(
-            "incomplete (run sshpod up {workspace} --provider {provider} to resume)"
-        )),
-        SetupState::InterruptedRebuild => Some(format!(
-            "interrupted (run sshpod rebuild {workspace} --provider {provider} to recover)"
-        )),
-    }
+    let command = status.setup.recovery(workspace, &status.provider)?;
+    Some(match status.setup {
+        SetupState::Complete | SetupState::PendingHooks => {
+            format!("incomplete (run {command} to resume)")
+        }
+        SetupState::InterruptedRebuild => format!("interrupted (run {command} to recover)"),
+        SetupState::PendingPurge => {
+            format!("checkout purge pending (run {command} to finish it)")
+        }
+    })
 }
 
 fn table_row(field: &'static str, value: String) -> [Cell<'static>; 2] {

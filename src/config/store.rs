@@ -13,9 +13,12 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
+use crate::progress::{self, Level};
+
 use super::{
     lock::{self, Access, LockGuard},
-    model::Config,
+    model::{CheckoutToken, Config},
+    receipts,
 };
 
 const CONFIG_DIRECTORY: &str = "sshpod";
@@ -90,22 +93,103 @@ impl Store {
         self.load()
     }
 
+    /// A visible change from a prior invocation may have survived a failed
+    /// directory sync. Establish durability before relying on it for removal.
+    pub(crate) fn sync_directory(&self) -> Result<()> {
+        sync_parent(&self.path).context("could not sync the configuration directory")
+    }
+
     /// The only production write path. The configuration lock is held only
     /// while the fresh file is patched and replaced, never across prompts,
     /// Git, builds, hooks, or runtime commands.
     pub(crate) fn commit<T>(&self, change: impl FnOnce(&mut Config) -> Result<T>) -> Result<T> {
+        self.commit_with(change, Self::save)
+    }
+
+    pub(super) fn commit_with<T>(
+        &self,
+        change: impl FnOnce(&mut Config) -> Result<T>,
+        save: impl FnOnce(&Self, &Config) -> Result<()>,
+    ) -> Result<T> {
         let _lock = lock::configuration(self.directory()?)?;
         let mut config = self.load()?;
         let before = config.clone();
         let value = change(&mut config)?;
         if config != before {
-            self.save(&config)?;
+            save(self, &config)?;
         }
         Ok(value)
     }
 
     pub(super) fn save(&self, config: &Config) -> Result<()> {
-        config.save_to(&self.path)
+        // Callers may roll back on error. Once the rename succeeds the new
+        // configuration is visible, even if sync or receipt cleanup failed.
+        match config.save_to(&self.path) {
+            Err(error) if error.is::<UnsyncedSaveError>() || error.is::<ReceiptCleanupError>() => {
+                progress::emit(Level::Warn, format_args!("{error:#}"));
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    /// Keep a fresh clone's receipt for retries before the first binding
+    /// save starts. Leave a damaged receipts file untouched; the clone
+    /// simply earns no purge authority.
+    pub(crate) fn record_unsaved_receipt(
+        &self,
+        workspace: &str,
+        provider: &str,
+        token: &CheckoutToken,
+    ) -> Result<()> {
+        let _lock = lock::configuration(self.directory()?)?;
+        let path = receipts::path(&self.path);
+        let Ok(current) = receipts::read(&path) else {
+            return Ok(());
+        };
+        save_receipts(
+            &path,
+            &current,
+            &current.with_unsaved(workspace, provider, token),
+        )
+    }
+}
+
+/// The configuration was saved, but receipts it no longer needs could not be
+/// dropped from the private receipts file. The next save retries; a leftover
+/// receipt names no saved binding and grants nothing.
+#[derive(Debug)]
+pub(crate) struct ReceiptCleanupError(anyhow::Error);
+
+impl std::fmt::Display for ReceiptCleanupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("saved the configuration, but could not drop unused checkout receipts; the next configuration change retries")
+    }
+}
+
+impl std::error::Error for ReceiptCleanupError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        let source: &(dyn std::error::Error + 'static) = self.0.as_ref();
+        Some(source)
+    }
+}
+
+/// The configuration file was replaced, so the change is already visible,
+/// but syncing its directory failed and a crash could still undo it. The
+/// operation it recorded is done; repeating the command as typed could
+/// select a different target.
+#[derive(Debug)]
+pub(crate) struct UnsyncedSaveError(std::io::Error);
+
+impl std::fmt::Display for UnsyncedSaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("saved the configuration, but could not sync its directory, so a crash could undo the change")
+    }
+}
+
+impl std::error::Error for UnsyncedSaveError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
     }
 }
 
@@ -144,6 +228,7 @@ impl Config {
         )
         .with_context(|| format!("failed to parse sshpod config {}", path.display()))?;
         config.apply_target_options();
+        config.attach_receipts(receipts::read(&receipts::path(path)));
         config
             .validate()
             .with_context(|| format!("invalid sshpod config {}", path.display()))?;
@@ -178,35 +263,94 @@ impl Config {
         let mut contents = String::with_capacity(DOCUMENT_START.len() + body.len());
         contents.push_str(DOCUMENT_START);
         contents.push_str(&body);
-        // Exclusive creation prevents a stale file or symlink from redirecting
-        // the write. Sibling files keep the final rename on one filesystem.
-        for attempt in 0..128 {
-            let temporary = path.with_extension(format!("tmp.{}.{attempt}", std::process::id()));
-            let mut file = match fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&temporary)
-            {
-                Ok(file) => file,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e).context("create private temporary configuration"),
-            };
-            let result = file
-                .write_all(contents.as_bytes())
-                .and_then(|()| file.sync_all())
-                .and_then(|()| fs::rename(&temporary, path));
-            if result.is_err() {
-                // Best effort cleanup; preserve the original save failure.
-                let _cleanup = fs::remove_file(&temporary);
-            }
-            return result.with_context(|| format!("failed to save {}", path.display()));
-        }
-        bail!(
-            "cannot allocate a temporary configuration file in {}",
-            parent.display()
-        )
+        // A receipt is saved before the binding that names it and dropped only
+        // after that binding is gone, so a pending purge never loses its
+        // receipt. A crash in between leaves a receipt without a binding; it
+        // is ignored on load and dropped by the next save. A damaged file is
+        // left for its owner to restore; only a purge reports it. Receipts
+        // that could not be read when this configuration was loaded were
+        // never attached, so reconciling now would drop valid ones.
+        let receipts = receipts::path(path);
+        let current = match receipts::read(&receipts) {
+            Ok(current) if self.receipts.readable() => current,
+            _ => return save_configuration(path, &contents),
+        };
+        let update = receipts::Update::new(self, current);
+        save_receipts(&receipts, &update.current, &update.before)?;
+        save_configuration(path, &contents)?;
+        save_receipts(&receipts, &update.before, &update.after)
+            .map_err(|error| ReceiptCleanupError(error).into())
     }
+}
+
+/// Replace the configuration file. A failure once the new file is in place
+/// is an [`UnsyncedSaveError`], since the change is already visible.
+fn save_configuration(path: &Path, contents: &str) -> Result<()> {
+    replace_private(path, contents)?;
+    sync_parent(path).map_err(|error| UnsyncedSaveError(error).into())
+}
+
+fn save_receipts(
+    path: &Path,
+    current: &receipts::Document,
+    next: &receipts::Document,
+) -> Result<()> {
+    if current == next {
+        return Ok(());
+    }
+    match next.serialize()? {
+        Some(document) => write_private(path, &document),
+        None => fs::remove_file(path)
+            .and_then(|()| sync_parent(path))
+            .with_context(|| format!("failed to remove {}", path.display())),
+    }
+}
+
+fn sync_parent(path: &Path) -> std::io::Result<()> {
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    fs::File::open(parent)?.sync_all()
+}
+
+/// Durably replace `path` with a private file.
+fn write_private(path: &Path, contents: &str) -> Result<()> {
+    replace_private(path, contents)?;
+    sync_parent(path).with_context(|| format!("failed to save {}", path.display()))
+}
+
+/// Replace `path` with a private file whose contents are synced. The
+/// directory entry is synced separately.
+fn replace_private(path: &Path, contents: &str) -> Result<()> {
+    let parent = path
+        .parent()
+        .with_context(|| format!("configuration path {} has no parent", path.display()))?;
+    // Exclusive creation prevents a stale file or symlink from redirecting
+    // the write. Sibling files keep the final rename on one filesystem.
+    for attempt in 0..128 {
+        let temporary = path.with_extension(format!("tmp.{}.{attempt}", std::process::id()));
+        let mut file = match fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&temporary)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).context("create private temporary configuration"),
+        };
+        let result = file
+            .write_all(contents.as_bytes())
+            .and_then(|()| file.sync_all())
+            .and_then(|()| fs::rename(&temporary, path));
+        if result.is_err() {
+            // Best effort cleanup; preserve the original save failure.
+            let _cleanup = fs::remove_file(&temporary);
+        }
+        return result.with_context(|| format!("failed to save {}", path.display()));
+    }
+    bail!(
+        "cannot allocate a temporary configuration file in {}",
+        parent.display()
+    )
 }
 
 pub(super) fn config_path_from(

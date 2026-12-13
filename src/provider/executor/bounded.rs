@@ -1,14 +1,64 @@
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
+    os::fd::OwnedFd,
     process::{Output, Stdio},
     thread,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 
-use super::{CommandOutput, Executor, diagnostic};
+use super::{Bounded, CommandOutput, Executor, diagnostic};
+use crate::provider::diagnostics::{Input, Stdout};
 
 impl Executor {
+    /// Stream stderr live and return at most `limit` bytes of stdout; more
+    /// output fails. `input` goes to stdin and never to an argument vector.
+    pub(crate) fn run_limited(
+        &self,
+        program: &str,
+        args: &[String],
+        input: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<String> {
+        let input = input.map_or(Input::Null, Input::Bytes);
+        self.run_visible(None, program, args, Stdout::Limited(limit), input)
+    }
+
+    /// Like [`Executor::bounded_probe`], with `input` on stdin so private
+    /// values never appear in a local or remote argument vector.
+    pub(crate) fn bounded_probe_with_input(
+        &self,
+        program: &str,
+        args: &[String],
+        input: &[u8],
+        operation: &str,
+        limit: usize,
+        timeout: Duration,
+    ) -> Result<Bounded> {
+        let mut command = self.prompting_command(None, program, args, self.payload_prompts());
+        let (reader, mut writer) = io::pipe().context("open provider input pipe")?;
+        command.stdin(OwnedFd::from(reader));
+        thread::scope(|scope| {
+            // The probe kills the child at its deadline, which unblocks a
+            // writer whose reader never consumed the input.
+            let feeder = thread::Builder::new()
+                .name("sshpod-provider-input".into())
+                .spawn_scoped(scope, move || writer.write_all(input))
+                .context("start the provider input writer")?;
+            let outcome = self.bounded_command(command, operation, limit, timeout);
+            let written = feeder
+                .join()
+                .map_err(|_| anyhow::anyhow!("provider input writer terminated"))?;
+            let outcome = outcome?;
+            // A failing process can close stdin before reporting its own error.
+            if matches!(&outcome, Bounded::Completed(output) if output.status.success()) {
+                written.context("send provider input")?;
+            }
+            Ok(outcome)
+        })
+    }
+
     /// Path protocols must retain whitespace and reject invalid UTF-8 themselves.
     pub(crate) fn run_bytes(&self, program: &str, args: &[String]) -> Result<Vec<u8>> {
         self.run_bytes_with_limit(

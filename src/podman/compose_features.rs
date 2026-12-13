@@ -313,9 +313,10 @@ pub(crate) fn image_exists(executor: &Executor, reference: &str) -> Result<bool>
     }
 }
 
-pub(crate) fn remove_feature_tag(executor: &Executor, tag: &str) -> Result<()> {
+/// Remove the tag; whether it existed.
+pub(crate) fn remove_feature_tag(executor: &Executor, tag: &str) -> Result<bool> {
     if !image_exists(executor, tag).context(ComposeFeatureError::Tag)? {
-        return Ok(());
+        return Ok(false);
     }
     let status = executor.run_quiet_status(
         &executor.provider().podman(),
@@ -327,7 +328,7 @@ pub(crate) fn remove_feature_tag(executor: &Executor, tag: &str) -> Result<()> {
     if !status.success() {
         return Err(ComposeFeatureError::Tag.into());
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

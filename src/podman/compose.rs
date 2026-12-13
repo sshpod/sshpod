@@ -213,8 +213,18 @@ pub(crate) fn stop_project(executor: &Executor, project: &str) -> Result<()> {
     update_resources(executor, &["stop", "--ignore"], ids)
 }
 
-pub(crate) fn remove_project(executor: &Executor, project: &str) -> Result<()> {
+/// The project resources a teardown found and removed.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ProjectRemoval {
+    pub(crate) containers: usize,
+    pub(crate) networks: usize,
+    /// Whether the private Feature image tag existed and was removed.
+    pub(crate) feature_tag: bool,
+}
+
+pub(crate) fn remove_project(executor: &Executor, project: &str) -> Result<ProjectRemoval> {
     let ids = project_containers(executor, project, false)?;
+    let containers = ids.len();
     update_resources(executor, &["rm", "--force", "--ignore"], ids)?;
     let args = [
         "network".into(),
@@ -226,7 +236,13 @@ pub(crate) fn remove_project(executor: &Executor, project: &str) -> Result<()> {
     ];
     let output = executor.run(&executor.provider().podman(), &args)?;
     let names = output.lines().map(str::to_owned).collect::<Vec<_>>();
-    update_resources(executor, &["network", "rm"], names)
+    let networks = names.len();
+    update_resources(executor, &["network", "rm"], names)?;
+    Ok(ProjectRemoval {
+        containers,
+        networks,
+        feature_tag: false,
+    })
 }
 
 fn update_resources(executor: &Executor, action: &[&str], resources: Vec<String>) -> Result<()> {

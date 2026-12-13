@@ -47,6 +47,24 @@ impl<'a> Checkpoint<'a> {
         }
     }
 
+    /// New targets keep their existing approval and subdirectory commit points.
+    /// A fresh clone for an existing binding records ownership immediately;
+    /// for a new binding only the receipt is saved now, so a failure before
+    /// the binding save starts leaves it for the next `up` to present.
+    pub(super) fn record_checkout(&mut self, checkout: &super::source::Checkout) -> Result<()> {
+        if !checkout.record(self.target()?) {
+            return Ok(());
+        }
+        match (self.write, checkout.token()) {
+            (TargetWrite::Update, _) => self.commit(),
+            (TargetWrite::Insert, Some(token)) => {
+                self.store
+                    .record_unsaved_receipt(self.workspace, self.provider, token)
+            }
+            (TargetWrite::Insert, None) => Ok(()),
+        }
+    }
+
     /// Persist this target's entry; a new binding is inserted only once.
     pub(super) fn commit(&mut self) -> Result<()> {
         let saved =

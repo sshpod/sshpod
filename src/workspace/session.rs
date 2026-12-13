@@ -232,6 +232,7 @@ fn open_session(
     if !mode.relays() {
         target.agent = Policy::resolve(&settings, &target.provider_name, forward_agent);
     }
+    super::removal::require_idle(&settings, workspace, &target.provider_name)?;
     super::rebuild::require_idle(&settings, workspace, &target.provider_name)?;
     let mut executor = Executor::new(&target.provider_name, &target.provider);
     let mut user_environment = UserEnvCache::default();

@@ -185,7 +185,7 @@ impl FeaturePlan<'_> {
             (Err(build), Err(cleanup)) => Err(build.context(format!(
                 "removing temporary Feature tag also failed: {cleanup:#}"
             ))),
-            (Ok(image), Ok(())) => Ok(image),
+            (Ok(image), Ok(_)) => Ok(image),
             (Err(error), _) | (_, Err(error)) => Err(error),
         }
     }

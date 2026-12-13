@@ -36,6 +36,10 @@ case "$1 ${2-}" in
                 echo "$CID"
             fi
         fi
+        # A test can leave a stopped sibling service of the project.
+        if [ "$*" = "${*%status=running}" ] && test -f "$HOME/compose-sibling"; then
+            cat "$HOME/compose-sibling"
+        fi
         ;;
     'stop --ignore')
         test "$*" = "stop --ignore -- $CID"
@@ -43,12 +47,25 @@ case "$1 ${2-}" in
         echo stop >> "$HOME/compose-events"
         ;;
     'rm --force')
-        test "$*" = "rm --force --ignore -- $CID"
-        rm "$HOME/compose-state"
-        echo down >> "$HOME/compose-events"
+        test "$3 $4" = "--ignore --"
+        shift 4
+        for id do
+            if [ "$id" = "$CID" ]; then
+                rm "$HOME/compose-state"
+                echo down >> "$HOME/compose-events"
+            else
+                test "$id" = "$(cat "$HOME/compose-sibling")"
+                rm "$HOME/compose-sibling"
+            fi
+        done
         ;;
     'network ls')
         test "$*" = "network ls --filter label=com.docker.compose.project=$(cat "$HOME/compose-project") --format {{.Name}}"
+        if test -f "$HOME/compose-networks"; then cat "$HOME/compose-networks"; fi
+        ;;
+    'network rm')
+        test "$*" = "network rm -- $(cat "$HOME/compose-networks")"
+        rm "$HOME/compose-networks"
         ;;
     'compose --project-name')
         test "$#" -ge 6

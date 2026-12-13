@@ -59,6 +59,7 @@ impl std::error::Error for AmbiguousCheckout {}
 pub(super) struct Checkout {
     pub(super) root: CheckoutRoot,
     leaf: Option<String>,
+    token: Option<crate::config::CheckoutToken>,
 }
 
 impl Checkout {
@@ -66,17 +67,25 @@ impl Checkout {
         Self {
             root: CheckoutRoot::new(target.source.clone()),
             leaf: None,
+            token: None,
         }
     }
 
-    /// Store a newly resolved leaf in the binding; true when it changed.
+    pub(super) fn token(&self) -> Option<&crate::config::CheckoutToken> {
+        self.token.as_ref()
+    }
+
+    /// Record the resolved leaf and any new publication receipt.
     pub(super) fn record(&self, binding: &mut WorkspaceTarget) -> bool {
+        if let Some(token) = &self.token {
+            binding.checkout_token = Some(token.clone());
+        }
         match &self.leaf {
             Some(leaf) if binding.checkout.is_none() => {
                 binding.checkout = Some(leaf.clone());
                 true
             }
-            _ => false,
+            _ => self.token.is_some(),
         }
     }
 }
@@ -265,6 +274,7 @@ pub(super) fn resolve_checkout(
     Ok(Checkout {
         root: CheckoutRoot::new(format!("{home}/{CHECKOUT_PARENT}/{leaf}")),
         leaf: Some(leaf),
+        token: None,
     })
 }
 
@@ -363,7 +373,7 @@ pub(super) fn prepare_source(
     match target.provider {
         Provider::Local { .. } => Ok(Checkout::source(target)),
         Provider::Ssh { .. } if is_git_source(&target.source) => {
-            let checkout = resolve_checkout(executor, workspace, target)?;
+            let mut checkout = resolve_checkout(executor, workspace, target)?;
             let destination = checkout.root.as_str().to_owned();
             let parent = Path::new(&destination)
                 .parent()
@@ -421,19 +431,24 @@ pub(super) fn prepare_source(
                         );
                     }
                     check_checkout_ref(executor, &destination, target.git_ref.as_deref())?;
+                    // A rejected client never revokes the publisher's exclusivity.
+                    register_reuse(executor, workspace, target, &checkout, parent)?;
                 }
                 Some(1) => {
                     let key = hex_digest("", &Sha256::digest(&destination))?;
                     check_name_lengths(&destination, &key)?;
                     executor.progress(format_args!("Cloning the Git repository"));
-                    executor.run("mkdir", &["-p".into(), "--".into(), parent.to_owned()])?;
-                    clone_checkout(
+                    checkout.token = clone_checkout(
                         executor,
                         &target.source,
                         target.git_ref.as_deref(),
-                        parent,
                         &destination,
                         key,
+                        target.checkout.as_deref()
+                            == Some(&naming::hashed_checkout_leaf(
+                                workspace,
+                                &target.provider_name,
+                            )?),
                     )?;
                 }
                 _ => bail!(
@@ -452,6 +467,39 @@ pub(super) fn prepare_source(
             Ok(Checkout::source(target))
         }
     }
+}
+
+fn register_reuse(
+    executor: &Executor,
+    workspace: &str,
+    target: &ResolvedTarget,
+    checkout: &Checkout,
+    parent: &str,
+) -> Result<()> {
+    if let Some(leaf) = &checkout.leaf
+        && *leaf == naming::hashed_checkout_leaf(workspace, &target.provider_name)?
+    {
+        let token = target
+            .checkout_token
+            .as_ref()
+            .map_or("", crate::config::CheckoutToken::as_str);
+        executor.run_limited(
+            "/bin/sh",
+            &[
+                "-c".into(),
+                include_str!("source_reuse.sh").into(),
+                "sshpod-checkout-reuse".into(),
+                parent.into(),
+                hex_digest("", &Sha256::digest(checkout.root.as_str()))?,
+                leaf.clone(),
+                target.source.clone(),
+                target.git_ref.clone().unwrap_or_default(),
+            ],
+            Some(format!("{token}\n").as_bytes()),
+            0,
+        )?;
+    }
+    Ok(())
 }
 
 fn check_checkout_ref(
@@ -489,12 +537,21 @@ fn clone_checkout(
     executor: &Executor,
     source: &str,
     reference: Option<&str>,
-    parent: &str,
     destination: &str,
     key: String,
-) -> Result<()> {
-    executor.run_logged(
-        Some(parent),
+    record: bool,
+) -> Result<Option<crate::config::CheckoutToken>> {
+    // A new parent is private, which a clone needs to earn a receipt. An
+    // existing one keeps its mode.
+    let parent = Path::new(destination)
+        .parent()
+        .and_then(Path::to_str)
+        .context("invalid checkout path")?;
+    let mkdir = ["-p", "-m", "700", "--", parent].map(str::to_owned);
+    executor.run("mkdir", &mkdir)?;
+    // A receipt is 32 hexadecimal digits; a provider that sends more fails
+    // before anything is saved.
+    let receipt = executor.run_limited(
         "/bin/sh",
         &[
             "-c".into(),
@@ -504,8 +561,16 @@ fn clone_checkout(
             source.into(),
             destination.into(),
             reference.unwrap_or_default().into(),
+            if record { "record" } else { "" }.into(),
         ],
-    )
+        None,
+        64,
+    )?;
+    if receipt.is_empty() {
+        Ok(None)
+    } else {
+        crate::config::CheckoutToken::from_receipt(receipt).map(Some)
+    }
 }
 /// Fail rather than shorten a name: a truncated name could alias another checkout.
 fn check_name_lengths(destination: &str, key: &str) -> Result<()> {

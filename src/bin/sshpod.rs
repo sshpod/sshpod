@@ -26,10 +26,6 @@ fn main() -> Result<()> {
                 forward_agent,
             },
         ),
-        Action::Delete {
-            workspace,
-            provider,
-        } => cli::actions::delete::execute(&workspace, provider.as_deref()),
         Action::Pull {
             workspace,
             provider,
@@ -157,6 +153,18 @@ fn auxiliary_action(action: Action) -> Result<()> {
             Ok(())
         }
         Action::AgentRelay(path, private) => cli::actions::session::relay(&path, private),
+        Action::Delete {
+            purge,
+            force,
+            workspace,
+            provider,
+        } => {
+            if purge {
+                cli::actions::delete::purge(&workspace, provider.as_deref(), force)
+            } else {
+                cli::actions::delete::execute(&workspace, provider.as_deref())
+            }
+        }
         Action::Down {
             workspace,
             provider,

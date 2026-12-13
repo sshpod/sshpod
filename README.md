@@ -718,6 +718,24 @@ Bind-mounted files, the provider checkout, named volumes and other targets are
 preserved. If the managed container is already missing, delete clears the
 remaining target binding.
 
+Use `sshpod delete myproject --provider sandbox --purge` to irreversibly remove
+the entire standalone SSH checkout when sshpod has its creation receipt. Local
+sources, explicit remote paths, Compose and legacy checkouts, shared checkouts,
+and all volumes are kept. Dirty, unpublished or unverifiable work requires
+typing `yes` at the controlling terminal. With no terminal the operation aborts.
+`--purge --force` skips only that Git check and prompt. sshpod keeps trees with
+unreadable directories, special files, nested mounts or unusual Git layouts.
+It checks other client bindings and Podman resources, but cannot discover
+hand-made host bind mounts or external symlinks into the checkout.
+**Purge deletes the checkout directory like `rm -r`; do not point other tools into it.**
+
+If removal is interrupted, fix the reported cause and repeat the exact
+`delete --purge` command shown by `sshpod status`. Creation receipts are kept
+in the private `checkout-receipts.yaml` beside `config.yaml`. A clone earns
+one only when `~/.local/share/sshpod/workspaces` on the provider is not writable
+by group or others; sshpod creates it that way, and `chmod go-w` fixes an older one.
+See [checkout ownership and recovery](docs/workspace-identity.md#checkout-ownership-and-recovery).
+
 ### Session secrets
 
 Publish client files to a running local or SSH workspace. Give the session
@@ -822,7 +840,7 @@ sshpod up <workspace> [--provider <name>] [--config <path>] [--repo <url>] [--re
 sshpod up <git-url> [--provider <name>] [--config <path>] [--name <workspace>] [--ref <ref>] [--subdir <path>]
 sshpod down <workspace> [--provider <name>]
 sshpod rebuild <workspace> [--provider <name>]
-sshpod delete <workspace> [--provider <name>]
+sshpod delete <workspace> [--provider <name>] [--purge [--force]]
 sshpod status <workspace> [--secrets] [--provider <name>] [--output text|json]
 sshpod logs <workspace> [--provider <name>]
 sshpod pull <workspace> [--provider <name>]

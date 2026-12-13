@@ -34,6 +34,9 @@ pub(crate) struct Config {
     pub(super) target_options: TargetOptions,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) retained_compose_projects: BTreeMap<String, String>,
+    /// Loaded from the private receipts file, never from this one.
+    #[serde(skip)]
+    pub(super) receipts: super::receipts::ReceiptState,
 }
 
 /// Personal setup explicitly configured by the operator.
@@ -79,10 +82,49 @@ pub(crate) struct AgentGeneration {
     pub(crate) directory: String,
 }
 
+/// One published checkout instance. Diagnostics must never expose its receipt.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub(crate) struct CheckoutToken(String);
+
+impl CheckoutToken {
+    pub(crate) fn from_receipt(value: String) -> Result<Self> {
+        let token = Self(value);
+        ensure!(token.valid(), "invalid checkout publication receipt");
+        Ok(token)
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn valid(&self) -> bool {
+        self.0.len() == 32
+            && self
+                .0
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
+}
+
+impl std::fmt::Debug for CheckoutToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
 /// Source used for a workspace on one provider.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkspaceTarget {
+    #[serde(
+        default,
+        rename = "purgePending",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(crate) purge_pending: bool,
+    #[serde(skip)]
+    pub(crate) checkout_token: Option<CheckoutToken>,
     // Cleanup inventory, never authority to attach a session.
     #[serde(skip)]
     pub(crate) agent_generations: Vec<AgentGeneration>,
@@ -132,6 +174,13 @@ pub(crate) struct WorkspaceTarget {
 
 impl WorkspaceTarget {
     fn validate_recorded_names(&self, name: &str, provider: &str) -> Result<()> {
+        // The receipt is read from another file and is checked when a purge
+        // needs it, so the two files never have to agree for a load.
+        ensure!(
+            !self.purge_pending
+                || (self.checkout.is_some() && self.compose.is_none() && self.rebuild.is_none()),
+            "incomplete pending checkout purge"
+        );
         let journal_name = self
             .rebuild
             .as_ref()
@@ -449,6 +498,12 @@ impl Config {
         ensure!(
             self.default_provider.as_deref() != Some(name),
             "cannot delete default provider {name:?}; change defaultProvider first"
+        );
+        ensure!(
+            self.workspaces
+                .values()
+                .all(|w| w.targets.get(name).is_none_or(|t| !t.purge_pending)),
+            "provider has a pending checkout purge; finish sshpod delete --purge first"
         );
         ensure!(
             self.workspaces

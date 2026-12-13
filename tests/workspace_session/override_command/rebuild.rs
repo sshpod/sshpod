@@ -52,6 +52,48 @@ fn rebuilding(provider: &str) -> Result<Fixture> {
 }
 
 #[test]
+fn a_directory_sync_failure_at_promotion_keeps_the_committed_replacement() -> Result<()> {
+    if rustix::process::getuid().is_root() {
+        return Ok(());
+    }
+    let f = rebuilding("local")?;
+    // Allow the rename but deny opening the directory for sync between
+    // promotion and backup removal. Record which container gets removed.
+    let podman = REBUILD
+        .replace(
+            "befall \"$container\" renamed",
+            r#"if [ -s "$container/token" ]; then chmod 300 "$HOME/sshpod"; fi"#,
+        )
+        .replace(
+            "rm -r -- \"$container\"",
+            r#"chmod 700 "$HOME/sshpod"
+        cp "$HOME/sshpod/config.yaml" promoted
+        echo "$3" >> removed
+        rm -r -- "$container""#,
+        );
+    script(&f.0.join("custom podman"), &podman)?;
+    let output = run(&f, "local", "rebuild", &[])?;
+    success(&output)?;
+    let warning = String::from_utf8(output.stderr)?;
+    assert!(
+        warning.contains("could not sync its directory"),
+        "{warning}"
+    );
+    assert!(fs::read_to_string(f.0.join("promoted"))?.contains("committed: true"));
+    assert_eq!(
+        fs::read_to_string(f.0.join("removed"))?,
+        format!("{}\n", id(1))
+    );
+    assert_eq!(state(&f, 2)?, "running\n");
+    assert_eq!(
+        fs::read_to_string(container(&f, 2).join("name"))?.trim(),
+        hashed_demo_name("local")
+    );
+    assert!(!settings(&f)?.contains("rebuild:"));
+    Ok(())
+}
+
+#[test]
 fn rebuild_rolls_back_a_candidate_that_dies_before_commit() -> Result<()> {
     for provider in ["local", "remote"] {
         for (point, hooks) in [("start", "hook\n"), ("renamed", "hook\nhook\n")] {

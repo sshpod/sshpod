@@ -57,7 +57,16 @@ pub(super) fn git_fixture() -> Result<Fixture> {
     Ok(f)
 }
 
-fn up_at_ref(f: &Fixture, reference: Option<&str>, name: Option<&str>) -> Result<Output> {
+pub(super) fn up_at_ref(
+    f: &Fixture,
+    reference: Option<&str>,
+    name: Option<&str>,
+) -> Result<Output> {
+    Ok(up_command(f, reference, name).output()?)
+}
+
+/// `sshpod up` of the fixture repository through its network URL.
+pub(super) fn up_command(f: &Fixture, reference: Option<&str>, name: Option<&str>) -> Command {
     let mut command = f.command("remote");
     command
         .env("GIT_CONFIG_COUNT", "1")
@@ -73,7 +82,7 @@ fn up_at_ref(f: &Fixture, reference: Option<&str>, name: Option<&str>) -> Result
     if let Some(name) = name {
         command.args(["--name", name]);
     }
-    Ok(command.output()?)
+    command
 }
 
 /// Publish a commit that no branch or tag reaches, as a forge does for a

@@ -21,6 +21,7 @@ mod plan;
 mod project;
 mod publish;
 mod pull;
+mod purge;
 mod rebuild;
 mod removal;
 mod root;
@@ -33,7 +34,9 @@ mod source;
 mod startup;
 mod status;
 mod substitution;
+mod target;
 mod user_env;
+use target::{SourceRequest, resolve_up_target};
 
 pub(crate) use capacity::{gpu_warning, shortfalls};
 pub(crate) use compatibility::{Compatibility, FeatureReport, check_compatibility};
@@ -46,7 +49,7 @@ pub(crate) use logs::read_latest_log;
 use project::{Project, load_project};
 pub(crate) use pull::pull;
 pub(crate) use rebuild::rebuild;
-pub(crate) use removal::delete;
+pub(crate) use removal::{delete, delete_with_purge};
 use root::{CheckoutRoot, WorkspaceRoot};
 use runtime::ensure_runtime_supported;
 use runtime_policy::{ApprovalCommand, RuntimeApproval};
@@ -54,7 +57,7 @@ pub(crate) use session::{
     SessionOptions, Started, enter, enter_recoverable, enter_ssh_relay, enter_with_environment,
 };
 pub(crate) use source::{CHECKOUT_PARENT, source_input};
-use source::{CheckoutRival, checkout_path, infer_source, prepare_source};
+use source::{CheckoutRival, checkout_path, prepare_source};
 pub(crate) use status::{
     ObservedState, SetupState, Status, TargetStatus, WorkspaceStatus, list, status,
 };
@@ -75,11 +78,8 @@ use anyhow::{Context, Result, ensure};
 use crate::{
     config::{AllowList, Config, LockGuard, Store, TargetWrite, WorkspaceSubdir, WorkspaceTarget},
     devcontainer::{ContainerSource, Diagnostic},
-    naming, podman,
-    provider::{
-        Executor, Provider, facts::StorageTarget, validate_git_ref, validate_name,
-        validate_network_git_source,
-    },
+    podman,
+    provider::{Executor, Provider, facts::StorageTarget, validate_name},
 };
 
 #[derive(Debug)]
@@ -111,6 +111,7 @@ struct ResolvedTarget {
     devcontainer: Option<String>,
     container_name: Option<String>,
     checkout: Option<String>,
+    checkout_token: Option<crate::config::CheckoutToken>,
     checkout_rivals: Vec<CheckoutRival>,
     subdir: Option<WorkspaceSubdir>,
     physical_subdir: Option<WorkspaceSubdir>,
@@ -141,6 +142,7 @@ impl ResolvedTarget {
             devcontainer: binding.devcontainer.clone(),
             container_name: binding.container_name.clone(),
             checkout: binding.checkout.clone(),
+            checkout_token: binding.checkout_token.clone(),
             subdir: binding.subdir.clone(),
             physical_subdir: binding.physical_subdir.clone(),
         }
@@ -217,6 +219,7 @@ pub(crate) fn up(store: &Store, request: UpRequest<'_>) -> Result<UpResult> {
     let provider_name = select_up_provider(&snapshot, workspace_name, requested_provider)?;
     let _guards = TargetGuards::acquire(store, workspace_name, &provider_name)?;
     let mut config = store.load_locked()?;
+    removal::require_idle(&config, workspace_name, &provider_name)?;
     config.ensure_unique_recorded_names(workspace_name, &provider_name)?;
     if requested_provider.is_none() {
         revalidate_up_provider(&snapshot, &config, workspace_name, &provider_name)?;
@@ -287,6 +290,7 @@ fn guard_configured_target(
     requested_provider: Option<&str>,
 ) -> Result<(TargetGuards, Config, ResolvedTarget)> {
     let (guards, config, target) = guard_target(store, workspace, requested_provider)?;
+    removal::require_idle(&config, workspace, &target.provider_name)?;
     config.ensure_unique_recorded_names(workspace, &target.provider_name)?;
     Ok((guards, config, target))
 }
@@ -438,9 +442,7 @@ fn start_project(
     let checkout = prepare_source(executor, workspace_name, target).inspect_err(|_| {
         logs::record_failure("Could not prepare the workspace checkout");
     })?;
-    if checkout.record(checkpoint.target()?) {
-        checkpoint.commit()?;
-    }
+    checkpoint.record_checkout(&checkout)?;
     let root = target.workspace_root(executor, checkout.root)?;
     executor.progress(format_args!("Loading the Dev Container configuration"));
     let project = load_project(
@@ -685,115 +687,6 @@ fn revalidate_up_provider(
     Ok(())
 }
 
-/// What `up` asked for about a target's source. Each value is fixed when the
-/// target is created and may only be repeated afterwards.
-#[derive(Clone, Copy, Default)]
-struct SourceRequest<'a> {
-    repo: Option<&'a str>,
-    git_ref: Option<&'a str>,
-    subdir: Option<&'a WorkspaceSubdir>,
-}
-
-fn resolve_up_target(
-    config: &mut Config,
-    workspace_name: &str,
-    provider_name: &str,
-    request: SourceRequest<'_>,
-    current_directory: &Path,
-) -> Result<(ResolvedTarget, TargetWrite)> {
-    let SourceRequest {
-        repo: requested_repo,
-        git_ref,
-        subdir,
-    } = request;
-    let provider = config
-        .provider(provider_name)
-        .with_context(|| format!("provider {provider_name:?} does not exist"))?
-        .clone();
-    ensure!(
-        subdir.is_none() || matches!(provider, Provider::Ssh { .. }),
-        "--subdir requires an SSH provider; a local workspace already uses the directory sshpod runs from"
-    );
-    if let Some(reference) = git_ref {
-        ensure!(
-            matches!(provider, Provider::Ssh { .. }),
-            "--ref requires an SSH provider"
-        );
-        validate_git_ref(reference)?;
-    }
-    if let Some(repo) = requested_repo {
-        ensure!(
-            matches!(provider, Provider::Ssh { .. }),
-            "--repo requires an SSH provider"
-        );
-        validate_network_git_source(repo)?;
-    }
-    if let Some(target) = config
-        .workspaces
-        .get(workspace_name)
-        .and_then(|workspace| workspace.targets.get(provider_name))
-    {
-        target.require_completed_legacy_sync(workspace_name, provider_name)?;
-        ensure!(
-            requested_repo.is_none_or(|repo| repo == target.source),
-            "workspace {workspace_name:?} already has a different source on provider {provider_name:?}; choose a different workspace name"
-        );
-        ensure!(
-            git_ref.is_none_or(|reference| target.git_ref.as_deref() == Some(reference)),
-            "workspace {workspace_name:?} already has a different Git ref; choose a new workspace name"
-        );
-        if let Some(requested) = subdir {
-            ensure!(
-                target.subdir.as_ref() == Some(requested),
-                "workspace {workspace_name:?} on provider {provider_name:?} already uses {}; a workspace keeps the subdirectory it was created with, so use --name to create another workspace for subdirectory {:?}",
-                target.subdir.as_ref().map_or_else(
-                    || "the checkout root".to_owned(),
-                    |current| format!("subdirectory {:?}", current.as_str())
-                ),
-                requested.as_str()
-            );
-        }
-        let resolved = ResolvedTarget::new(
-            config,
-            workspace_name,
-            provider_name.to_owned(),
-            provider,
-            target,
-        );
-        return Ok((resolved, TargetWrite::Update));
-    }
-    let source = match requested_repo {
-        Some(repo) => repo.to_owned(),
-        None => infer_source(&provider, current_directory)?,
-    };
-    ensure!(
-        subdir.is_none() || source::uses_checkout(&provider, &source),
-        "--subdir requires a Git repository that sshpod clones on the SSH provider; pass a Git URL, use --repo, or run sshpod up from a checkout with a Git origin"
-    );
-    let target = new_target(
-        config,
-        workspace_name,
-        provider_name,
-        &provider,
-        source,
-        request,
-    )?;
-    let resolved = ResolvedTarget::new(
-        config,
-        workspace_name,
-        provider_name.to_owned(),
-        provider,
-        &target,
-    );
-    config
-        .workspaces
-        .entry(workspace_name.to_owned())
-        .or_default()
-        .targets
-        .insert(resolved.provider_name.clone(), target);
-    Ok((resolved, TargetWrite::Insert))
-}
-
 fn preferred<'a>(config: &'a Config, candidates: &[String]) -> Option<&'a str> {
     config
         .default_provider
@@ -850,37 +743,6 @@ fn new_token() -> Result<String> {
         write!(token, "{byte:02x}")?;
     }
     Ok(token)
-}
-
-/// A new binding records the unambiguous names it will use from the start.
-fn new_target(
-    config: &Config,
-    workspace: &str,
-    provider_name: &str,
-    provider: &Provider,
-    source: String,
-    request: SourceRequest<'_>,
-) -> Result<WorkspaceTarget> {
-    let checkout = source::uses_checkout(provider, &source)
-        .then(|| naming::hashed_checkout_leaf(workspace, provider_name))
-        .transpose()?;
-    Ok(WorkspaceTarget {
-        agent_generations: Vec::new(),
-        source,
-        git_ref: request.git_ref.map(str::to_owned),
-        dotfiles: None,
-        inherit_dotfiles: config.dotfiles.is_some(),
-        legacy_sync_from: None,
-        legacy_sync_pending: None,
-        devcontainer: None,
-        pending_hook: None,
-        rebuild: None,
-        compose: None,
-        container_name: Some(naming::hashed_container_name(workspace, provider_name)?),
-        checkout,
-        subdir: request.subdir.cloned(),
-        physical_subdir: None,
-    })
 }
 
 fn join_path(base: &str, relative: &str) -> String {

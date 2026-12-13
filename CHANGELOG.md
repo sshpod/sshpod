@@ -13,6 +13,30 @@ may be combined or rewritten as the prototype evolves.
 
 - Show usage examples in each command's `--help`.
 
+- Add `delete --purge` for irreversible removal of exclusively owned, newly
+  cloned standalone SSH checkouts. A creation receipt and directory identity
+  protect pre-existing and legacy sources. Local paths, Compose checkouts and
+  all volumes survive. Even `--force` keeps unreadable or unusual trees,
+  nested repositories and checkouts shared through client bindings or
+  Podman. Hand-made host bind mounts and outside symlinks are out of scope:
+  purge deletes the checkout directory like `rm -r`; do not point other tools
+  into it. Risky Git state, including local tag changes and
+  commits reachable only from reflogs, needs terminal confirmation or
+  `--force`. Retry an interrupted purge with `delete --purge` before starting
+  the workspace or downgrading the client; `status` names the command.
+  Receipts live in a private `checkout-receipts.yaml`, so ordinary
+  configurations stay readable by the previous release. If the first binding
+  save fails after recording the receipt but before replacing `config.yaml`,
+  purge keeps the checkout even after a successful retry of `up`.
+  A damaged receipts file affects only purge. New clones
+  earn a receipt only under a workspaces directory that group and others
+  cannot write, which sshpod now creates private. The provider needs Python 3,
+  POSIX tools on `PATH` (GNU or BusyBox) and a `stat` that reports birth time;
+  an unavailable or malformed initial Podman inventory stops teardown.
+  sshpod repeats the safety checks in quarantine before deleting any files.
+  Compose deletion with `--purge` reports resources found before teardown and
+  the removed Feature image tag.
+
 - Add per-session `--git-identity` to `ssh`, `ssh --start`, and `exec`.
   Client global identity fills fields missing in the workspace folder at
   session start. Injected fields override later edits and identities in

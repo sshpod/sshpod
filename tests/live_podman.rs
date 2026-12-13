@@ -14,6 +14,9 @@ mod compose;
 mod network;
 #[path = "live/override_command.rs"]
 mod override_command;
+#[cfg(target_os = "linux")]
+#[path = "live/purge.rs"]
+mod purge;
 #[path = "live/secrets.rs"]
 mod secrets;
 #[path = "live/security_options.rs"]

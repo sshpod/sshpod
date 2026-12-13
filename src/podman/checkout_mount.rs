@@ -63,3 +63,6 @@ fn verified_checkout_mount(mut mounts: Vec<Mount>, source: &str) -> Result<Strin
     );
     Ok(mounts.swap_remove(index).destination)
 }
+
+/// Provider-side mount inspection executed while holding the checkout lock.
+pub(crate) const PURGE_MOUNTS: &str = include_str!("purge_mounts.py");

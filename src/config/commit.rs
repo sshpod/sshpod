@@ -60,10 +60,15 @@ impl Store {
         provider: &str,
         retention: Option<ComposeRetention>,
     ) -> Result<()> {
-        self.commit(|fresh| {
-            fresh.remove_target(workspace, provider, retention);
-            Ok(())
-        })
+        // Removal reports post-rename warnings with the exact target and
+        // retry command, since an unqualified retry could select another.
+        self.commit_with(
+            |fresh| {
+                fresh.remove_target(workspace, provider, retention);
+                Ok(())
+            },
+            |store, config| config.save_to(store.path()),
+        )
     }
 }
 

@@ -63,6 +63,9 @@ mod pull;
 #[path = "workspace_session/source.rs"]
 mod source;
 
+#[path = "workspace_session/purge.rs"]
+mod purge;
+
 #[path = "workspace_session/submodules.rs"]
 mod submodules;
 

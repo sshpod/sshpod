@@ -15,7 +15,7 @@ sshpod doctor --output json | jq -r '.podman_version'
   target includes `provider`, `state`, `source`, and `setup_pending`.
 - `status` returns `workspace`, `provider`, `container`, `state`, `source`,
   `devcontainer`, `git_ref`, `subdir`, `subdir_error`, `pending_hook`, `setup`,
-  `security_options`, and
+  `recovery`, `security_options`, and
   `observed_capability_additions`, `network_mode`, `recorded_raw_run_args`,
   `requested_ports`, `published_ports`, `remote_user`, `remote_user_source`,
   `image_metadata`, `user_mapping`, `started_at`, `uptime_seconds`, `health`, and
@@ -67,7 +67,12 @@ sshpod doctor --output json | jq -r '.podman_version'
   for standalone containers without a valid record (rebuild to capture image
   defaults), or `unavailable` for missing, unreachable, or Compose containers.
   Setup is `complete`,
-  `pending-hooks`, or `interrupted-rebuild`. The Dev Container path, ref, and
+  `pending-hooks`, `interrupted-rebuild`, or `pending-purge`. `recovery` is the
+  command that finishes it, naming the workspace and provider: `sshpod up`,
+  `sshpod rebuild`, or `sshpod delete ... --purge` respectively, and `null`
+  when setup is `complete`. A pending purge keeps its `recovery` even when
+  another container now holds the recorded name; `state` is then `error`.
+  The Dev Container path, ref, and
   hook can be null. When the SSH host is unreachable, the report still
   includes the saved target details.
 - `security_options` and `observed_capability_additions` are arrays of observed

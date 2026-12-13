@@ -30,10 +30,7 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
         }),
         Some(("up", arguments)) => workspace_action(arguments, true),
         Some(("down", arguments)) => workspace_action(arguments, false),
-        Some(("delete", args)) => Ok(Action::Delete {
-            workspace: required_string(args, "workspace")?,
-            provider: args.get_one::<String>("provider").cloned(),
-        }),
+        Some(("delete", args)) => delete_action(args),
         Some(("pull", args)) => Ok(Action::Pull {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
@@ -256,6 +253,15 @@ fn required_string(matches: &ArgMatches, name: &str) -> Result<String> {
         .get_one::<String>(name)
         .cloned()
         .with_context(|| format!("{name} argument is missing"))
+}
+
+fn delete_action(args: &ArgMatches) -> Result<Action> {
+    Ok(Action::Delete {
+        purge: args.get_flag("purge"),
+        force: args.get_flag("force"),
+        workspace: required_string(args, "workspace")?,
+        provider: args.get_one::<String>("provider").cloned(),
+    })
 }
 
 #[cfg(test)]

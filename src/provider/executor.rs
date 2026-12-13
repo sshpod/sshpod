@@ -407,9 +407,19 @@ impl Executor {
         limit: usize,
         timeout: std::time::Duration,
     ) -> Result<Bounded> {
+        self.bounded_command(self.command(None, program, args), operation, limit, timeout)
+    }
+
+    fn bounded_command(
+        &self,
+        command: Command,
+        operation: &str,
+        limit: usize,
+        timeout: std::time::Duration,
+    ) -> Result<Bounded> {
         let label = format!("{operation} on provider {:?}", self.name);
         let outcome = probe::run_binary(
-            self.command(None, program, args),
+            command,
             probe::ProcessGroup::Inherited,
             probe::Streams::new(probe::Overflow::Drain),
             timeout,

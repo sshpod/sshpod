@@ -108,9 +108,21 @@ fn prints_structured_inspection_results_and_redacts_repository_credentials() -> 
         "pending-hooks"
     );
     assert_eq!(
+        status.get("recovery").context("missing recovery")?,
+        "sshpod up demo --provider local"
+    );
+    assert_eq!(
         status.get("state").context("missing runtime state")?,
         "running"
     );
+    let saved = fs::read_to_string(&settings)?;
+    fs::write(
+        &settings,
+        saved.replace("        pendingHook: postStart\n", ""),
+    )?;
+    let complete = read(&["status", "demo", "--provider", "local"])?;
+    assert_eq!(complete.get("setup"), Some(&Value::from("complete")));
+    assert_eq!(complete.get("recovery"), Some(&Value::Null));
     let providers = read(&["provider", "list"])?;
     assert_eq!(
         providers

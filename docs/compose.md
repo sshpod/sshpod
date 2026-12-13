@@ -53,7 +53,11 @@ workspace service, including when that service declares a profile.
 `down` stops the project. `delete` removes its containers and project networks.
 Both use the saved project identity, so they work after deleting the Compose
 file or checkout. sshpod retains named volumes and reuses them when the same
-workspace, provider, and source are brought up again.
+workspace, provider, and source are brought up again. With `delete --purge`,
+Compose uses the same teardown, reports the project containers and networks it
+found before the teardown and whether it removed the private Feature image tag,
+even when the workspace service was already gone, and reports the checkout and
+all volumes as kept.
 
 sshpod names the workspace service container. New workspaces use
 `sshpod-<workspace>-<provider>.<hash>`, as described in

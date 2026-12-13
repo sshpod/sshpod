@@ -10,7 +10,7 @@ use crate::{
     podman,
     provider::{Executor, ProviderUnavailable, validate_name},
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use jiff::Timestamp;
 
 #[derive(Debug, Eq, PartialEq)]
@@ -90,18 +90,34 @@ pub(crate) enum SetupState {
     Complete,
     PendingHooks,
     InterruptedRebuild,
+    PendingPurge,
 }
 
 impl SetupState {
-    /// Prioritize rebuild recovery, which must finish before hooks can resume.
+    /// A pending purge blocks every other operation on the target, and
+    /// rebuild recovery must finish before hooks can resume.
     pub(super) fn from_target(target: &WorkspaceTarget) -> Self {
-        if target.rebuild.is_some() {
+        if target.purge_pending {
+            Self::PendingPurge
+        } else if target.rebuild.is_some() {
             Self::InterruptedRebuild
         } else if target.pending_hook.is_some() {
             Self::PendingHooks
         } else {
             Self::Complete
         }
+    }
+
+    /// The command that finishes setup or recovery of this target.
+    pub(crate) fn recovery(self, workspace: &str, provider: &str) -> Option<String> {
+        Some(match self {
+            Self::Complete => return None,
+            Self::PendingHooks => format!("sshpod up {workspace} --provider {provider}"),
+            Self::InterruptedRebuild => format!("sshpod rebuild {workspace} --provider {provider}"),
+            Self::PendingPurge => {
+                format!("sshpod delete {workspace} --provider {provider} --purge")
+            }
+        })
     }
 }
 
@@ -135,14 +151,24 @@ pub(crate) fn status(
     } = match live_status(&executor, workspace, &target, binding, inspect_secrets) {
         Ok(status) => status,
         // Without the provider, show the recorded name or the name an
-        // earlier release would have used.
-        Err(error) if error.is::<ProviderUnavailable>() => LiveStatus {
+        // earlier release would have used. A pending purge already removed
+        // its container, so another occupant of the name is only reported
+        // and never hides the command that finishes the purge.
+        Err(error) if error.is::<ProviderUnavailable>() || binding.purge_pending => LiveStatus {
             secrets: None,
             container: target.container_name.clone().unwrap_or_else(|| {
                 crate::naming::legacy_container_name(workspace, &target.provider_name)
             }),
-            state: "unreachable".into(),
-            observed: ObservedState::Unreachable,
+            state: if error.is::<ProviderUnavailable>() {
+                "unreachable".into()
+            } else {
+                format!("{error:#}")
+            },
+            observed: if error.is::<ProviderUnavailable>() {
+                ObservedState::Unreachable
+            } else {
+                ObservedState::Error
+            },
             source: target.source.clone(),
             runtime: podman::RuntimeObservation::default(),
             identity: SessionIdentity::default(),
@@ -227,9 +253,9 @@ fn live_status(
     binding: &WorkspaceTarget,
     inspect_secrets: bool,
 ) -> Result<LiveStatus> {
-    let container::TargetContainer { name, current, .. } =
-        container::resolve(executor, workspace, target.name_record())?;
-    let observed = observed_container(current.as_ref());
+    let resolved = container::resolve(executor, workspace, target.name_record())?;
+    let observed = observed_container(&resolved, binding)?;
+    let container::TargetContainer { name, current, .. } = resolved;
     let mut runtime = current
         .as_ref()
         .map(|container| podman::observe_runtime(executor, &container.id, inspect_secrets))
@@ -458,20 +484,30 @@ fn observe_target(
             ObservedState::Error
         };
     }
-    match container::resolve(&executor, workspace, binding.into()) {
-        Ok(container) => observed_container(container.current.as_ref()),
+    match container::resolve(&executor, workspace, binding.into())
+        .and_then(|resolved| observed_container(&resolved, binding))
+    {
+        Ok(state) => state,
         Err(error) if error.is::<ProviderUnavailable>() => ObservedState::Unreachable,
         Err(_) => ObservedState::Error,
     }
 }
 
-fn observed_container(container: Option<&podman::ManagedContainer>) -> ObservedState {
-    match container {
+fn observed_container(
+    resolved: &container::TargetContainer,
+    binding: &WorkspaceTarget,
+) -> Result<ObservedState> {
+    ensure!(
+        !binding.purge_pending || resolved.current.is_none(),
+        "another container holds the name {:?} during a pending checkout purge",
+        resolved.name
+    );
+    Ok(match resolved.current.as_ref() {
         Some(container) if container.status == "running" => ObservedState::Running,
         Some(container) if container.is_stopped() => ObservedState::Stopped,
         Some(_) => ObservedState::Error,
         None => ObservedState::Missing,
-    }
+    })
 }
 
 fn observe_ports(
@@ -503,4 +539,27 @@ fn observe_ports(
             .flatten();
     }
     ports
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SetupState;
+
+    #[test]
+    fn every_setup_state_names_its_recovery_command() {
+        let recovery = |state: SetupState| state.recovery("demo", "vm");
+        assert_eq!(recovery(SetupState::Complete), None);
+        assert_eq!(
+            recovery(SetupState::PendingHooks).as_deref(),
+            Some("sshpod up demo --provider vm")
+        );
+        assert_eq!(
+            recovery(SetupState::InterruptedRebuild).as_deref(),
+            Some("sshpod rebuild demo --provider vm")
+        );
+        assert_eq!(
+            recovery(SetupState::PendingPurge).as_deref(),
+            Some("sshpod delete demo --provider vm --purge")
+        );
+    }
 }

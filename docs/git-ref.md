@@ -163,8 +163,9 @@ were lost, the target adopts it only when the container was created for the
 same subdirectory and configuration; otherwise nothing is saved. The target is saved
 with the selected configuration path immediately before `initializeCommand`
 first runs. `sshpod delete` forgets the
-target even when the subdirectory no longer exists; like every delete, it
-keeps the checkout.
+target even when the subdirectory no longer exists. Ordinary deletion keeps
+the checkout. Explicit `delete --purge` considers the entire original checkout,
+including sibling directories outside the selected subdirectory.
 
 The default mount contains only the subdirectory, so the checkout's `.git`
 directory is not in the container and Git there sees no repository. Run Git

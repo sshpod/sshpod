@@ -61,6 +61,10 @@ pub enum Action {
     },
     /// Delete the selected container and forget its target binding.
     Delete {
+        /// Request checkout removal.
+        purge: bool,
+        /// Skip the Git data-loss guard.
+        force: bool,
         /// Logical workspace name.
         workspace: String,
         /// Explicit provider selection, when supplied.
