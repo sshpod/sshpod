@@ -783,11 +783,16 @@ fn legacy_compose_yaml(entry: &str, state: &serde_json::Map<String, Value>) -> R
         let value = value.as_str().context("non-string Compose state")?;
         writeln!(yaml, "        {key}: '{value}'")?;
     }
+    // Preserve relabel_checkout so it stays consistent with the saved fingerprint on SELinux hosts.
+    if let Some(relabel) = state.get("relabel_checkout") {
+        let relabel = relabel.as_bool().context("non-boolean relabel_checkout")?;
+        writeln!(yaml, "        relabel_checkout: {relabel}")?;
+    }
     Ok(yaml)
 }
 
 #[test]
-fn legacy_compose_state_excludes_new_fields_on_selinux_hosts() -> Result<()> {
+fn legacy_compose_state_keeps_relabel_matching_fingerprint_on_selinux_hosts() -> Result<()> {
     let current = serde_json::json!({
         "project": "sshpod-legacy",
         "file": "/checkout/compose.yaml",
@@ -801,7 +806,8 @@ fn legacy_compose_state_excludes_new_fields_on_selinux_hosts() -> Result<()> {
     let legacy: Value = serde_saphyr::from_str(&yaml)?;
     let expected = serde_json::json!({"demo":{"local":{"compose":{
         "project":"sshpod-legacy", "file":"/checkout/compose.yaml",
-        "fingerprint":"compose-v2:legacy", "source_key":"legacy-source"
+        "fingerprint":"compose-v2:legacy", "source_key":"legacy-source",
+        "relabel_checkout": true
     }}}});
     assert_eq!(legacy, expected);
     Ok(())
