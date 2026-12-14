@@ -540,12 +540,32 @@ fn compose_mapping_registration_checks_the_physical_mount_before_delivery() -> R
         r#"case "$1:${4-}" in
     info:*) echo false; exit 0 ;;
     container:*HostConfig.Tmpfs*) printf '["/run/sshpod-secrets",null]'; exit 0 ;;
-    exec:*) case " $* " in *' sh verify '*)
+    container:*ExitCode*)
+        printf '{"Id":"%s","Status":"running","Running":true,"ExitCode":0,"StartedAt":"2026-01-01T00:00:00Z"}' "$CID"
+        exit 0 ;;
+    exec:*) case " $* " in
+    *' sh file '*)
+        printf 'ready\n'
+        cat > "$HOME/delivered-compose-secret"
+        exit 0 ;;
+    *' sh verify '*|*' sh mapped '*|*' sh rm '*)
         printf 'mounts-v1 /run/sshpod-secrets\n1 0 0:3 / / rw - overlay overlay rw\n'
         if [ -f "$HOME/physical-tmpfs" ]; then
             printf '2 1 0:42 / /run/sshpod-secrets rw - tmpfs tmpfs rw\n'
         fi
         printf 'end\n'
+        case " $* " in
+            *' sh mapped '*)
+                read -r manifest
+                printf 'ready\n'
+                read -r publish
+                test "$publish" = publish
+                echo published ;;
+            *' sh rm '*)
+                read -r manifest
+                rm "$HOME/delivered-compose-secret"
+                echo removed ;;
+        esac
         exit 0 ;;
     esac ;;
 esac
@@ -564,6 +584,23 @@ case "$1 ${2-}" in"#,
     let config = fs::read_to_string(f.0.join("sshpod/config.yaml"))?;
     assert!(config.contains("secret_mount:"), "{config}");
     assert!(!config.contains(std::str::from_utf8(CONTENT)?), "{config}");
+    check(compose::workspace_command(&f, "local", "up", &[])?, true)?;
+    let delivered = f.0.join("delivered-compose-secret");
+    assert_eq!(fs::read(&delivered)?, CONTENT);
+    unmap(&f, "local", DEST)?;
+    check(
+        compose::workspace_command(&f, "local", "ssh", &["--start"])?,
+        true,
+    )?;
+    assert!(!delivered.exists());
+    let config = fs::read_to_string(f.0.join("sshpod/config.yaml"))?;
+    assert!(!config.contains("secret_mount:"), "{config}");
+    // With no mount registration, another attach must skip reconciliation.
+    fs::remove_file(f.0.join("physical-tmpfs"))?;
+    check(
+        compose::workspace_command(&f, "local", "ssh", &["--start"])?,
+        true,
+    )?;
     Ok(())
 }
 

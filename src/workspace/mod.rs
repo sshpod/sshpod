@@ -364,8 +364,9 @@ pub(crate) fn resume_for_attach(
     }
     let ready = if let Some(container) = resolved.current.filter(|_| ready_to_attach) {
         let binding = binding_mut(&mut config, workspace, &target.provider_name)?;
-        let project =
-            secrets::provision_for_attach(&executor, workspace, &target, binding, &container)?;
+        let project = secrets::provision_for_attach(
+            store, &executor, workspace, &target, binding, &container,
+        )?;
         Some(session::ReadyContainer::new(
             workspace,
             &executor,

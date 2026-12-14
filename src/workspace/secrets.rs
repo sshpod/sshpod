@@ -208,6 +208,7 @@ fn verify_compose_plan(
 
 /// Reconcile under the target lock without running host initialization.
 pub(super) fn provision_for_attach(
+    store: &Store,
     executor: &Executor,
     workspace: &str,
     target: &ResolvedTarget,
@@ -247,6 +248,20 @@ pub(super) fn provision_for_attach(
             state.secret_mount.as_ref(),
             &binding.secret_mappings,
         )?;
+        if let Some(registration) = state.secret_mount.as_ref()
+            && binding.secret_mappings.is_empty()
+        {
+            store.commit(|fresh| {
+                let target = super::binding_mut(fresh, workspace, &target.provider_name)?;
+                if target.secret_mappings.is_empty()
+                    && let Some(compose) = target.compose.as_mut()
+                    && compose.secret_mount.as_ref() == Some(registration)
+                {
+                    compose.secret_mount = None;
+                }
+                Ok(())
+            })?;
+        }
         return Ok(Some(Box::new(project)));
     }
     if container.compose_project.is_some() {
