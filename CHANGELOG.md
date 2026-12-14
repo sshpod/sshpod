@@ -4,6 +4,11 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
+## [0.4.1] - 2026-12-14
+
+### Changed
+- Updated dependencies.
+
 ## [0.4.0] - 2026-12-13
 
 - Ctrl-C/SIGTERM/SIGHUP during provider checks now stop and reap the checks
