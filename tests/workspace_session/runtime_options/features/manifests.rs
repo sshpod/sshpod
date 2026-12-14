@@ -203,6 +203,43 @@ fn transitive_oci_features_need_a_frozen_lock_and_runtime_approval() -> Result<(
 }
 
 #[test]
+fn frozen_lockfile_requires_direct_oci_features_before_building() -> Result<()> {
+    const DIRECT: &str = "example.invalid/features/direct:1";
+    if !STAGES_FEATURES {
+        return Ok(());
+    }
+    let digest = format!("sha256:{}", "a".repeat(64));
+    for provider in ["local", "remote"] {
+        let f = local_fixture(
+            &serde_json::to_vec(&json!({"dependsOn":{FEATURE:{}}}))?,
+            &json!({}),
+        )?;
+        write_config(&f, &json!({"features":{LOCAL:{}, DIRECT:{}}}))?;
+        fs::write(
+            f.0.join("project/.devcontainer-lock.json"),
+            serde_json::to_vec(&json!({
+                "features": {FEATURE: {
+                    "version":"1.0.0", "resolved":format!("example.invalid/features/tool@{digest}"), "integrity":digest
+                }}
+            }))?,
+        )?;
+        let expected =
+            format!("frozen Feature lockfile has no entry for direct OCI Feature \"{DIRECT}\"");
+        let (success, report) = check(&f)?;
+        let output = run(&f, provider, "up", &[])?;
+        let build_count = builds(&f)?;
+        assert!(
+            !success && report.contains(&expected),
+            "{report}; builder invoked {build_count} time(s)"
+        );
+        let stderr = failed(output)?;
+        assert!(stderr.contains(&expected), "{stderr}");
+        assert_eq!(build_count, 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn check_reports_local_requests_and_refuses_undeclared_dependencies() -> Result<()> {
     let f = local_fixture(b"{}", &json!({}))?;
     write_config(&f, &json!({"features":{LOCAL:{}, FEATURE:{}}}))?;

@@ -33,7 +33,7 @@ struct Locked {
     depends_on: BTreeSet<String>,
 }
 impl Lock {
-    fn validate(&self, direct: &indexmap::IndexMap<&str, Value>) -> Result<()> {
+    fn validate<'a>(&self, direct: impl IntoIterator<Item = &'a str>) -> Result<()> {
         for (id, entry) in &self.features {
             validate_reference(id)?;
             let (repo, hash) = entry.resolved.rsplit_once('@').context(INVALID_LOCK)?;
@@ -58,8 +58,12 @@ impl Lock {
                 ensure!(self.features.contains_key(child), INVALID_LOCK);
             }
         }
-        for id in direct.keys().filter(|id| !id.starts_with("./")) {
-            ensure!(self.features.contains_key(*id), INVALID_LOCK);
+        for id in direct.into_iter().filter(|id| !id.starts_with("./")) {
+            ensure!(
+                self.features.contains_key(id),
+                "frozen Feature lockfile has no entry for direct OCI Feature {}",
+                bounded_quote(id)
+            );
         }
         Ok(())
     }
@@ -73,7 +77,8 @@ impl FeaturePlan<'_> {
         let bytes = read_file(executor, &self.lock_path).context(GUIDANCE)?;
         ensure!(hex_digest("", &Sha256::digest(&bytes))? == hash, GUIDANCE);
         let lock: Lock = serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!(GUIDANCE))?;
-        lock.validate(&self.declarations).context(GUIDANCE)?;
+        lock.validate(self.declarations.keys().copied())
+            .context(GUIDANCE)?;
         let mut verified = Verified {
             installed: Vec::new(),
             manifests: BTreeMap::new(),
@@ -145,28 +150,31 @@ impl FeaturePlan<'_> {
         Ok(verified)
     }
 }
-pub(super) fn frozen_references(
+pub(super) fn frozen_references<'a>(
     executor: &Executor,
     path: &str,
     expected: &str,
+    direct: impl IntoIterator<Item = &'a str>,
 ) -> Result<BTreeSet<String>> {
     let bytes = read_file(executor, path)?;
     ensure!(
         hex_digest("", &Sha256::digest(&bytes))? == expected,
         "Feature lockfile changed while preparing build"
     );
-    locked_references(&bytes)
+    locked_references(&bytes, direct)
 }
 
-pub(in crate::workspace) fn locked_references(bytes: &[u8]) -> Result<BTreeSet<String>> {
+pub(in crate::workspace) fn locked_references<'a>(
+    bytes: &[u8],
+    direct: impl IntoIterator<Item = &'a str>,
+) -> Result<BTreeSet<String>> {
     ensure!(
         bytes.len() <= LOCK_LIMIT,
         "Feature lockfile exceeds its size limit"
     );
     let lock: Lock = serde_json::from_slice(bytes)
         .map_err(|_| anyhow::anyhow!("invalid frozen Feature lockfile"))?;
-    lock.validate(&indexmap::IndexMap::new())
-        .context("invalid frozen Feature lockfile")?;
+    lock.validate(direct)?;
     Ok(lock.features.into_keys().collect())
 }
 
@@ -278,11 +286,7 @@ mod tests {
 
     fn validate(features: &Value, direct: &[&str]) -> Result<()> {
         let lock: Lock = serde_json::from_value(json!({ "features": features }))?;
-        let direct = direct
-            .iter()
-            .map(|id| (*id, json!({})))
-            .collect::<indexmap::IndexMap<_, _>>();
-        lock.validate(&direct)
+        lock.validate(direct.iter().copied())
     }
 
     fn replaced(mut features: Value, id: &str, value: Value) -> Result<Value> {

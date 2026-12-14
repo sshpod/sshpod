@@ -65,7 +65,12 @@ pub(super) fn inspect(
         Path::new(directory),
         lock_name(project.config_path()),
     )
-    .and_then(|bytes| bytes.as_deref().map(locked_references).transpose());
+    .and_then(|bytes| {
+        bytes
+            .as_deref()
+            .map(|data| locked_references(data, declarations.iter().map(|d| d.reference.as_str())))
+            .transpose()
+    });
     let locked = match locked {
         Ok(references) => references.unwrap_or_default(),
         Err(error) => {

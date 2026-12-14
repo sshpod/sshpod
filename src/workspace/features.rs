@@ -366,7 +366,7 @@ impl<'a> FeaturePlan<'a> {
                 ],
             )?;
             executor.run("test", &["!".into(), "-L".into(), path.clone()])?;
-            inputs::frozen_references(executor, &path, expected)
+            inputs::frozen_references(executor, &path, expected, self.declarations.keys().copied())
                 .context("Dev Container Feature build failed while verifying the frozen lockfile")?
         } else {
             BTreeSet::new()
