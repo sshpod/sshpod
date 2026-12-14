@@ -193,6 +193,18 @@ esac
 }
 
 #[test]
+fn feature_workspaces_can_mount_a_sticky_tmpfs_at_runtime() -> Result<()> {
+    let mount = "type=tmpfs,destination=/tmp,tmpfs-mode=1777";
+    for provider in ["local", "remote"] {
+        let f = feature_fixture(&json!({"mounts":[mount]}), &label(&json!({}))?)?;
+        succeeded(run(&f, provider, "up", &[])?)?;
+        assert_eq!(builds(&f)?, 1);
+        assert!(values(&read(&f, "create-args")?, "--mount").contains(&mount));
+    }
+    Ok(())
+}
+
+#[test]
 fn feature_requests_need_client_approval_and_merge_with_the_project() -> Result<()> {
     for provider in ["local", "remote"] {
         let f = feature_fixture(

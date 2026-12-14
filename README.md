@@ -378,6 +378,7 @@ SSHPOD_LOG_LEVEL=debug sshpod up myproject --provider sandbox
 | Symptom | What to do |
 | --- | --- |
 | A lifecycle hook or dotfiles installer failed | Fix the cause, then run `up` again (or `ssh --start`) to resume at the pending step. |
+| `apt-get` reports `Unable to mkstemp /tmp/apt.sig.*` after a multi-Feature build | Check the [/tmp permissions workaround](#tmp-permissions-after-multi-feature-builds). |
 | `up` reports changed creation settings | Restore the previous settings or apply the changes with `rebuild` for a standalone container. For Compose, follow the [replacement workflow](docs/compose.md). |
 | `doctor` fails `Subordinate UIDs` or `Subordinate GIDs` | Rootless Podman has no ID range for the provider user. Ask the administrator to add ranges to `/etc/subuid` and `/etc/subgid` (or the identity service), install `newuidmap` and `newgidmap`, then run `podman system migrate`. See [runtime checks](docs/preflight.md#runtime-checks). |
 | Checkout reads or hooks fail with `Permission denied` on an SELinux host | Run `doctor --provider <name>` to see the SELinux mode; `enforcing` is expected and handled by the default mount's [shared relabeling](#runtime-support), while `permissive` hides denials until SELinux enforces. For an image/Dockerfile workspace using the default mount, run `sshpod rebuild <workspace> --provider <name>` once to acquire shared relabeling. If using explicit mounts, configure their labels yourself. Back up anything needed from the old container's writable layer before rebuilding. |
@@ -390,6 +391,30 @@ SSHPOD_LOG_LEVEL=debug sshpod up myproject --provider sandbox
 
 See [provider readiness](docs/preflight.md), [provisioning logs](docs/workspace-logs.md),
 and [lifecycle progress](docs/progress.md) for details.
+
+#### /tmp permissions after multi-Feature builds
+
+Rootless Podman 5.8.11 on Fedora 44 was reported to change the image's
+`/tmp` mode from `1777` to `0755` during the second Feature's build mount.
+The same build on rootless Podman 5.4.2 on Debian 13 retained mode `1777`.
+A later Feature or an `apt-get update` lifecycle hook can fail when the
+unprivileged `_apt` account cannot write temporary files. Non-root sessions
+can also lose write access to `/tmp`. [Version comparison](https://github.com/sshpod/sshpod/issues/64#issuecomment-7708857241)
+
+If the build completes but hooks or sessions fail, add this runtime mount to
+the standalone project's `devcontainer.json` and run `sshpod rebuild` for
+an existing workspace.
+
+```json
+{
+  "mounts": ["type=tmpfs,destination=/tmp,tmpfs-mode=1777"]
+}
+```
+
+The mount gives the running container a writable, sticky `/tmp` backed by
+temporary storage. Feature installation runs before runtime mounts are
+available. If a Feature installer itself fails because of this regression,
+build on a provider with a Podman/Buildah version that preserves the mode.
 
 ## Reach a service inside a workspace
 
