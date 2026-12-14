@@ -1,6 +1,5 @@
 use std::{
-    fmt,
-    io::{self, Write},
+    fmt, io,
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, ExitStatus, Stdio},
@@ -741,29 +740,19 @@ impl Executor {
         super::Conversation::start(command, group)
     }
 
-    /// Send private configuration on stdin and discard potentially sensitive build logs.
-    pub(crate) fn run_quiet_with_input(
+    /// Send private configuration on stdin and return a bounded diagnostic
+    /// tail for classification. Both child streams can contain secrets.
+    pub(crate) fn private_diagnostics(
         &self,
         program: &str,
         args: &[String],
         contents: &[u8],
-    ) -> Result<ExitStatus> {
-        let spec = self.transport(program, args, None, false, self.payload_prompts());
-        let mut child = Command::new(spec.program)
-            .args(spec.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .with_context(|| format!("could not start {program:?} on provider {:?}", self.name))?;
-        let written = child
-            .stdin
-            .take()
-            .context("open build input")
-            .and_then(|mut stdin| stdin.write_all(contents).context("send build input"));
-        let status = child.wait().context("wait for provider build process")?;
-        written?;
-        Ok(status)
+    ) -> Result<(ExitStatus, String)> {
+        let command = self.prompting_command(None, program, args, self.payload_prompts());
+        let (output, tail) =
+            diagnostics::output(command, Stdout::PrivateDiagnostics, Input::Bytes(contents))
+                .with_context(|| self.execution_context(program))?;
+        Ok((output.status, tail))
     }
 
     pub(crate) fn run(&self, program: &str, args: &[String]) -> Result<String> {

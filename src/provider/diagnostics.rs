@@ -13,6 +13,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use super::private_file::Inherited;
 
 const LOG_TAIL_BYTES: usize = 4096;
+const PRIVATE_TAIL_BYTES: usize = 32 * 1024;
 const POST_EXIT_LOG_LIMIT: usize = 1024 * 1024;
 const IDLE_TIMEOUT: Timespec = Timespec {
     tv_sec: 0,
@@ -22,6 +23,8 @@ const IDLE_TIMEOUT: Timespec = Timespec {
 #[derive(Clone, Copy)]
 pub(super) enum Stdout {
     Diagnostics,
+    /// Capture both streams for private classification without displaying them.
+    PrivateDiagnostics,
     Result,
     /// A result of at most this many bytes; more output fails.
     Limited(usize),
@@ -43,7 +46,7 @@ pub(super) fn output(
     input: Input<'_>,
 ) -> Result<(Output, String)> {
     let (reader, writer) = io::pipe().context("open provisioning diagnostics pipe")?;
-    if matches!(stdout, Stdout::Diagnostics) {
+    if matches!(stdout, Stdout::Diagnostics | Stdout::PrivateDiagnostics) {
         command.stdout(OwnedFd::from(
             writer.try_clone().context("duplicate diagnostics stream")?,
         ));
@@ -55,7 +58,13 @@ pub(super) fn output(
     thread::scope(|scope| {
         let finished = &finished;
         let drain = thread::Builder::new()
-            .spawn_scoped(scope, move || relay(reader, finished))
+            .spawn_scoped(scope, move || {
+                relay(
+                    reader,
+                    finished,
+                    matches!(stdout, Stdout::PrivateDiagnostics),
+                )
+            })
             .context("start provisioning diagnostics reader")?;
         let output = run(&mut command, input, stdout);
         drop(command);
@@ -90,7 +99,7 @@ fn run(command: &mut Command, input: Input<'_>, stdout: Stdout) -> Result<Output
     };
     let output = match stdout {
         Stdout::Limited(limit) => limited(child, limit)?,
-        Stdout::Diagnostics | Stdout::Result => child
+        Stdout::Diagnostics | Stdout::PrivateDiagnostics | Stdout::Result => child
             .wait_with_output()
             .context("wait for provider command")?,
     };
@@ -123,14 +132,23 @@ fn limited(mut child: Child, limit: usize) -> Result<Output> {
     })
 }
 
-fn relay(mut reader: PipeReader, finished: &AtomicBool) -> String {
-    let mut destination = io::stderr()
-        .as_fd()
-        .try_clone_to_owned()
-        .ok()
-        .map(File::from);
+fn relay(mut reader: PipeReader, finished: &AtomicBool, private: bool) -> String {
+    let mut destination = if private {
+        None
+    } else {
+        io::stderr()
+            .as_fd()
+            .try_clone_to_owned()
+            .ok()
+            .map(File::from)
+    };
+    let limit = if private {
+        PRIVATE_TAIL_BYTES
+    } else {
+        LOG_TAIL_BYTES
+    };
     let mut buffer = [0; LOG_TAIL_BYTES];
-    let mut tail = Vec::with_capacity(LOG_TAIL_BYTES);
+    let mut tail = Vec::with_capacity(limit);
     let mut drained_after_exit = 0;
     let mut truncated = false;
     loop {
@@ -163,7 +181,7 @@ fn relay(mut reader: PipeReader, finished: &AtomicBool) -> String {
             // Drain the child's output even if the terminal or log reader closes.
             destination = None;
         }
-        let overflow = (tail.len() + chunk.len()).saturating_sub(LOG_TAIL_BYTES);
+        let overflow = (tail.len() + chunk.len()).saturating_sub(limit);
         truncated |= overflow > 0;
         tail.drain(..overflow);
         tail.extend_from_slice(chunk);
@@ -188,9 +206,10 @@ fn relay(mut reader: PipeReader, finished: &AtomicBool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::relay;
+    use super::{PRIVATE_TAIL_BYTES, relay};
     use std::{
         io,
+        io::Write,
         sync::{atomic::AtomicBool, mpsc},
         thread,
         time::Duration,
@@ -202,11 +221,27 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         thread::scope(|scope| {
             scope.spawn(move || {
-                let _ = sender.send(relay(reader, &AtomicBool::new(true)));
+                let _ = sender.send(relay(reader, &AtomicBool::new(true), false));
             });
             let result = receiver.recv_timeout(Duration::from_secs(2));
             drop(writer);
             assert_eq!(result?, "");
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn private_capture_keeps_a_bounded_tail() -> anyhow::Result<()> {
+        let (reader, mut writer) = io::pipe()?;
+        thread::scope(|scope| {
+            let drain = scope.spawn(move || relay(reader, &AtomicBool::new(false), true));
+            writer.write_all(&vec![b'x'; 2 * PRIVATE_TAIL_BYTES])?;
+            writer.write_all(b"\nlast line\n")?;
+            drop(writer);
+            let tail = drain
+                .join()
+                .map_err(|_| anyhow::anyhow!("diagnostic reader terminated"))?;
+            assert_eq!(tail, "last line");
             Ok(())
         })
     }

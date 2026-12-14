@@ -144,6 +144,55 @@ fn created_nothing(f: &Fixture) -> Result<()> {
 }
 
 #[test]
+fn feature_build_failure_reports_the_declared_reference_without_child_output() -> Result<()> {
+    for (provider, level) in [("local", "info"), ("remote", "debug")] {
+        let f = feature_fixture(&json!({}), &label(&json!({}))?)?;
+        script(
+            &f.0.join("devcontainer"),
+            r#"#!/bin/sh
+case "$1" in
+    --version) echo 0.92.0 ;;
+    build)
+        echo 'builder-private-stdout'
+        printf '%s\n' 'ERROR: Feature "builder-private-name" (example.invalid/features/tool) failed to install! builder-private-stderr' >&2
+        exit 17
+        ;;
+    *) exit 96 ;;
+esac
+"#,
+        )?;
+        let command = f
+            .command(provider)
+            .env("SSHPOD_LOG_LEVEL", level)
+            .env("IMAGE_LABEL", r#""{\"remoteUser\":\"base-user\"}""#)
+            .args(["up", "demo", "--provider", provider])
+            .output()?;
+        assert!(!String::from_utf8(command.stdout.clone())?.contains("builder-private"));
+        let stderr = failed(command)?;
+        let detail = format!("Feature \"{FEATURE}\" failed to install");
+        assert!(
+            stderr.contains(&detail) && stderr.contains("17"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("builder-private"), "{stderr}");
+        let logs = f
+            .command(provider)
+            .args(["logs", "demo", "--provider", provider])
+            .output()?;
+        assert!(
+            logs.status.success(),
+            "{}",
+            String::from_utf8_lossy(&logs.stderr)
+        );
+        let logs = String::from_utf8(logs.stdout)?;
+        assert!(logs.contains(&detail), "{logs}");
+        assert!(!logs.contains("builder-private"), "{logs}");
+        created_nothing(&f)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn feature_requests_need_client_approval_and_merge_with_the_project() -> Result<()> {
     for provider in ["local", "remote"] {
         let f = feature_fixture(

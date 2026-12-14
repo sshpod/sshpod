@@ -2,6 +2,7 @@
 //! workspace lifecycle and passes the resolver a private build-only project.
 
 mod build;
+mod diagnostics;
 mod inputs;
 mod metadata;
 
@@ -433,7 +434,7 @@ impl<'a> FeaturePlan<'a> {
             container_user: self.container_user.as_deref(),
         };
         let podman = executor.provider().podman().into_owned();
-        let status = executor.run_quiet_with_input(
+        let (status, tail) = executor.private_diagnostics(
             "sh",
             &[
                 "-c".into(),
@@ -453,13 +454,18 @@ impl<'a> FeaturePlan<'a> {
             ],
             &serde_json::to_vec(&config)?,
         )?;
-        // Build logs can contain Feature options and repository-provided output.
-        ensure!(
-            status.success(),
-            "Dev Container Feature build failed on provider {:?} ({}). Check registry access, the Feature options, lockfile and install script",
-            executor.provider_name(),
-            status
-        );
+        if !status.success() {
+            let detail = diagnostics::summarize(&tail, self.declarations.keys().copied());
+            crate::progress::record_progress(
+                crate::progress::Level::Error,
+                format_args!("{detail}"),
+            );
+            bail!(
+                "Dev Container Feature build failed on provider {:?} ({}). {detail}",
+                executor.provider_name(),
+                status
+            );
+        }
         let (id, label, process_user) = crate::podman::inspect_image_fields(executor, tag, false)
             .context("Feature image inspection failed")?;
         ensure!(

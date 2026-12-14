@@ -293,6 +293,10 @@ approval. A grant is per client and provider, not per source, so
 `cap-add:NET_RAW` covers that capability whether the project or a Feature
 requests it. `up` and `rebuild` print
 `Feature "<id>" requests runtime settings: ...` for each requesting Feature.
+For standalone workspaces, failed Feature builds report a diagnostic summary
+in the command error and in `sshpod logs`. The summary can identify a declared
+Feature when the builder reports its installer failure. sshpod keeps raw
+builder output private at every log level because it may contain Feature options.
 The Feature builder copies only some manifest properties into the label, so
 before the build sshpod also reads each local Feature's staged
 `devcontainer-feature.json` as JSONC, with repeated keys rejected, and
