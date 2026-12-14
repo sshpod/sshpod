@@ -763,13 +763,48 @@ fn legacy_compose_state(f: &Fixture, target: (&str, &str)) -> Result<String> {
         .pointer(&format!("/targetOptions/{workspace}/{provider}/compose"))
         .and_then(Value::as_object)
         .context("missing Compose state")?;
+    let yaml = legacy_compose_yaml(&entry, state)?;
+    remove_compose_stack(f)?;
+    Ok(yaml)
+}
+
+fn legacy_compose_yaml(entry: &str, state: &serde_json::Map<String, Value>) -> Result<String> {
     let mut yaml = format!("{entry}      compose:\n");
-    for (key, value) in state {
+    for key in [
+        "project",
+        "file",
+        "fingerprint",
+        "source_key",
+        "feature_image",
+    ] {
+        let Some(value) = state.get(key) else {
+            continue;
+        };
         let value = value.as_str().context("non-string Compose state")?;
         writeln!(yaml, "        {key}: '{value}'")?;
     }
-    remove_compose_stack(f)?;
     Ok(yaml)
+}
+
+#[test]
+fn legacy_compose_state_excludes_new_fields_on_selinux_hosts() -> Result<()> {
+    let current = serde_json::json!({
+        "project": "sshpod-legacy",
+        "file": "/checkout/compose.yaml",
+        "fingerprint": "compose-v2:legacy",
+        "source_key": "legacy-source",
+        "relabel_checkout": true,
+        "recovery": {"user": "1000:1000"},
+    });
+    let state = current.as_object().context("Compose state")?;
+    let yaml = legacy_compose_yaml("  demo:\n    local:\n", state)?;
+    let legacy: Value = serde_saphyr::from_str(&yaml)?;
+    let expected = serde_json::json!({"demo":{"local":{"compose":{
+        "project":"sshpod-legacy", "file":"/checkout/compose.yaml",
+        "fingerprint":"compose-v2:legacy", "source_key":"legacy-source"
+    }}}});
+    assert_eq!(legacy, expected);
+    Ok(())
 }
 
 #[test]
