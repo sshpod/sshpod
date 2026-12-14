@@ -16,6 +16,8 @@
 mod document;
 mod error;
 
+use std::collections::BTreeSet;
+
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -317,6 +319,7 @@ impl FeatureRuntime {
         label: &[u8],
         base: Option<&[u8]>,
         declared: &[&str],
+        locked: &BTreeSet<String>,
     ) -> Result<Self, FeatureMetadataError> {
         if label.len() > LABEL_LIMIT {
             return Err(FeatureMetadataError::TooLarge(Document::Label));
@@ -365,7 +368,7 @@ impl FeatureRuntime {
                 Some(_) => return Err(FeatureMetadataError::InvalidId { index }),
             };
             let feature = feature_name(id);
-            if !declared.contains(&id) {
+            if !declared.contains(&id) && !locked.contains(id) {
                 return Err(FeatureMetadataError::Undeclared { index, feature });
             }
             // The verified base prefix cannot contribute to this build,

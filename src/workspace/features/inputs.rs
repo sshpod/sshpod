@@ -17,6 +17,9 @@ pub(in crate::workspace) struct Verified {
     pub(super) manifests: BTreeMap<String, String>,
 }
 const GUIDANCE: &str = "Compose Features require a complete frozen lockfile; generate and commit the lockfile, then retry";
+const INVALID_LOCK: &str =
+    "Feature lockfile must pin OCI references and include records for their dependencies";
+pub(in crate::workspace) const LOCK_LIMIT: usize = 256 * 1024;
 #[derive(Deserialize)]
 struct Lock {
     features: BTreeMap<String, Locked>,
@@ -33,7 +36,7 @@ impl Lock {
     fn validate(&self, direct: &indexmap::IndexMap<&str, Value>) -> Result<()> {
         for (id, entry) in &self.features {
             validate_reference(id)?;
-            let (repo, hash) = entry.resolved.rsplit_once('@').context(GUIDANCE)?;
+            let (repo, hash) = entry.resolved.rsplit_once('@').context(INVALID_LOCK)?;
             let (name, pin) = id
                 .split_once('@')
                 .map_or((id.as_str(), None), |(name, pin)| (name, Some(pin)));
@@ -48,15 +51,15 @@ impl Lock {
                     && repo_name.eq_ignore_ascii_case(repo)
                     && hash == entry.integrity
                     && pin.is_none_or(|pin| pin == hash),
-                GUIDANCE
+                INVALID_LOCK
             );
-            validate_digest(hash).context(GUIDANCE)?;
+            validate_digest(hash).context(INVALID_LOCK)?;
             for child in &entry.depends_on {
-                ensure!(self.features.contains_key(child), GUIDANCE);
+                ensure!(self.features.contains_key(child), INVALID_LOCK);
             }
         }
         for id in direct.keys().filter(|id| !id.starts_with("./")) {
-            ensure!(self.features.contains_key(*id), GUIDANCE);
+            ensure!(self.features.contains_key(*id), INVALID_LOCK);
         }
         Ok(())
     }
@@ -70,7 +73,7 @@ impl FeaturePlan<'_> {
         let bytes = read_file(executor, &self.lock_path).context(GUIDANCE)?;
         ensure!(hex_digest("", &Sha256::digest(&bytes))? == hash, GUIDANCE);
         let lock: Lock = serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!(GUIDANCE))?;
-        lock.validate(&self.declarations)?;
+        lock.validate(&self.declarations).context(GUIDANCE)?;
         let mut verified = Verified {
             installed: Vec::new(),
             manifests: BTreeMap::new(),
@@ -142,6 +145,31 @@ impl FeaturePlan<'_> {
         Ok(verified)
     }
 }
+pub(super) fn frozen_references(
+    executor: &Executor,
+    path: &str,
+    expected: &str,
+) -> Result<BTreeSet<String>> {
+    let bytes = read_file(executor, path)?;
+    ensure!(
+        hex_digest("", &Sha256::digest(&bytes))? == expected,
+        "Feature lockfile changed while preparing build"
+    );
+    locked_references(&bytes)
+}
+
+pub(in crate::workspace) fn locked_references(bytes: &[u8]) -> Result<BTreeSet<String>> {
+    ensure!(
+        bytes.len() <= LOCK_LIMIT,
+        "Feature lockfile exceeds its size limit"
+    );
+    let lock: Lock = serde_json::from_slice(bytes)
+        .map_err(|_| anyhow::anyhow!("invalid frozen Feature lockfile"))?;
+    lock.validate(&indexmap::IndexMap::new())
+        .context("invalid frozen Feature lockfile")?;
+    Ok(lock.features.into_keys().collect())
+}
+
 fn read_file(executor: &Executor, path: &str) -> Result<Vec<u8>> {
     capture(
         executor,
@@ -160,7 +188,7 @@ fn capture(
         None,
         program,
         args,
-        256 * 1024,
+        LOCK_LIMIT,
         std::time::Duration::from_secs(60),
         operation,
     )? {

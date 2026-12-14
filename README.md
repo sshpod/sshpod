@@ -302,8 +302,12 @@ before the build sshpod also reads each local Feature's staged
 `devcontainer-feature.json` as JSONC, with repeated keys rejected, and
 fails on the same unsupported runtime properties, such as `waitFor`,
 `initializeCommand`, `mounts`, `entrypoint`, lifecycle hooks, `remoteEnv`,
-`containerUser` or `privileged: true`, and on a `dependsOn` entry the
-project does not declare by exactly the same reference. Descriptive and
+`containerUser` or `privileged: true`. A local dependency must be declared by
+the project. An indirect OCI dependency can instead be pinned by the
+`devcontainer-lock.json` (or `.devcontainer-lock.json` for a dotfile
+configuration). The Dev Container CLI verifies the complete lockfile in frozen
+mode. sshpod applies the same runtime approval policy to direct and indirect
+Features. Descriptive and
 build-time fields such as `version`, `options` and `containerEnv` are
 accepted, and keys outside the metadata vocabulary, such as `$schema`, are
 ignored. An OCI Feature's manifest is not read: properties the builder omits
@@ -1153,15 +1157,14 @@ that renders mounts must bind and honor that field.
   `privileged: false` and `customizations` are inert.
 - sshpod attributes Feature settings from the built image's
   `devcontainer.metadata` label. It must begin with exactly the base image's
-  own entries, followed by one entry for each declared Feature in installation
-  order and an optional final configuration entry without an `id`. Base
+  own entries, followed by entries for direct and locked transitive Features
+  in installation order and an optional final configuration entry without an `id`. Base
   entries and the final entry stay inert. A declared Feature can reuse an
   ID in the base prefix if it also has its own entry after that prefix.
-  A changed base prefix, an entry for
-  an undeclared Feature (including Features added through `dependsOn`), a
-  missing or repeated entry for a newly installed Feature, a repeated key
-  anywhere in an entry, more than 128 entries or more
-  than 64 KiB fails closed before the user-mapping probe.
+  A changed base prefix, an entry for a Feature outside the project and
+  the verified frozen lockfile, a missing direct Feature entry, a repeated
+  Feature ID after the base prefix, a repeated key anywhere in an entry,
+  more than 128 entries or more than 64 KiB fails closed before the user-mapping probe.
 - For image/Dockerfile workspaces, the default source bind mount targets
   `/workspaces/<workspace>` or the configured `workspaceFolder`. It uses the
   canonical checkout path on the selected provider and `relabel=shared` (`z`),
@@ -1780,7 +1783,7 @@ cannot read is reported as unknown, never as a pass.
 
 Current runtime exclusions include Feature mounts, entrypoints, lifecycle hooks
 and other Feature runtime properties beyond `init`, `capAdd` and
-`securityOpt`, Features added through `dependsOn`, other `runArgs`,
+`securityOpt`, unpinned transitive OCI Features, other `runArgs`,
 and user UID updates. Secrets metadata and unknown extensions remain inert.
 
 ## Direction and scope

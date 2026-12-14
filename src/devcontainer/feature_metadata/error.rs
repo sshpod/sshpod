@@ -125,7 +125,7 @@ impl fmt::Display for FeatureMetadataError {
             }
             Self::Undeclared { index, feature } => write!(
                 f,
-                "{label} entry {index}: Feature {feature} is not declared by the project; Features added as dependencies are not supported yet"
+                "{label} entry {index}: Feature {feature} is not declared by the project; transitive OCI Features require a complete frozen lockfile"
             ),
             Self::Ambiguous { index, feature } => write!(
                 f,
@@ -139,7 +139,7 @@ impl fmt::Display for FeatureMetadataError {
                 dependency,
             } => write!(
                 f,
-                "Feature {dependency} (dependency of {feature}) is not declared by the project; Features added as dependencies are not supported yet"
+                "Feature {dependency} (dependency of {feature}) is not declared by the project; transitive OCI Features require a complete frozen lockfile"
             ),
             Self::Unsupported {
                 index,

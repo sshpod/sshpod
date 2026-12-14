@@ -94,8 +94,10 @@ settings that need approval also appear as `Requires approval` lines.
 Build-only properties such as `options` and `containerEnv` are accepted,
 unknown keys such as `$schema` are ignored, and unsupported runtime properties, such as
 `waitFor` or `initializeCommand`, are reported together with the project's,
-as is a `dependsOn` entry the project does not declare. `up` reads the staged
-manifest with the same rules before the build. OCI Features are named as
+as is a `dependsOn` entry absent from the project and the verified OCI
+lockfile inventory. `up` reads the staged manifest with the same rules before
+the build, then verifies the resolved inventory through the CLI's frozen
+mode. OCI Features are named as
 unresolved, because their metadata is known only after the build:
 
 ```text

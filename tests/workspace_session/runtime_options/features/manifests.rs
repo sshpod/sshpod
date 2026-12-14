@@ -137,6 +137,72 @@ fn commented_manifests_are_read_the_same_way_by_check_and_up() -> Result<()> {
 }
 
 #[test]
+fn transitive_oci_features_need_a_frozen_lock_and_runtime_approval() -> Result<()> {
+    if !STAGES_FEATURES {
+        return Ok(());
+    }
+    for provider in ["local", "remote"] {
+        let f = local_fixture(
+            &serde_json::to_vec(&json!({
+                "id":"tool", "dependsOn":{FEATURE:{}}
+            }))?,
+            &json!({}),
+        )?;
+        let stderr = failed(run(&f, provider, "up", &[])?)?;
+        assert!(
+            stderr.contains("require a complete frozen lockfile"),
+            "{stderr}"
+        );
+        assert_eq!(builds(&f)?, 0);
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let lock = f.0.join("project/.devcontainer-lock.json");
+        fs::write(&lock, r#"{"features":{}}"#)?;
+        let (success, stdout) = check(&f)?;
+        assert!(
+            !success && stdout.contains("require a complete frozen lockfile"),
+            "{stdout}"
+        );
+        fs::write(
+            &lock,
+            serde_json::to_vec(&json!({"features":{
+                FEATURE:{
+                    "version":"1.0.0",
+                    "resolved":format!("example.invalid/features/tool@{digest}"),
+                    "integrity":digest
+                }
+            }}))?,
+        )?;
+        let (success, stdout) = check(&f)?;
+        assert!(
+            success
+                && stdout.contains(&format!(
+                    "Feature \"{FEATURE}\": runtime metadata unresolved"
+                )),
+            "{stdout}"
+        );
+        let entries = json!([
+            {"remoteUser":"base-user"},
+            {"id":FEATURE, "capAdd":["NET_RAW"]},
+            {"id":LOCAL}
+        ]);
+        set_label(&f, &entries)?;
+        let builder = f.0.join("devcontainer");
+        let stub = fs::read_to_string(&builder)?.replace(
+            "build) echo build",
+            "build) for last do :; done; test \"$last\" = --frozen-lockfile; echo build",
+        );
+        script(&builder, &stub)?;
+        let stderr = failed(run(&f, provider, "up", &[])?)?;
+        assert!(stderr.contains("cap-add:NET_RAW: use --allow"), "{stderr}");
+        assert_eq!(builds(&f)?, 1);
+        created_nothing(&f)?;
+        succeeded(run(&f, provider, "up", &["--allow", "cap-add:NET_RAW"])?)?;
+        assert_eq!(values(&read(&f, "create-args")?, "--cap-add"), ["NET_RAW"]);
+    }
+    Ok(())
+}
+
+#[test]
 fn check_reports_local_requests_and_refuses_undeclared_dependencies() -> Result<()> {
     let f = local_fixture(b"{}", &json!({}))?;
     write_config(&f, &json!({"features":{LOCAL:{}, FEATURE:{}}}))?;
@@ -168,7 +234,7 @@ fn check_reports_local_requests_and_refuses_undeclared_dependencies() -> Result<
     unsupported(
         &f,
         &format!(
-            "Feature \"ghcr.io/x/dep:1\" (dependency of \"{LOCAL}\") is not declared by the project; Features added as dependencies are not supported yet"
+            "Feature \"ghcr.io/x/dep:1\" (dependency of \"{LOCAL}\") is not declared by the project; transitive OCI Features require a complete frozen lockfile"
         ),
     )?;
     fs::write(
@@ -322,7 +388,7 @@ fn missing_feature_directories_are_reported_as_absent() -> Result<()> {
 /// The message `check` and `up` report for an undeclared dependency.
 fn undeclared(dependency: &str, feature: &str) -> String {
     format!(
-        "Feature \"{dependency}\" (dependency of \"{feature}\") is not declared by the project; Features added as dependencies are not supported yet"
+        "Feature \"{dependency}\" (dependency of \"{feature}\") is not declared by the project; transitive OCI Features require a complete frozen lockfile"
     )
 }
 

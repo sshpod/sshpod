@@ -190,3 +190,35 @@ feature-tool >> /install-order",
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires rootless Podman, the Dev Container CLI, and registry access"]
+fn standalone_resolves_a_transitive_oci_feature_from_the_frozen_lockfile() -> Result<()> {
+    let f = fixture()?;
+    local_feature(&f, "bash", json!({}), "apk add --no-cache bash")?;
+    local_feature(
+        &f,
+        "consumer",
+        json!({"dependsOn": {super::FEATURE: {"version":"os-provided", "ppa":false}}}),
+        "git --version > /dependency-version",
+    )?;
+    let ws = workspace(
+        &f,
+        &json!({
+            "image":super::IMAGE,
+            "features":{"./consumer":{}, "./bash":{}},
+            "overrideFeatureInstallOrder":["./bash"],
+        }),
+    )?;
+    fs::write(
+        f.directory
+            .join("project/.devcontainer/devcontainer-lock.json"),
+        include_str!("../fixtures/compose-git-feature-lock.json"),
+    )?;
+    ws.run(&["up", &ws.name])?;
+    assert!(
+        ws.run(&["exec", &ws.name, "--", "cat", "/dependency-version"])?
+            .starts_with("git version ")
+    );
+    Ok(())
+}

@@ -1,4 +1,4 @@
-use std::error::Error;
+use std::{collections::BTreeSet, error::Error};
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -54,11 +54,11 @@ fn rejects_decoded_prototype_keys_at_every_manifest_depth() -> Result<()> {
 fn rejects_ten_thousand_nested_arrays_without_recursing() {
     let nested = format!("{}0{}", "[".repeat(10_000), "]".repeat(10_000));
     assert!(matches!(
-        FeatureRuntime::attribute(nested.as_bytes(), None, &[]),
+        attribute_unlocked(nested.as_bytes(), None, &[]),
         Err(FeatureMetadataError::TooDeep(Document::Label))
     ));
     assert!(matches!(
-        FeatureRuntime::attribute(b"[]", Some(nested.as_bytes()), &[]),
+        attribute_unlocked(b"[]", Some(nested.as_bytes()), &[]),
         Err(FeatureMetadataError::TooDeep(Document::BaseLabel))
     ));
     assert!(matches!(
@@ -102,6 +102,14 @@ fn nesting_limit_counts_containers_but_not_strings_or_comments() -> Result<()> {
     );
     Ok(())
 }
+fn attribute_unlocked(
+    label: &[u8],
+    base: Option<&[u8]>,
+    declared: &[&str],
+) -> Result<FeatureRuntime, FeatureMetadataError> {
+    FeatureRuntime::attribute(label, base, declared, &BTreeSet::new())
+}
+
 fn base_label(base: &[Value]) -> Result<Option<Vec<u8>>> {
     Ok(if base.is_empty() {
         None
@@ -111,7 +119,7 @@ fn base_label(base: &[Value]) -> Result<Option<Vec<u8>>> {
 }
 
 fn attribute(entries: &Value, base: &[Value], declared: &[&str]) -> Result<FeatureRuntime> {
-    Ok(FeatureRuntime::attribute(
+    Ok(attribute_unlocked(
         &serde_json::to_vec(entries)?,
         base_label(base)?.as_deref(),
         declared,
@@ -131,7 +139,7 @@ fn chain(error: &dyn Error) -> String {
 }
 
 fn rejected_with_base(label: &[u8], base: Option<&[u8]>, declared: &[&str]) -> Result<String> {
-    match FeatureRuntime::attribute(label, base, declared) {
+    match attribute_unlocked(label, base, declared) {
         Ok(runtime) => bail!("accepted {runtime:?}"),
         Err(error) => Ok(chain(&error)),
     }
@@ -210,6 +218,30 @@ fn attributes_feature_entries_after_the_base_prefix_in_installation_order() -> R
         inert.apply(&project(None, &[], &[])?),
         project(None, &[], &[])?
     );
+    Ok(())
+}
+
+#[test]
+fn attributes_locked_dependencies_and_requires_new_entries_for_direct_features() -> Result<()> {
+    let locked = BTreeSet::from(["dependency".to_owned()]);
+    let label = br#"[{"id":"dependency","init":true},{"id":"direct"}]"#;
+    let runtime = FeatureRuntime::attribute(label, None, &["direct"], &locked)?;
+    assert_eq!(
+        settings(&runtime),
+        [(r#""dependency""#.to_owned(), vec!["init".to_owned()])]
+    );
+    assert!(matches!(
+        FeatureRuntime::attribute(label, None, &["missing"], &locked),
+        Err(FeatureMetadataError::Undeclared { .. })
+    ));
+    assert!(matches!(
+        FeatureRuntime::attribute(br#"[{"id":"dependency"}]"#, None, &["direct"], &locked),
+        Err(FeatureMetadataError::Missing { .. })
+    ));
+    assert!(matches!(
+        FeatureRuntime::attribute(label, None, &["direct"], &BTreeSet::new()),
+        Err(FeatureMetadataError::Undeclared { .. })
+    ));
     Ok(())
 }
 
@@ -346,8 +378,7 @@ fn compares_base_entries_losslessly_but_ignores_formatting() -> Result<()> {
         ),
     ] {
         assert!(
-            FeatureRuntime::attribute(built.as_bytes(), Some(base.as_bytes()), &["a"])?
-                .contributes(),
+            attribute_unlocked(built.as_bytes(), Some(base.as_bytes()), &["a"])?.contributes(),
             "{base} {built}"
         );
     }
@@ -357,8 +388,8 @@ fn compares_base_entries_losslessly_but_ignores_formatting() -> Result<()> {
 #[test]
 fn accepts_single_object_labels_and_rejects_unattributed_shapes() -> Result<()> {
     let single = br#"{"id":"a","init":true}"#;
-    assert!(FeatureRuntime::attribute(single, None, &["a"])?.contributes());
-    let runtime = FeatureRuntime::attribute(
+    assert!(attribute_unlocked(single, None, &["a"])?.contributes());
+    let runtime = attribute_unlocked(
         br#"[{"remoteUser":"x"},{"id":"a","init":true}]"#,
         Some(br#"{"remoteUser":"x"}"#),
         &["a"],
@@ -470,8 +501,7 @@ fn rejects_malformed_and_null_values_with_the_property() -> Result<()> {
 
 #[test]
 fn exposes_the_runtime_option_error_as_the_source() -> Result<()> {
-    let Err(error) =
-        FeatureRuntime::attribute(br#"[{"id":"a","capAdd":["SYS_ADMIN"]}]"#, None, &["a"])
+    let Err(error) = attribute_unlocked(br#"[{"id":"a","capAdd":["SYS_ADMIN"]}]"#, None, &["a"])
     else {
         bail!("accepted SYS_ADMIN");
     };
@@ -544,7 +574,7 @@ fn bounds_entries_and_label_size_at_the_exact_limits() -> Result<()> {
 
     let mut label = serde_json::to_vec(&json!([{"id":"a","init":true}]))?;
     label.resize(64 * 1024, b' ');
-    assert!(FeatureRuntime::attribute(&label, None, &["a"])?.contributes());
+    assert!(attribute_unlocked(&label, None, &["a"])?.contributes());
     label.push(b' ');
     assert_eq!(
         rejected(&label, &[], &["a"])?,
@@ -568,7 +598,7 @@ fn fails_closed_when_provenance_does_not_match_the_build() -> Result<()> {
         (
             json!([{"remoteUser":"base"},{"id":"inherited","init":true},{"id":"a"},{"id":"dependency","capAdd":["NET_RAW"]}]),
             vec!["a"],
-            "Feature image devcontainer.metadata entry 3: Feature \"dependency\" is not declared by the project; Features added as dependencies are not supported yet".to_owned(),
+            "Feature image devcontainer.metadata entry 3: Feature \"dependency\" is not declared by the project; transitive OCI Features require a complete frozen lockfile".to_owned(),
         ),
         (
             json!([{"remoteUser":"base"},{"id":"inherited","init":true},{"id":"a"}]),
@@ -725,7 +755,7 @@ fn reads_local_manifests_as_jsonc_tolerating_build_only_properties() -> Result<(
 #[test]
 fn reads_labels_as_strict_json_tokens() -> Result<()> {
     let escaped = br#"[{"id":"a","customizations":{"note":"\t"},"init":true}]"#;
-    assert!(FeatureRuntime::attribute(escaped, None, &["a"])?.contributes());
+    assert!(attribute_unlocked(escaped, None, &["a"])?.contributes());
     let malformed = "invalid JSON in Feature image devcontainer.metadata at line 1 column";
     for label in [
         "[{\"id\":\"a\",\"customizations\":{\"note\":\"\t\"}}]",

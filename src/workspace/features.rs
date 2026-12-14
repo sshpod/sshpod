@@ -6,8 +6,13 @@ mod diagnostics;
 mod inputs;
 mod metadata;
 
+pub(super) use inputs::{LOCK_LIMIT, locked_references};
+
 use metadata::MetadataPolicy;
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use indexmap::IndexMap;
@@ -169,15 +174,7 @@ impl<'a> FeaturePlan<'a> {
                 local_inputs.insert(reference.to_owned(), digest);
             }
         }
-        let lock_name = if Path::new(project.config_path())
-            .file_name()
-            .is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
-        {
-            ".devcontainer-lock.json"
-        } else {
-            "devcontainer-lock.json"
-        };
-        let lock_path = join_path(directory, lock_name);
+        let lock_path = join_path(directory, lock_name(project.config_path()));
         let lock = executor.run("sh", &["-ec".into(),
             r#"if [ -e "$1" ] || [ -L "$1" ]; then test -f "$1" && test ! -L "$1" && sha256sum < "$1"; fi"#.into(),
             "sh".into(), lock_path.clone()])?;
@@ -356,7 +353,24 @@ impl<'a> FeaturePlan<'a> {
         }
     }
 
-    fn stage_inputs(&self, executor: &Executor, config_dir: &str) -> Result<&'static str> {
+    fn stage_inputs(&self, executor: &Executor, config_dir: &str) -> Result<BTreeSet<String>> {
+        let locked = if let Some(expected) = &self.lock_digest {
+            let path = join_path(config_dir, "devcontainer-lock.json");
+            executor.run(
+                "cp",
+                &[
+                    "--no-dereference".into(),
+                    "--".into(),
+                    self.lock_path.clone(),
+                    path.clone(),
+                ],
+            )?;
+            executor.run("test", &["!".into(), "-L".into(), path.clone()])?;
+            inputs::frozen_references(executor, &path, expected)
+                .context("Dev Container Feature build failed while verifying the frozen lockfile")?
+        } else {
+            BTreeSet::new()
+        };
         let declared: Vec<&str> = self.declarations.keys().copied().collect();
         for (reference, expected) in &self.local_inputs {
             let source = join_path(&self.directory, reference);
@@ -381,37 +395,15 @@ impl<'a> FeaturePlan<'a> {
                 hash_tree(executor, config_dir, &target)? == *expected,
                 "local Feature changed while preparing build"
             );
-            validate_staged_manifest(executor, reference, &target, &declared)?;
+            let manifest = staged_manifest(executor, reference, &target)?;
+            if let Some((_, error)) = manifest
+                .undeclared(&declared)
+                .find(|(dependency, _)| !locked.contains(*dependency))
+            {
+                return Err(error.into());
+            }
         }
-        let lock_option = if let Some(expected) = &self.lock_digest {
-            let path = join_path(config_dir, "devcontainer-lock.json");
-            executor.run(
-                "cp",
-                &[
-                    "--no-dereference".into(),
-                    "--".into(),
-                    self.lock_path.clone(),
-                    path.clone(),
-                ],
-            )?;
-            let hash = executor.run(
-                "sh",
-                &[
-                    "-ec".into(),
-                    r#"test ! -L "$1" && sha256sum < "$1""#.into(),
-                    "sh".into(),
-                    path,
-                ],
-            )?;
-            ensure!(
-                digest(&hash)? == expected,
-                "Feature lockfile changed while preparing build"
-            );
-            "--frozen-lockfile"
-        } else {
-            "--no-lockfile"
-        };
-        Ok(lock_option)
+        Ok(locked)
     }
 
     fn build_in(
@@ -425,7 +417,12 @@ impl<'a> FeaturePlan<'a> {
         let workspace = join_path(dir, "project");
         let config_dir = join_path(&workspace, ".devcontainer");
         executor.run("mkdir", &["-p".into(), "--".into(), config_dir.clone()])?;
-        let lock_option = self.stage_inputs(executor, &config_dir)?;
+        let locked = self.stage_inputs(executor, &config_dir)?;
+        let lock_option = if self.lock_digest.is_some() {
+            "--frozen-lockfile"
+        } else {
+            "--no-lockfile"
+        };
         let config = BuildConfig {
             image,
             features: &self.declarations,
@@ -474,7 +471,10 @@ impl<'a> FeaturePlan<'a> {
         );
         let label = label.context("missing devcontainer.metadata in Feature image")?;
         let declared: Vec<&str> = self.declarations.keys().copied().collect();
-        let runtime = FeatureRuntime::attribute(label.as_bytes(), base.label(), &declared)?;
+        // A successful frozen build confirms that the CLI generated the same
+        // lockfile from the installations it actually resolved.
+        let runtime =
+            FeatureRuntime::attribute(label.as_bytes(), base.label(), &declared, &locked)?;
         Ok(BuiltFeatures {
             id,
             process_user,
@@ -483,15 +483,8 @@ impl<'a> FeaturePlan<'a> {
     }
 }
 
-/// The builder drops some properties from the label and installs undeclared
-/// dependencies, so read the verified copy it will install from to reject
-/// both before it runs, as `check` does.
-fn validate_staged_manifest(
-    executor: &Executor,
-    reference: &str,
-    staged: &str,
-    declared: &[&str],
-) -> Result<()> {
+/// The label omits some properties. Validate the staged copy before installing.
+fn staged_manifest(executor: &Executor, reference: &str, staged: &str) -> Result<FeatureManifest> {
     // `head` bounds the read on the provider; one byte past the limit is
     // enough for the parser to reject an oversized manifest.
     let (output, _) = executor.bounded_output(
@@ -511,15 +504,22 @@ fn validate_staged_manifest(
         executor.provider_name(),
         output.status
     );
-    let manifest = FeatureManifest::parse(reference, &output.stdout).with_context(|| {
+    FeatureManifest::parse(reference, &output.stdout).with_context(|| {
         format!(
             "invalid devcontainer-feature.json in Feature {}",
             feature_name(reference)
         )
-    })?;
-    match manifest.undeclared(declared).next() {
-        Some((_, error)) => Err(error.into()),
-        None => Ok(()),
+    })
+}
+
+pub(super) fn lock_name(config_path: &str) -> &'static str {
+    if Path::new(config_path)
+        .file_name()
+        .is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
+    {
+        ".devcontainer-lock.json"
+    } else {
+        "devcontainer-lock.json"
     }
 }
 

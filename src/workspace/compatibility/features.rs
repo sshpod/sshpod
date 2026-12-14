@@ -22,6 +22,7 @@ use rustix::{
 use crate::devcontainer::feature_metadata::{
     FeatureManifest, FeatureMetadataError, FeatureRuntime, MANIFEST_LIMIT, feature_name,
 };
+use crate::workspace::features::{LOCK_LIMIT, lock_name, locked_references, validate_reference};
 
 const BENEATH: &str = "local Feature must be beneath .devcontainer";
 const REQUIRED: &str = "local Feature requires install.sh and devcontainer-feature.json";
@@ -56,12 +57,29 @@ pub(super) fn inspect(
     let root = project.root()?;
     let directory = project.config_directory()?;
     let declarations = &project.config().features.declarations;
+    if declarations.is_empty() {
+        return Ok(report);
+    }
+    let locked = read_lockfile(
+        Path::new(root),
+        Path::new(directory),
+        lock_name(project.config_path()),
+    )
+    .and_then(|bytes| bytes.as_deref().map(locked_references).transpose());
+    let locked = match locked {
+        Ok(references) => references.unwrap_or_default(),
+        Err(error) => {
+            unsupported.push(error.to_string());
+            std::collections::BTreeSet::new()
+        }
+    };
     let declared: Vec<&str> = declarations.iter().map(|d| d.reference.as_str()).collect();
     // A dependency shared by several Features is reported once.
     let mut undeclared = HashSet::new();
+    let mut unresolved = HashSet::new();
     for reference in &declared {
         let shown = feature_name(reference);
-        if let Err(error) = crate::workspace::features::validate_reference(reference) {
+        if let Err(error) = validate_reference(reference) {
             unsupported.push(format!("Feature {shown}: {error}"));
             continue;
         }
@@ -86,7 +104,14 @@ pub(super) fn inspect(
             report.requests.push((shown.clone(), settings.join(", ")));
         }
         for (dependency, error) in manifest.undeclared(&declared) {
-            if undeclared.insert(dependency.to_owned())
+            // The builder also verifies that the frozen set was installed.
+            if locked.contains(dependency) {
+                if unresolved.len() < DEPENDENCY_DIAGNOSTIC_LIMIT
+                    && unresolved.insert(dependency.to_owned())
+                {
+                    report.unresolved.push(feature_name(dependency));
+                }
+            } else if undeclared.insert(dependency.to_owned())
                 && undeclared.len() <= DEPENDENCY_DIAGNOSTIC_LIMIT
             {
                 unsupported.push(describe(&error, &shown));
@@ -102,6 +127,40 @@ pub(super) fn inspect(
     }
     report.runtime = FeatureRuntime::new(requests);
     Ok(report)
+}
+
+fn read_lockfile(root: &Path, directory: &Path, name: &str) -> Result<Option<Vec<u8>>> {
+    use anyhow::{Context, ensure};
+
+    let relative = directory
+        .strip_prefix(root)
+        .context("Feature lockfile directory is outside the checkout")?;
+    let mut fd = openat(CWD, root, DIRECTORY, Mode::empty())?;
+    for component in relative.components() {
+        let Component::Normal(name) = component else {
+            anyhow::bail!("invalid Feature lockfile directory");
+        };
+        fd = openat(&fd, name, DIRECTORY, Mode::empty())?;
+    }
+    let file = match openat(
+        &fd,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(file) => File::from(file),
+        Err(Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(error).context("cannot open Feature lockfile"),
+    };
+    ensure!(
+        file.metadata()?.is_file(),
+        "Feature lockfile must be a regular file"
+    );
+    let mut bytes = Vec::new();
+    file.take(u64::try_from(LOCK_LIMIT + 1)?)
+        .read_to_end(&mut bytes)
+        .context("cannot read Feature lockfile")?;
+    Ok(Some(bytes))
 }
 
 /// One line with the typed causes, which the error itself does not repeat.
