@@ -590,10 +590,7 @@ impl<'a> CreationPlan<'a> {
             None => id?,
         };
         let created = claim_created(executor, name, workspace, rebuild_token, &id)?;
-        ensure!(
-            created.image_defaults == image_defaults,
-            "created container has an invalid image defaults record"
-        );
+        podman::verify_created_image_defaults(executor, &created, image_defaults.as_ref())?;
         if !published_ports.is_empty() {
             super::publish::verify_created(executor, &created.id)?;
         }
@@ -690,6 +687,7 @@ impl<'a> CreationPlan<'a> {
                     logs::record_failure("Could not build the Dev Container Features");
                 })?;
             (image.id, image.process_user) = (built.id, built.process_user);
+            image.metadata.feature_environment_digest = built.environment_digest;
             let merged = super::runtime::authorize_features(
                 approval,
                 &self.runtime,

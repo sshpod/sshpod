@@ -115,6 +115,51 @@ fn image_preserves_quoted_feature_metadata_on_reuse_and_restart() -> Result<()> 
 
 #[test]
 #[ignore = "requires a local Feature builder"]
+fn standalone_reads_verified_local_feature_environment_after_restart() -> Result<()> {
+    let f = fixture()?;
+    local_feature(
+        &f,
+        "session-env",
+        json!({
+            "containerEnv":{"FROM_INSTALL":"installed"},
+            "remoteEnv":{
+                "FEATURE_SESSION":"${containerEnv:FROM_INSTALL}/caf\u{e9}-\"quoted\"",
+                "REMOTE_CONTAINERS":null
+            }
+        }),
+        "true",
+    )?;
+    let ws = workspace(
+        &f,
+        &json!({
+            "image":"docker.io/library/alpine:latest",
+            "features":{"./session-env":{}},
+            "userEnvProbe":"none",
+            "postCreateCommand":["sh","-ec",r#"test "$FEATURE_SESSION" = 'installed/café-"quoted"'; test "$REMOTE_CONTAINERS" = true"#]
+        }),
+    )?;
+    for restart in [false, false, true] {
+        if restart {
+            ws.run(&["down", &ws.name])?;
+        }
+        ws.run(&["up", &ws.name])?;
+        assert_eq!(
+            ws.run(&[
+                "exec",
+                &ws.name,
+                "--",
+                "sh",
+                "-ec",
+                r#"printf '%s/%s' "$FEATURE_SESSION" "$SSHPOD""#
+            ])?,
+            r#"installed/café-"quoted"/true"#
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a local Feature builder"]
 fn feature_receives_the_remote_user_before_creating_the_account() -> Result<()> {
     let f = fixture()?;
     fs::write(

@@ -1,6 +1,6 @@
 use std::{error::Error, fmt};
 
-use super::{Document, ENTRY_LIMIT};
+use super::{Document, ENTRY_LIMIT, environment::EnvironmentError};
 use crate::devcontainer::error::RuntimeOptionError;
 
 /// Feature ids and property names are stored quoted and escaped.
@@ -45,6 +45,12 @@ pub(crate) enum FeatureMetadataError {
     Missing {
         feature: String,
     },
+    LocalEnvironmentMismatch,
+    RemoteEnvironment {
+        index: Option<usize>,
+        feature: String,
+        error: EnvironmentError,
+    },
     /// A manifest `dependsOn` entry the project does not declare.
     UndeclaredDependency {
         feature: String,
@@ -73,10 +79,6 @@ pub(crate) enum FeatureMetadataError {
 impl fmt::Display for FeatureMetadataError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let label = Document::Label;
-        let location = |f: &mut fmt::Formatter<'_>, index: Option<usize>| match index {
-            Some(index) => write!(f, "{label} entry {index}: "),
-            None => Ok(()),
-        };
         match self {
             Self::TooLarge(document @ Document::Manifest) => write!(f, "{document} exceeds 1 MiB"),
             Self::TooLarge(document) => write!(f, "{document} exceeds 64 KiB"),
@@ -106,12 +108,10 @@ impl fmt::Display for FeatureMetadataError {
                 f,
                 "duplicate object key in {document} at line {line} column {column}"
             ),
-            Self::InvalidShape { index: Some(index) } => {
-                write!(f, "{label} entry {index} must be an object")
-            }
-            Self::InvalidShape { index: None } => {
-                write!(f, "{} must contain an object", Document::Manifest)
-            }
+            Self::InvalidShape { index } => match index {
+                Some(index) => write!(f, "{label} entry {index} must be an object"),
+                None => write!(f, "{} must contain an object", Document::Manifest),
+            },
             Self::PrefixMismatch => write!(
                 f,
                 "{label} does not begin with the base image's entries, so Feature settings cannot be attributed"
@@ -134,6 +134,13 @@ impl fmt::Display for FeatureMetadataError {
             Self::Missing { feature } => {
                 write!(f, "{label} has no entry for declared Feature {feature}")
             }
+            Self::LocalEnvironmentMismatch => {
+                f.write_str("inconsistent local Feature remoteEnv in devcontainer.metadata")
+            }
+            Self::RemoteEnvironment { index, feature, .. } => {
+                entry_location(f, *index)?;
+                write!(f, "Feature {feature}: invalid \"remoteEnv\"")
+            }
             Self::UndeclaredDependency {
                 feature,
                 dependency,
@@ -146,7 +153,7 @@ impl fmt::Display for FeatureMetadataError {
                 feature,
                 property,
             } => {
-                location(f, *index)?;
+                entry_location(f, *index)?;
                 write!(f, "Feature {feature}: unsupported property {property}")
             }
             Self::InvalidType {
@@ -155,7 +162,7 @@ impl fmt::Display for FeatureMetadataError {
                 property,
                 expected,
             } => {
-                location(f, *index)?;
+                entry_location(f, *index)?;
                 write!(
                     f,
                     "Feature {feature}: property {property:?} must be {expected}"
@@ -167,10 +174,17 @@ impl fmt::Display for FeatureMetadataError {
                 property,
                 ..
             } => {
-                location(f, *index)?;
+                entry_location(f, *index)?;
                 write!(f, "Feature {feature}: invalid {property:?} entry")
             }
         }
+    }
+}
+
+fn entry_location(f: &mut fmt::Formatter<'_>, index: Option<usize>) -> fmt::Result {
+    match index {
+        Some(index) => write!(f, "{} entry {index}: ", Document::Label),
+        None => Ok(()),
     }
 }
 
@@ -178,6 +192,7 @@ impl Error for FeatureMetadataError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::InvalidValue { error, .. } => Some(error.as_ref()),
+            Self::RemoteEnvironment { error, .. } => Some(error),
             _ => None,
         }
     }

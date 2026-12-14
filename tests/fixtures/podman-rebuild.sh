@@ -58,6 +58,9 @@ case "$1" in
             exists) lookup "$3" ;;
             inspect)
                 lookup "$5" || exit 125
+                if [ "$4" = '{{index .Config.Labels "devcontainer.metadata"}}' ]; then
+                    exec cat container-image-label
+                fi
                 # Creation-time bindings follow the container's own create arguments.
                 case "$4" in *PortBindings*)
                     if grep -qx -- --publish "$container/create-args"; then
@@ -154,8 +157,15 @@ case "$1" in
         if [ -f image-agent-generation ]; then
             cp image-agent-generation "$container/generation"
         fi
+        env_file=
         for arg do
+            if [ -n "$env_file" ]; then
+                grep -E '^(SSHPOD|SSHPOD_WORKSPACE_ID|SSHPOD_WORKSPACE_UID|REMOTE_CONTAINERS)=' \
+                    "$arg" > "$container/markers" || true
+                env_file=
+            fi
             case "$arg" in
+                --env-file) env_file=1 ;;
                 sshpod.subdir-identity=*) printf '%s' "${arg#*=}" > "$container/subdir-identity" ;;
                 sshpod.fingerprint=*) printf '%s' "${arg#*=}" > "$container/fingerprint" ;;
                 sshpod.image-metadata=*) printf '%s' "${arg#*=}" > "$container/metadata-record" ;;
@@ -216,7 +226,23 @@ case "$1" in
     exec)
         printf '%s\n' "$@" > exec-args
         shift
-        while ! lookup "$1"; do shift; done
+        while ! lookup "$1"; do
+            case "$1" in
+                --env) export "$2"; shift ;;
+                --env-file)
+                    while IFS= read -r line; do
+                        case "${line%%=*}" in
+                            *[!A-Za-z0-9_]*) ;;
+                            *) export "$line" ;;
+                        esac
+                    done < "$2"
+                    shift ;;
+            esac
+            shift
+        done
+        if [ -f "$container/markers" ]; then
+            while IFS= read -r line; do export "$line"; done < "$container/markers"
+        fi
         shift
         exec "$@" ;;
     *) exit 96 ;;

@@ -132,6 +132,7 @@ impl FeaturePlan<'_> {
             override_feature_install_order: self.order,
             remote_user: Some(installation_account(policy.remote_user)),
             container_user: Some(installation_account(policy.container_user)),
+            customizations: None,
         };
         let mut args = vec![
             "-c".into(),

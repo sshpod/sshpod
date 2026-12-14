@@ -2,12 +2,12 @@ use anyhow::{Result, bail, ensure};
 
 use super::commands::command_failure;
 use crate::{
-    devcontainer::image_metadata::{ImageDefaults, ImageMetadata},
+    devcontainer::image_metadata::{DefaultsRecord, ImageDefaults, ImageMetadata},
     provider::{Bounded, CommandOutput, Executor, probe::ProbeOutput},
 };
 
-/// Read the inherited base prefix from the owned container so a session
-/// doesn't need the registry or the original image to be available.
+/// Read inherited defaults from the owned container for hooks and sessions
+/// after the image has left the build inventory.
 pub(crate) fn container_image_defaults(
     executor: &Executor,
     container: &super::ManagedContainer,
@@ -38,6 +38,21 @@ pub(crate) fn container_image_defaults(
         }
         _ => bail!("cannot read recorded image metadata defaults from the workspace container"),
     }
+}
+
+pub(crate) fn verify_created_image_defaults(
+    executor: &Executor,
+    container: &super::ManagedContainer,
+    expected: Option<&DefaultsRecord>,
+) -> Result<()> {
+    ensure!(
+        container.image_defaults.as_ref() == expected,
+        "created container has an invalid image defaults record"
+    );
+    if expected.is_some_and(DefaultsRecord::has_feature_environment) {
+        container_image_defaults(executor, container)?;
+    }
+    Ok(())
 }
 
 pub(crate) struct PreparedImage {

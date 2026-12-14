@@ -35,6 +35,136 @@ fn local_fixture(manifest: &[u8], entry: &Value) -> Result<Fixture> {
     Ok(f)
 }
 
+#[test]
+fn verified_feature_environment_reaches_hooks_and_sessions_on_both_providers() -> Result<()> {
+    if !STAGES_FEATURES {
+        return Ok(());
+    }
+    for provider in ["local", "remote"] {
+        verify_feature_environment(provider)?;
+    }
+    Ok(())
+}
+
+fn verify_feature_environment(provider: &str) -> Result<()> {
+    const CANARY: &str = "forged-feature-value";
+    let local = json!({
+        "ORDER": "local", "REMOVED": null, "PROJECT": "local", "FILE": "local",
+        "LOCATION": "${containerWorkspaceFolder}"
+    });
+    let base = json!({
+        "remoteUser": "base-user", "remoteEnv": {"ORDER":"base", "BASE":"image"}
+    });
+    let f = local_fixture(
+        &serde_json::to_vec(&json!({"remoteEnv":local}))?,
+        &json!({}),
+    )?;
+    write_config(
+        &f,
+        &json!({
+            "features": {FEATURE:{}, LOCAL:{}}, "userEnvProbe":"none", "workspaceFolder":"/workspaces/demo",
+            "remoteEnv": {"PROJECT":"project"},
+            "postCreateCommand": ["sh", "-ec",
+                r#"test "$BASE/$OCI/$ORDER/$PROJECT/$FILE/${REMOVED-unset}/$LOCATION" = image/oci/local/project/local/unset//workspaces/demo"#]
+        }),
+    )?;
+    let payload = json!({LOCAL:local}).to_string().replace('$', r"\u0024");
+    let mut label = json!([
+        base,
+        {"id":FEATURE,"remoteEnv":{
+            "OCI":"oci", "ORDER":"oci", "REMOVED":"oci", "SSHPOD":CANARY,
+            "SSHPOD_EXTRA":CANARY, "REMOTE_CONTAINERS":CANARY, "SSH_AUTH_SOCK":CANARY
+        }},
+        {"id":LOCAL},
+        {"customizations":{"sshpod":{"localFeatureRemoteEnv":payload}}}
+    ]);
+    set_label(&f, &label)?;
+    fs::write(f.0.join("container-image-label"), label.to_string())?;
+    succeeded(
+        f.command(provider)
+            .env("MAPPING_INFO", r#"[true,"5.6.0"]"#)
+            .env("IMAGE_LABEL", json!(base.to_string()).to_string())
+            .args(["up", "demo", "--provider", provider])
+            .output()?,
+    )?;
+    let create = read(&f, "create-args")?;
+    assert!(create.contains("sshpod.image-metadata=v3:"), "{create}");
+    assert!(!create.contains(CANARY));
+    assert!(!create.contains("localFeatureRemoteEnv"));
+    assert!(!read(&f, "sshpod/config.yaml")?.contains(CANARY));
+    assert!(!read(&f, "sshpod/config.yaml")?.contains("localFeatureRemoteEnv"));
+
+    let env_file = f.0.join("overrides");
+    fs::write(&env_file, "FILE=from-file\n")?;
+    let inspected = read(&f, "image-operations")?;
+    let output = run(
+        &f,
+        provider,
+        "exec",
+        &[
+            "--env",
+            "PROJECT=session",
+            "--env-file",
+            env_file.to_str().context("env file")?,
+            "--",
+            "sh",
+            "-ec",
+            r#"printf '%s/%s/%s/%s:%s' "$ORDER" "$PROJECT" "$FILE" "${REMOVED-unset}" "${SSHPOD_EXTRA-unset}"; test "$SSHPOD/$REMOTE_CONTAINERS/${SSH_AUTH_SOCK-unset}" = true/true/unset"#,
+        ],
+    )?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"local/session/from-file/unset:unset");
+    assert_eq!(read(&f, "image-operations")?, inspected);
+
+    *label
+        .pointer_mut("/1/remoteEnv/OCI")
+        .context("OCI environment")? = json!(CANARY);
+    fs::write(f.0.join("container-image-label"), label.to_string())?;
+    let error = failed(run(&f, provider, "exec", &["--", "true"])?)?;
+    assert!(
+        error.contains("container Feature environment metadata changed since creation"),
+        "{error}"
+    );
+    assert!(!error.contains(CANARY));
+    assert_eq!(read(&f, "image-operations")?, inspected);
+    Ok(())
+}
+
+#[test]
+fn refuses_provider_environment_in_local_and_built_feature_metadata() -> Result<()> {
+    let remote_env = json!({"remoteEnv":{"SSHPOD_HIDDEN":"${localEnv:FEATURE_CANARY}" }});
+    let f = local_fixture(&serde_json::to_vec(&remote_env)?, &json!({}))?;
+    unsupported(
+        &f,
+        &format!(
+            "Feature \"{LOCAL}\": invalid \"remoteEnv\": provider environment variables are forbidden"
+        ),
+    )?;
+    if STAGES_FEATURES {
+        let error = failed(run(&f, "local", "up", &[])?)?;
+        assert!(
+            error.contains("provider environment variables are forbidden"),
+            "{error}"
+        );
+        assert_eq!(builds(&f)?, 0);
+    }
+    for provider in ["local", "remote"] {
+        let built = feature_fixture(&json!({}), &label(&remote_env)?)?;
+        let error = failed(run(&built, provider, "up", &[])?)?;
+        assert!(
+            error.contains("provider environment variables are forbidden"),
+            "{error}"
+        );
+        assert!(!error.contains("FEATURE_CANARY"));
+        created_nothing(&built)?;
+    }
+    Ok(())
+}
+
 /// Feature staging hashes and copies with GNU tar and cp on the provider,
 /// which the fixture runs on the client.
 const STAGES_FEATURES: bool = cfg!(target_os = "linux");
@@ -283,10 +413,8 @@ fn check_reports_local_requests_and_refuses_undeclared_dependencies() -> Result<
         &format!("Feature \"{LOCAL}\": property \"dependsOn\" must be an object"),
     )?;
     fs::write(&manifest, json!({"remoteEnv":{"A":"b"}}).to_string())?;
-    unsupported(
-        &f,
-        &format!("Feature \"{LOCAL}\": unsupported property \"remoteEnv\""),
-    )?;
+    let (success, stdout) = check(&f)?;
+    assert!(success, "{stdout}");
     fs::write(&manifest, json!({"capAdd":["SYS_ADMIN"]}).to_string())?;
     unsupported(
         &f,

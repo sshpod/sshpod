@@ -23,7 +23,9 @@ use sha2::{Digest, Sha256};
 use super::{Project, join_path};
 use crate::{
     devcontainer::{
-        feature_metadata::{FeatureManifest, FeatureRuntime, MANIFEST_LIMIT, feature_name},
+        feature_metadata::{
+            FeatureManifest, FeatureRuntime, MANIFEST_LIMIT, environment, feature_name,
+        },
         image_metadata::ImageMetadata,
     },
     provider::Executor,
@@ -51,6 +53,12 @@ pub(super) struct BuiltFeatures {
     pub(super) id: String,
     pub(super) process_user: String,
     pub(super) runtime: FeatureRuntime,
+    pub(super) environment_digest: Option<String>,
+}
+
+struct StagedInputs {
+    locked: BTreeSet<String>,
+    local_environment: environment::LocalEnvironments,
 }
 
 #[derive(Serialize)]
@@ -63,6 +71,8 @@ struct BuildConfig<'a> {
     remote_user: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     container_user: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    customizations: Option<Value>,
 }
 
 // A subdirectory can include support scripts in addition to the two required
@@ -353,7 +363,7 @@ impl<'a> FeaturePlan<'a> {
         }
     }
 
-    fn stage_inputs(&self, executor: &Executor, config_dir: &str) -> Result<BTreeSet<String>> {
+    fn stage_inputs(&self, executor: &Executor, config_dir: &str) -> Result<StagedInputs> {
         let locked = if let Some(expected) = &self.lock_digest {
             let path = join_path(config_dir, "devcontainer-lock.json");
             executor.run(
@@ -371,6 +381,7 @@ impl<'a> FeaturePlan<'a> {
         } else {
             BTreeSet::new()
         };
+        let mut local_environment = environment::LocalEnvironments::default();
         let declared: Vec<&str> = self.declarations.keys().copied().collect();
         for (reference, expected) in &self.local_inputs {
             let source = join_path(&self.directory, reference);
@@ -402,8 +413,12 @@ impl<'a> FeaturePlan<'a> {
             {
                 return Err(error.into());
             }
+            local_environment.insert(reference, manifest.request.remote_environment)?;
         }
-        Ok(locked)
+        Ok(StagedInputs {
+            locked,
+            local_environment,
+        })
     }
 
     fn build_in(
@@ -417,7 +432,8 @@ impl<'a> FeaturePlan<'a> {
         let workspace = join_path(dir, "project");
         let config_dir = join_path(&workspace, ".devcontainer");
         executor.run("mkdir", &["-p".into(), "--".into(), config_dir.clone()])?;
-        let locked = self.stage_inputs(executor, &config_dir)?;
+        let staged = self.stage_inputs(executor, &config_dir)?;
+        let local_environment = staged.local_environment.payload()?;
         let lock_option = if self.lock_digest.is_some() {
             "--frozen-lockfile"
         } else {
@@ -432,6 +448,9 @@ impl<'a> FeaturePlan<'a> {
                 .container_user
                 .as_deref()
                 .or(base.defaults.user.as_deref()),
+            customizations: local_environment
+                .as_deref()
+                .map(environment::customizations),
         };
         let podman = executor.provider().podman().into_owned();
         let (status, tail) = executor.private_diagnostics(
@@ -476,12 +495,22 @@ impl<'a> FeaturePlan<'a> {
         let declared: Vec<&str> = self.declarations.keys().copied().collect();
         // A successful frozen build confirms that the CLI generated the same
         // lockfile from the installations it actually resolved.
-        let runtime =
-            FeatureRuntime::attribute(label.as_bytes(), base.label(), &declared, &locked)?;
+        let runtime = FeatureRuntime::attribute(
+            label.as_bytes(),
+            base.label(),
+            &declared,
+            &staged.locked,
+            local_environment.as_deref(),
+        )?;
+        let environment_digest = runtime
+            .has_remote_environment
+            .then(|| super::plan::hex_digest("", &Sha256::digest(label.as_bytes())))
+            .transpose()?;
         Ok(BuiltFeatures {
             id,
             process_user,
             runtime,
+            environment_digest,
         })
     }
 }

@@ -61,6 +61,7 @@ pub(crate) struct ImageMetadata {
     /// repeated keys this lenient reading would merge.
     label: Option<Vec<u8>>,
     entries: usize,
+    pub(crate) feature_environment_digest: Option<String>,
 }
 
 impl ImageMetadata {
@@ -123,7 +124,8 @@ impl ImageMetadata {
     }
 
     pub(crate) fn defaults_record(&self) -> anyhow::Result<Option<DefaultsRecord>> {
-        self.defaults.record(self.entries)
+        self.defaults
+            .record(self.entries, self.feature_environment_digest.as_deref())
     }
 
     pub(crate) fn label(&self) -> Option<&[u8]> {
@@ -177,6 +179,10 @@ pub(crate) fn display_name(name: &str) -> String {
     }
     shown.push('"');
     shown
+}
+
+pub(super) fn valid_environment_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['=', '\0', '\n', '\r'])
 }
 
 fn valid_user(user: &str) -> bool {

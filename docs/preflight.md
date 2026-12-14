@@ -95,16 +95,24 @@ Build-only properties such as `options` and `containerEnv` are accepted,
 unknown keys such as `$schema` are ignored, and unsupported runtime properties, such as
 `waitFor` or `initializeCommand`, are reported together with the project's,
 as is a `dependsOn` entry absent from the project and the verified OCI
-lockfile inventory. `up` reads the staged manifest with the same rules before
-the build, then verifies the resolved inventory through the CLI's frozen
-mode. OCI Features are named as
-unresolved, because their metadata is known only after the build:
+lockfile inventory. When a lockfile exists, every directly declared OCI
+Feature needs an entry, even when other entries pin its dependencies.
+`up` reads the staged manifest with the same rules before the build, then
+verifies the resolved inventory through the CLI's frozen mode. The report
+marks OCI Features as unresolved until the build produces their metadata:
 
 ```text
 Feature "./.devcontainer/tool" requests runtime settings: init, capAdd NET_RAW
 Feature "ghcr.io/example/features/tool:1": runtime metadata unresolved
 Requires approval: cap-add:NET_RAW
 ```
+
+For standalone workspaces, `check` validates local Feature `remoteEnv` names
+and string or null values without printing them. Provider environment
+references are rejected. `up` also validates attributed Feature entries
+in the built image and verifies the inherited metadata when it creates the
+container. See [Feature runtime settings](../README.md#runtime-support) for
+precedence and the OCI builder limitation.
 
 An explicit `waitFor` is accepted and reported with its value, because sshpod
 always completes startup hooks through `postStartCommand` before it returns:

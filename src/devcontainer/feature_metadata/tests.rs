@@ -107,7 +107,7 @@ fn attribute_unlocked(
     base: Option<&[u8]>,
     declared: &[&str],
 ) -> Result<FeatureRuntime, FeatureMetadataError> {
-    FeatureRuntime::attribute(label, base, declared, &BTreeSet::new())
+    FeatureRuntime::attribute(label, base, declared, &BTreeSet::new(), None)
 }
 
 fn base_label(base: &[Value]) -> Result<Option<Vec<u8>>> {
@@ -225,21 +225,27 @@ fn attributes_feature_entries_after_the_base_prefix_in_installation_order() -> R
 fn attributes_locked_dependencies_and_requires_new_entries_for_direct_features() -> Result<()> {
     let locked = BTreeSet::from(["dependency".to_owned()]);
     let label = br#"[{"id":"dependency","init":true},{"id":"direct"}]"#;
-    let runtime = FeatureRuntime::attribute(label, None, &["direct"], &locked)?;
+    let runtime = FeatureRuntime::attribute(label, None, &["direct"], &locked, None)?;
     assert_eq!(
         settings(&runtime),
         [(r#""dependency""#.to_owned(), vec!["init".to_owned()])]
     );
     assert!(matches!(
-        FeatureRuntime::attribute(label, None, &["missing"], &locked),
+        FeatureRuntime::attribute(label, None, &["missing"], &locked, None),
         Err(FeatureMetadataError::Undeclared { .. })
     ));
     assert!(matches!(
-        FeatureRuntime::attribute(br#"[{"id":"dependency"}]"#, None, &["direct"], &locked),
+        FeatureRuntime::attribute(
+            br#"[{"id":"dependency"}]"#,
+            None,
+            &["direct"],
+            &locked,
+            None
+        ),
         Err(FeatureMetadataError::Missing { .. })
     ));
     assert!(matches!(
-        FeatureRuntime::attribute(label, None, &["direct"], &BTreeSet::new()),
+        FeatureRuntime::attribute(label, None, &["direct"], &BTreeSet::new(), None),
         Err(FeatureMetadataError::Undeclared { .. })
     ));
     Ok(())
@@ -544,7 +550,6 @@ fn rejects_each_deferred_runtime_property_naming_the_feature() -> Result<()> {
         ("waitFor", json!("postStartCommand")),
         ("containerEnv", json!({"A":"b"})),
         ("version", json!("1.0.0")),
-        ("remoteEnv", json!({"A":"b"})),
         ("containerUser", json!("root")),
         ("allow", json!(["host-network"])),
         ("runArgs", json!(["--network=host"])),
@@ -706,7 +711,6 @@ fn reads_local_manifests_as_jsonc_tolerating_build_only_properties() -> Result<(
         "onCreateCommand",
         "postStartCommand",
         "waitFor",
-        "remoteEnv",
         "runArgs",
         "containerUser",
         "remoteUser",

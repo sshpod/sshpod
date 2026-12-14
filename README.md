@@ -301,27 +301,47 @@ The Feature builder copies only some manifest properties into the label, so
 before the build sshpod also reads each local Feature's staged
 `devcontainer-feature.json` as JSONC, with repeated keys rejected, and
 fails on the same unsupported runtime properties, such as `waitFor`,
-`initializeCommand`, `mounts`, `entrypoint`, lifecycle hooks, `remoteEnv`,
+`initializeCommand`, `mounts`, `entrypoint`, lifecycle hooks,
 `containerUser` or `privileged: true`. A local dependency must be declared by
 the project. An indirect OCI dependency can instead be pinned by the
 `devcontainer-lock.json` (or `.devcontainer-lock.json` for a dotfile
-configuration). The Dev Container CLI verifies the complete lockfile in frozen
-mode. sshpod applies the same runtime approval policy to direct and indirect
-Features. Descriptive and
-build-time fields such as `version`, `options` and `containerEnv` are
+configuration). When the lockfile exists, it must include every directly
+declared OCI Feature. The Dev Container CLI verifies the complete lockfile in
+frozen mode. sshpod applies the same runtime approval policy to direct and
+indirect Features. Descriptive and build-time fields such as `version`,
+`options` and `containerEnv` are
 accepted, and keys outside the metadata vocabulary, such as `$schema`, are
 ignored. An OCI Feature's manifest is not read: properties the builder omits
 from its label are not applied. sshpod records the Feature settings it
 applied in a container label, so a resumed container, which is not rebuilt,
 reports them as in effect; a container without that record reports only the
-project's settings. For local Features, `check` reads `devcontainer-feature.json` with
-the same rules and reports the same line, adding the settings that need
-approval to its `Requires approval` lines; a dependency the project does
-not declare is reported as unsupported. OCI Features appear as
+project's settings. For local Features, `check` reads
+`devcontainer-feature.json` with the same rules, reports runtime requests
+and identifies the grants they require. It reports any dependency missing
+from both the project declarations and the verified OCI lockfile. OCI Features appear as
 `Feature "<id>": runtime metadata unresolved`, because their metadata is
 known only after the build.
 `provider list`, including JSON output, shows each
 provider's grants.
+
+Standalone workspaces apply `remoteEnv` from local Feature manifests and
+attributed Feature entries in the built image's `devcontainer.metadata`.
+In installation order, each Feature can replace or remove a base-image
+default or an earlier Feature's entry. Project `remoteEnv` takes precedence,
+followed by session `--env-file` and `--env` settings. A `null` value removes
+a name. Feature metadata cannot set `SSHPOD*`, `REMOTE_CONTAINERS` or
+`SSH_AUTH_SOCK`. Feature templates can read container environment values
+with `${containerEnv:NAME}`. Provider environment references (`${localEnv:NAME}`
+and `${env:NAME}`) are rejected.
+
+sshpod checks the inherited metadata on the created container against a
+digest of the verified build label. Hooks, sessions and `pull` read defaults
+from that container. The Dev Container CLI omits `remoteEnv` from Feature
+entries it generates, so sshpod carries the verified local manifest values
+in the build's private project metadata. OCI Feature values are available
+only if the builder includes the property in a verified Feature entry.
+Feature environment values become image metadata. Use managed secrets for
+credentials.
 
 Privileged execution and capability additions `ALL` and `SYS_ADMIN` are always
 rejected, even with an attempted grant. Every `--privileged` argument is rejected,
@@ -1376,7 +1396,8 @@ IDs. Changing the session selector on a mapped container requires a rebuild.
 Without automatic mapping, project user edits still take effect on the next
 session. `status` shows the creation decision and observed user namespace.
 
-Metadata `containerEnv` and `remoteEnv` supply defaults per name. Project
+Metadata `containerEnv` and `remoteEnv` supply defaults per name. Installed
+Feature `remoteEnv` can replace the base image's session defaults. Project
 settings take precedence, including `remoteEnv: null` removals. Session
 overrides apply last, and sshpod protects its workspace markers. Image
 `userEnvProbe` is used when the project omits it. Image environment templates

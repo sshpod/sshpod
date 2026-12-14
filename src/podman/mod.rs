@@ -32,7 +32,7 @@ pub(crate) use environment_file::{
 };
 pub(crate) use image::{
     PreparedImage, container_image_defaults, inspect_compose_image, inspect_image,
-    inspect_image_fields,
+    inspect_image_fields, verify_created_image_defaults,
 };
 pub(crate) use liveness::{Liveness, Logs, Outcome, Sample, StartupError, logs_hint};
 pub(crate) use mapping_info::mapping_facts;

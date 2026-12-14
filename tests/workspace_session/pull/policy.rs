@@ -5,6 +5,41 @@ use serde_json::json;
 use std::fs;
 
 #[test]
+fn pull_uses_verified_feature_environment_and_rejects_a_changed_label() -> Result<()> {
+    const LABEL: &str =
+        r#"[{"id":"example.invalid/features/tool:1","remoteEnv":{"Z_FEATURE":"feature-env"}}]"#;
+    const BASE_DIGEST: &str = "229c9379fc1a6535fe795a471f7a7ac3e0b8a2556f633bf0f4ee7b0cb7293b06";
+    const LABEL_DIGEST: &str = "f6dae8c0c4a5c24c62a63a9cf0e14d8f055a4623e1cf7acea9482501f3468624";
+    let f = PullFixture::new()?;
+    let podman = f.fixture.0.join("custom podman");
+    let image_label = f.fixture.0.join("container-label");
+    fs::write(&image_label, LABEL)?;
+    let original = fs::read_to_string(&podman)?;
+    let record = format!("v3:v1:pull:0/{BASE_DIGEST}///{LABEL_DIGEST}");
+    let updated = original.replace(
+        r#""sshpod.provider":"%s""#,
+        &format!(r#""sshpod.provider":"%s","sshpod.fingerprint":"v1:pull","sshpod.image-metadata":"{record}""#),
+    ).replace(
+        "if [ \"$4\" = '{{json .Mounts}}'",
+        "if [ \"$4\" = '{{index .Config.Labels \"devcontainer.metadata\"}}' ]; then cat \"$HOME/container-label\"; exit; fi\n if [ \"$4\" = '{{json .Mounts}}'",
+    ).replace("'MODE=hi there'", "'MODE=hi there\nZ_FEATURE=feature-env'");
+    script(&podman, &updated)?;
+    let expected = f.update_upstream("with-environment")?;
+    let output = f.pull()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(f.head()?, expected);
+    fs::write(&image_label, LABEL.replace("feature-env", "tampered"))?;
+    f.update_upstream("after-tampering")?;
+    f.rejects("container Feature environment metadata changed since creation")?;
+    assert_eq!(f.head()?, expected);
+    Ok(())
+}
+
+#[test]
 fn pull_checks_runtime_approval_and_app_port_before_git() -> Result<()> {
     for (settings, expected) in [
         (

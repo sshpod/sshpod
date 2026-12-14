@@ -14,6 +14,7 @@
 //! applied.
 
 mod document;
+pub(crate) mod environment;
 mod error;
 
 use std::collections::BTreeSet;
@@ -66,6 +67,7 @@ enum Property {
     Privileged,
     CapAdd,
     SecurityOpt,
+    RemoteEnv,
     /// Descriptive or build-time manifest fields the builder does not copy
     /// into a label entry.
     ManifestOnly,
@@ -86,6 +88,7 @@ impl Property {
             "privileged" => Self::Privileged,
             "capAdd" => Self::CapAdd,
             "securityOpt" => Self::SecurityOpt,
+            "remoteEnv" => Self::RemoteEnv,
             "version" | "name" | "description" | "documentationURL" | "licenseURL" | "keywords"
             | "options" | "containerEnv" | "installsAfter" | "dependsOn" | "deprecated"
             | "legacyIds" | "currentId" => Self::ManifestOnly,
@@ -100,7 +103,6 @@ impl Property {
             | "waitFor"
             | "remoteUser"
             | "containerUser"
-            | "remoteEnv"
             | "userEnvProbe"
             | "updateRemoteUserUID"
             | "overrideCommand"
@@ -160,6 +162,7 @@ pub(crate) struct FeatureRequest {
     init: bool,
     cap_add: Vec<GrantableCapability>,
     security_options: Vec<SecurityOption>,
+    pub(crate) remote_environment: environment::RemoteEnvironment,
 }
 
 impl FeatureRequest {
@@ -193,12 +196,20 @@ impl FeatureRequest {
         };
         for (key, value) in object {
             match Property::classify(key) {
-                Property::Ignored => {}
                 Property::ManifestOnly | Property::Unknown if document == Document::Manifest => {}
                 Property::ManifestOnly | Property::Unknown | Property::Unsupported => {
                     return Err(request.unsupported(index, key));
                 }
                 Property::Init => request.init = request.boolean(index, "init", value)?,
+                Property::RemoteEnv if document == Document::Manifest => {
+                    request.remote_environment = environment::RemoteEnvironment::parse(value)
+                        .map_err(|error| FeatureMetadataError::RemoteEnvironment {
+                            feature: request.feature.clone(),
+                            index,
+                            error,
+                        })?;
+                }
+                Property::Ignored | Property::RemoteEnv => {}
                 Property::Privileged => {
                     if request.boolean(index, "privileged", value)? {
                         return Err(request.unsupported(index, key));
@@ -309,6 +320,7 @@ impl FeatureRequest {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct FeatureRuntime {
     requests: Vec<FeatureRequest>,
+    pub(crate) has_remote_environment: bool,
 }
 
 impl FeatureRuntime {
@@ -320,6 +332,7 @@ impl FeatureRuntime {
         base: Option<&[u8]>,
         declared: &[&str],
         locked: &BTreeSet<String>,
+        local_environment: Option<&str>,
     ) -> Result<Self, FeatureMetadataError> {
         if label.len() > LABEL_LIMIT {
             return Err(FeatureMetadataError::TooLarge(Document::Label));
@@ -389,11 +402,22 @@ impl FeatureRuntime {
                 feature: feature_name(missing),
             });
         }
-        Ok(Self { requests })
+        let remote_environment = environment::read_entries(
+            &entries,
+            base.len(),
+            environment::LocalPayload::Build(local_environment),
+        )?;
+        Ok(Self {
+            requests,
+            has_remote_environment: !remote_environment.is_empty(),
+        })
     }
 
     pub(crate) fn new(requests: Vec<FeatureRequest>) -> Self {
-        Self { requests }
+        Self {
+            requests,
+            ..Self::default()
+        }
     }
 
     /// The applied contributions as a container label value bound to the
@@ -439,9 +463,7 @@ impl FeatureRuntime {
             }
         }
         request.canonicalize();
-        Some(Self {
-            requests: vec![request],
-        })
+        Some(Self::new(vec![request]))
     }
 
     /// Requests that contribute at least one setting.

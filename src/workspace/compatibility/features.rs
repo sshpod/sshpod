@@ -174,6 +174,7 @@ fn describe(error: &FeatureMetadataError, shown: &str) -> String {
         FeatureMetadataError::Unsupported { .. }
         | FeatureMetadataError::InvalidType { .. }
         | FeatureMetadataError::InvalidValue { .. }
+        | FeatureMetadataError::RemoteEnvironment { .. }
         | FeatureMetadataError::UndeclaredDependency { .. } => error.to_string(),
         _ => format!("Feature {shown}: {error}"),
     };
