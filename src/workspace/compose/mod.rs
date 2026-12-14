@@ -89,7 +89,6 @@ pub(super) fn start(
     let applied = prepared
         .as_ref()
         .map_or(TagState::Restore, |(_, applied)| *applied);
-    let created = matches!(applied, TagState::Applied { created: true });
     state.feature_image = prepared.map(|(image, _)| image);
     let tag = state
         .feature_image
@@ -98,8 +97,8 @@ pub(super) fn start(
         .transpose()?;
     let recorded = remove_previous_tag(executor, saved.as_ref(), &state)
         .and_then(|()| record_binding(checkpoint, project, current.as_ref(), &name, &state));
-    let (next, operation) =
-        recorded.map_err(|error| discard_new_tag(executor, tag.as_deref(), created, error))?;
+    let (next, operation) = recorded
+        .map_err(|error| discard_new_tag(executor, tag.as_deref(), applied.created(), error))?;
     agent::prepare(
         checkpoint,
         executor,
@@ -108,7 +107,13 @@ pub(super) fn start(
         current.as_ref(),
         requested_agent,
     )?;
-    start_services(executor, &plan, &state, tag.as_deref(), applied)?;
+    start_services(executor, &plan, &state, tag.as_deref(), applied).map_err(|error| {
+        if current.is_none() && state.agent.is_some() {
+            agent::rollback_unattached(checkpoint, executor, &name, error)
+        } else {
+            error
+        }
+    })?;
     finish_service(
         checkpoint,
         executor,
@@ -439,6 +444,12 @@ enum TagState {
     Restore,
 }
 
+impl TagState {
+    fn created(self) -> bool {
+        matches!(self, Self::Applied { created: true })
+    }
+}
+
 /// The workspace image ID and how its private tag is applied.
 fn prepare_image(
     executor: &Executor,
@@ -514,7 +525,7 @@ fn start_services(
     tag: Option<&str>,
     applied: TagState,
 ) -> Result<()> {
-    let mut created_tag = matches!(applied, TagState::Applied { created: true });
+    let mut created_tag = applied.created();
     let prepared: Result<Vec<u8>> = (|| {
         if let (Some(image), Some(tag), TagState::Restore) = (&state.feature_image, tag, applied) {
             created_tag = !podman::feature_image_exists(executor, tag)?;

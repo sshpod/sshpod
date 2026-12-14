@@ -135,13 +135,19 @@ pub(super) fn discard(
     inventory: &mut Recorder<'_>,
     error: anyhow::Error,
 ) -> anyhow::Error {
-    match generation
-        .remove(executor)
-        .and_then(|()| inventory(Inventory::Forget(generation.name())))
-    {
+    match remove_generation(executor, generation, inventory) {
         Ok(()) => error,
         Err(cleanup) => error.context(format!("agent generation cleanup also failed: {cleanup:#}")),
     }
+}
+
+pub(super) fn remove_generation(
+    executor: &Executor,
+    generation: &Generation,
+    inventory: &mut Recorder<'_>,
+) -> Result<()> {
+    generation.remove(executor)?;
+    inventory(Inventory::Forget(generation.name()))
 }
 
 /// The record of the generation a container's label names. Creation always

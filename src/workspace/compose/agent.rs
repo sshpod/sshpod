@@ -70,6 +70,15 @@ pub(super) fn prepare(
     current: Option<&ManagedContainer>,
     requested: Policy,
 ) -> Result<()> {
+    if current.is_none() && requested != Policy::Explicit {
+        if let Some(generation) = take_unattached(checkpoint)? {
+            agent::remove_generation(executor, &generation, &mut |change| {
+                checkpoint.update_generations(&change)
+            })?;
+        }
+        state.agent = None;
+        return Ok(());
+    }
     if let Some(agent) = &state.agent {
         ensure!(
             plan.agent_mount_available,
@@ -121,4 +130,54 @@ pub(super) fn prepare(
     checkpoint.save(next)?;
     state.agent = Some(mount);
     Ok(())
+}
+
+pub(super) fn rollback_unattached(
+    checkpoint: &mut Checkpoint<'_>,
+    executor: &Executor,
+    name: &str,
+    original: anyhow::Error,
+) -> anyhow::Error {
+    // Compose can create the service and then fail. Only a confirmed
+    // absence permits removing a bind source it may already be using.
+    let unused = crate::podman::managed_container(executor, name, checkpoint.workspace).and_then(
+        |container| {
+            if container.is_some() {
+                return Ok(None);
+            }
+            take_unattached(checkpoint)
+        },
+    );
+    match unused {
+        Ok(Some(generation)) => agent::discard(
+            executor,
+            &generation,
+            &mut |change| checkpoint.update_generations(&change),
+            original,
+        ),
+        Ok(None) => original,
+        Err(cleanup) => original.context(format!(
+            "could not roll back the unused Compose agent generation: {cleanup:#}"
+        )),
+    }
+}
+
+fn take_unattached(checkpoint: &mut Checkpoint<'_>) -> Result<Option<Generation>> {
+    let binding = checkpoint.target()?;
+    let state = binding
+        .compose
+        .as_mut()
+        .context("missing Compose binding")?;
+    let Some(agent) = &state.agent else {
+        return Ok(None);
+    };
+    ensure!(
+        binding.agent_generations.contains(&agent.generation),
+        "missing recorded Compose agent directory"
+    );
+    let generation = Generation::recorded(&agent.generation.name, &agent.generation.directory)?;
+    state.agent = None;
+    let next = binding.pending_hook;
+    checkpoint.save(next)?;
+    Ok(Some(generation))
 }

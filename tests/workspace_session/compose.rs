@@ -117,6 +117,51 @@ fn compose_agent_mount_requires_explicit_creation_and_survives_plain_up() -> Res
 }
 
 #[test]
+fn failed_compose_agent_creation_leaves_no_mount_on_opt_out_retry() -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let f = fixture()?;
+    let runtime = f.0.join("runtime");
+    fs::DirBuilder::new().mode(0o700).create(&runtime)?;
+    let up = |option: &str| {
+        let mut command = f.command("local");
+        command.env("XDG_RUNTIME_DIR", &runtime).args([
+            "up",
+            "demo",
+            "--provider",
+            "local",
+            option,
+        ]);
+        command
+    };
+    let failed = up("--forward-agent")
+        .env("COMPOSE_FAIL_START", "1")
+        .output()?;
+    assert!(!failed.status.success());
+    assert!(!f.0.join("compose-state").exists());
+    let original: Value = serde_json::from_slice(&fs::read(f.0.join("compose-override"))?)?;
+    let volumes = original
+        .pointer("/services/app/volumes")
+        .and_then(Value::as_array)
+        .context("missing Compose volumes")?;
+    let generation = volumes
+        .iter()
+        .find(|volume| volume["target"] == "/run/sshpod-agent")
+        .and_then(|volume| volume.get("source"))
+        .and_then(Value::as_str)
+        .context("missing attempted agent generation")?;
+    succeeded(up("--no-forward-agent").output()?)?;
+    let retry = fs::read_to_string(f.0.join("compose-override"))?;
+    assert!(!retry.contains("/run/sshpod-agent"), "{retry}");
+    assert!(!retry.contains("sshpod.agent-generation"), "{retry}");
+    assert!(
+        !std::path::Path::new(generation).exists(),
+        "orphaned agent generation"
+    );
+    Ok(())
+}
+
+#[test]
 fn compose_relabels_only_the_new_checkout_bind_on_selinux_providers() -> Result<()> {
     let f = fixture()?;
     let flag = f.0.join("selinux-enforce");
