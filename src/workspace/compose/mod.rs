@@ -1,5 +1,6 @@
 //! Orchestrate a named Podman Compose project as a workspace target.
 
+mod agent;
 mod document;
 mod files;
 mod plan;
@@ -12,7 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    config::{ComposeState, Config, Hook},
+    config::{ComposeRecovery, ComposeState, Config, Hook},
     devcontainer::ComposeConfig,
     podman,
     provider::{Executor, Provider},
@@ -30,6 +31,7 @@ pub(super) fn start(
     project: &Project,
     compose: &ComposeConfig,
     user_environment: &mut super::user_env::UserEnvCache,
+    requested_agent: super::agent::Policy,
 ) -> Result<UpResult> {
     let (workspace, provider) = (checkpoint.workspace, checkpoint.provider);
     // Both paths reach provider commands, so a local path that is not UTF-8
@@ -44,10 +46,15 @@ pub(super) fn start(
         checkpoint.resolve_container(executor)?;
     let binding = checkpoint.target()?;
     let saved = binding.compose.clone();
-    let source_key = match project {
-        Project::Local { .. } => project_key(workspace, provider, source)?,
-        Project::Remote { .. } => project_key(workspace, provider, &binding.source)?,
-    };
+    agent::preflight(requested_agent, saved.as_ref(), current.as_ref())?;
+    let source_key = project_key(
+        workspace,
+        provider,
+        match project {
+            Project::Local { .. } => source,
+            Project::Remote { .. } => &binding.source,
+        },
+    )?;
     let namespace = project_namespace(
         checkpoint.config,
         &source_key,
@@ -55,19 +62,22 @@ pub(super) fn start(
         current.as_ref(),
     )?;
     lifecycle::run_host(executor, source, config.lifecycle.initialize.as_ref())?;
-    let plan = ComposePlan::resolve(executor, project, workspace, compose, &namespace, &name)?;
-    let mut state = ComposeState {
-        project: namespace,
-        // Saved for drift and display only: execution always uses the fresh plan.
-        file: plan
-            .files
-            .first()
-            .cloned()
-            .context("Compose plan has no file")?,
-        fingerprint: plan.fingerprint.clone(),
-        feature_image: None,
-        source_key: Some(source_key),
-    };
+    let plan = ComposePlan::resolve(
+        executor,
+        project,
+        workspace,
+        compose,
+        &namespace,
+        &name,
+        saved.as_ref().map(|state| state.relabel_checkout),
+    )?;
+    let mut state = planned_state(
+        &plan,
+        namespace,
+        source_key,
+        saved.as_ref(),
+        current.is_some(),
+    )?;
     validate_replacement(
         executor,
         workspace,
@@ -90,37 +100,29 @@ pub(super) fn start(
         .and_then(|()| record_binding(checkpoint, project, current.as_ref(), &name, &state));
     let (next, operation) =
         recorded.map_err(|error| discard_new_tag(executor, tag.as_deref(), created, error))?;
-    let dotfiles = checkpoint.dotfiles();
-
+    agent::prepare(
+        checkpoint,
+        executor,
+        &plan,
+        &mut state,
+        current.as_ref(),
+        requested_agent,
+    )?;
     start_services(executor, &plan, &state, tag.as_deref(), applied)?;
-    let current = podman::managed_container(executor, &name, workspace)?
-        .context("Compose did not create the selected workspace service")?;
-    verify_project(Some(&current), &state)?;
-    ensure!(
-        current.status == "running",
-        "the selected Compose service must keep running to start a workspace session"
-    );
-    if let Some(expected) = &state.feature_image {
-        verify_image(executor, &current, expected)?;
-    }
-    startup::finish_hooks(
+    finish_service(
+        checkpoint,
         executor,
         project,
-        HookTarget {
-            generation: None,
-            container: &current,
-            user: config.environment.remote_user.as_deref(),
-            workspace,
-            folder: &plan.folder,
-            dotfiles: dotfiles.as_ref(),
-        },
-        next,
+        &plan,
+        &state,
         user_environment,
-        |following| checkpoint.save(following),
+        StartedService {
+            name: &name,
+            existing: current.is_some(),
+            next,
+            agent: requested_agent,
+        },
     )?;
-    executor.progress(format_args!(
-        "Image metadata is not applied to Compose workspaces."
-    ));
     Ok(UpResult {
         workspace: workspace.to_owned(),
         provider: provider.to_owned(),
@@ -129,6 +131,121 @@ pub(super) fn start(
         diagnostics: config.diagnostics.clone(),
         legacy: false,
     })
+}
+
+pub(super) use agent::policy as agent_policy;
+
+fn planned_state(
+    plan: &ComposePlan<'_>,
+    namespace: String,
+    source_key: String,
+    saved: Option<&ComposeState>,
+    existing: bool,
+) -> Result<ComposeState> {
+    Ok(ComposeState {
+        project: namespace,
+        // Saved for drift and display only: execution always uses the fresh plan.
+        file: plan
+            .files
+            .first()
+            .cloned()
+            .context("Compose plan has no file")?,
+        fingerprint: plan.fingerprint.clone(),
+        feature_image: None,
+        source_key: Some(source_key),
+        relabel_checkout: plan.relabel_checkout,
+        recovery: if existing {
+            saved.and_then(|state| state.recovery.clone())
+        } else {
+            None
+        },
+        agent: saved.and_then(|state| state.agent.clone()),
+        secret_mount: saved.and_then(|state| state.secret_mount.clone()),
+    })
+}
+
+#[derive(Clone, Copy)]
+struct StartedService<'a> {
+    name: &'a str,
+    existing: bool,
+    next: Option<Hook>,
+    agent: super::agent::Policy,
+}
+
+fn finish_service(
+    checkpoint: &mut Checkpoint<'_>,
+    executor: &Executor,
+    project: &Project,
+    plan: &ComposePlan<'_>,
+    state: &ComposeState,
+    user_environment: &mut super::user_env::UserEnvCache,
+    started: StartedService<'_>,
+) -> Result<()> {
+    let workspace = checkpoint.workspace;
+    let config = project.config();
+    let dotfiles = checkpoint.dotfiles();
+    let current = podman::managed_container(executor, started.name, workspace)?
+        .context("Compose did not create the selected workspace service")?;
+    verify_project(Some(&current), state)?;
+    ensure!(
+        current.status == "running",
+        "the selected Compose service must keep running to start a workspace session"
+    );
+    if let Some(expected) = &state.feature_image {
+        verify_image(executor, &current, expected)?;
+    }
+    let binding = checkpoint.target()?;
+    let emptied_secrets = state.secret_mount.is_some() && binding.secret_mappings.is_empty();
+    super::secrets::provision_compose(
+        executor,
+        workspace,
+        &current,
+        config.environment.remote_user.as_deref(),
+        state.secret_mount.as_ref(),
+        &binding.secret_mappings,
+    )?;
+    let generation = agent::policy(executor, started.agent, Some(state), &current)?
+        .hook_generation(executor, &current, started.existing)?;
+    let recovery = (!started.existing)
+        .then_some(plan.recovery_user.as_ref())
+        .flatten();
+    if emptied_secrets || recovery.is_some() {
+        let saved = checkpoint
+            .target()?
+            .compose
+            .as_mut()
+            .context("missing Compose state")?;
+        if emptied_secrets {
+            saved.secret_mount = None;
+        }
+        if let Some(user) = recovery {
+            saved.recovery = Some(ComposeRecovery {
+                container: current.id.clone(),
+                user: user.clone(),
+                folder: plan.folder.clone(),
+            });
+        }
+        checkpoint.save(started.next)?;
+    }
+    startup::finish_hooks(
+        executor,
+        project,
+        HookTarget {
+            generation: generation.as_ref(),
+            container: &current,
+            user: config.environment.remote_user.as_deref(),
+            workspace,
+            folder: &plan.folder,
+            dotfiles: dotfiles.as_ref(),
+        },
+        started.next,
+        user_environment,
+        |following| checkpoint.save(following),
+    )?;
+    executor.progress(format_args!(
+        "Image metadata is not applied to Compose workspaces."
+    ));
+    Ok(())
 }
 
 /// The entry limit. `check` and the runtime support check share it, so both
@@ -270,7 +387,15 @@ pub(super) fn verify_session_plan(
     let crate::devcontainer::ContainerSource::Compose(compose) = &project.config().source else {
         bail!("Compose configuration drift; restore the creation settings or delete the workspace");
     };
-    let plan = ComposePlan::resolve(executor, project, workspace, compose, &state.project, name)?;
+    let plan = ComposePlan::resolve(
+        executor,
+        project,
+        workspace,
+        compose,
+        &state.project,
+        name,
+        Some(state.relabel_checkout),
+    )?;
     ensure!(
         plan.fingerprint == state.fingerprint && plan.files.first() == Some(&state.file),
         "Compose configuration drift; restore the creation settings or delete the workspace"
@@ -395,12 +520,14 @@ fn start_services(
             created_tag = !podman::feature_image_exists(executor, tag)?;
             podman::tag_feature_image(executor, image, tag)?;
         }
-        let override_file = plan.render(tag)?;
+        let override_file = plan.render(tag, state.agent.as_ref())?;
         let project = podman::ComposeProject {
             name: &state.project,
             files: &plan.files,
         };
-        if tag.is_some() && project.model(executor)?.digest != plan.model_digest {
+        if (tag.is_some() || state.agent.is_some() || state.relabel_checkout)
+            && project.model(executor)?.digest != plan.model_digest
+        {
             return Err(podman::ComposeFeatureError::ModelChanged.into());
         }
         Ok(override_file)

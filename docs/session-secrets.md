@@ -7,9 +7,8 @@ mode, including a provider configured with `CONTAINER_HOST`, is unsupported.
 
 ## Automatic mappings
 
-On a trusted image or Dockerfile target, save client paths in your own sshpod
-config. Only this config can request files. Repository `secrets` metadata
-remains inert. Compose users should use manual delivery below.
+On a trusted workspace, save client paths in your own sshpod config. Only
+this config can request files. Repository `secrets` metadata remains inert.
 
 ```sh
 sshpod secret map demo ~/.kube/config --to /run/sshpod-secrets/files/kubeconfig --provider vm
@@ -20,8 +19,10 @@ sshpod secret unmap demo --to /run/sshpod-secrets/files/kubeconfig --provider vm
 sshpod up demo --provider vm
 ```
 
-`map`, `maps` and `unmap` operate offline on an existing workspace binding.
-They never start a container or transfer file contents. `map` checks the
+`maps` and `unmap` operate offline on an existing workspace binding. `map`
+also operates offline for standalone workspaces. For Compose, it verifies the
+tmpfs on the running workspace service. These commands leave containers
+stopped or running as they found them and transfer no file contents. `map` checks the
 client files and saves absolute paths. Repeating an identical mapping or
 removing an absent one is safe. Unmap before changing a destination's source.
 Alternatively, edit `targetOptions` in `config.yaml` under the workspace and
@@ -38,7 +39,7 @@ targetOptions:
 
 Use a unique filename directly under `/run/sshpod-secrets/files/`. The
 `put` limits and naming rules below apply, except that destination names
-replace client basenames. At creation sshpod reserves `/run/sshpod-secrets`
+replace client basenames. At standalone creation sshpod reserves `/run/sshpod-secrets`
 and adds a mode 0700 tmpfs owned by the session user when mappings exist.
 For an explicit session user, sshpod runs `chmod` and `chown` as container
 root on the verified mount root only. This step receives no file data.
@@ -46,6 +47,13 @@ The session user performs all staging, publication and removal.
 Keep workspace folders and mounts clear of it and its `/var/run` alias.
 Rebuild once if the container lacks the mount or its session user changed.
 Preserve work in the writable layer before rebuilding.
+
+For Compose mappings, declare the tmpfs example below at
+`/run/sshpod-secrets` and configure its ownership for the session user.
+Register the mapping against the running service. sshpod verifies the
+dedicated mount and session access before reading file contents for
+delivery. A different container or session user requires registration again.
+Compose manages the mount's ownership and permissions.
 
 Every `up` (even when running), `ssh --start` and `rebuild` stages all files
 and swaps one `files` link before container lifecycle commands or dotfiles.
@@ -92,7 +100,8 @@ services:
 
 Adjust the IDs for your session user. The Compose backend must pass the
 mount to Podman so container inspection records the tmpfs destination.
-Rebuild an existing workspace to apply mount changes.
+Preserve any changes in the writable layer and explicitly replace an existing
+Compose workspace to apply mount changes.
 
 The container needs Linux procfs with `mountinfo` and `fdinfo`, and
 `/bin/sh` with physical `cd -P` and `pwd -P`, `read`, `printf`, `test`,

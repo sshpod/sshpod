@@ -20,7 +20,8 @@ no hooks and locates the mount from the container, not the configuration.
 Image builds, Feature installation, host initialization,
 source checkout, probes and port forwarding do not receive the relay. Existing
 provider-side access (including agent forwarding through provider `sshArgs`)
-is independent. Compose does not yet support workspace agent forwarding.
+is independent. See [Compose workspace agent forwarding](compose.md#workspace-access-and-permissions)
+for how to add the workspace agent mount at creation.
 
 The client needs a responsive agent and a real, user-owned, mode-0700
 `XDG_RUNTIME_DIR`. An SSH provider needs the same permissions on `/run/user/<uid>`,

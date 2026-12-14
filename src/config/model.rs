@@ -330,6 +330,48 @@ pub(crate) struct ComposeState {
     /// The verified Feature image survives restarts without rebuilding or pulling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) feature_image: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) relabel_checkout: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recovery: Option<ComposeRecovery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) agent: Option<ComposeAgent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) secret_mount: Option<ComposeSecretMount>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ComposeSecretMount {
+    pub(crate) container: String,
+    pub(crate) user: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ComposeAgent {
+    pub(crate) generation: AgentGeneration,
+    pub(crate) relabel: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ComposeRecovery {
+    pub(crate) container: String,
+    pub(crate) user: String,
+    pub(crate) folder: String,
+}
+
+impl ComposeRecovery {
+    fn is_valid(&self) -> bool {
+        valid_hex(&self.container, 64)
+            && crate::identity::Selector::parse(&self.user)
+                .ok()
+                .and_then(crate::identity::Selector::numeric)
+                .is_some_and(|ids| ids.uid != 0 && ids.gid != 0)
+            && Path::new(&self.folder).is_absolute()
+            && !self.folder.chars().any(char::is_control)
+    }
 }
 
 impl ComposeState {
@@ -354,6 +396,18 @@ impl ComposeState {
                 .is_none_or(|id| valid_hex(id, 64))
             && (self.feature_image.is_some()
                 == self.fingerprint.starts_with("compose-features-v1:"))
+            && self.recovery.as_ref().is_none_or(ComposeRecovery::is_valid)
+            && self.agent.as_ref().is_none_or(|agent| {
+                crate::provider::agent::Generation::recorded(
+                    &agent.generation.name,
+                    &agent.generation.directory,
+                )
+                .is_ok()
+            })
+            && self.secret_mount.as_ref().is_none_or(|mount| {
+                valid_hex(&mount.container, 64)
+                    && (mount.user == "@" || crate::identity::Selector::parse(&mount.user).is_ok())
+            })
             && Path::new(&self.file).is_absolute()
             && !self.file.chars().any(char::is_control)
     }
@@ -587,6 +641,10 @@ mod compose_tests {
             fingerprint: format!("compose-features-v1:{}", "a".repeat(64)),
             feature_image: None,
             source_key: None,
+            relabel_checkout: false,
+            recovery: None,
+            agent: None,
+            secret_mount: None,
         };
         for (fingerprint, image, valid) in [
             ("compose-features-v1", None, false),

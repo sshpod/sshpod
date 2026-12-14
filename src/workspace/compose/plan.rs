@@ -1,6 +1,9 @@
 //! Plan a Compose workspace: its files, merged model, services, and override.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    path::{Component, Path},
+};
 
 use anyhow::Result;
 use serde::Serialize;
@@ -33,14 +36,17 @@ pub(super) struct ComposePlan<'a> {
     pub(super) model_digest: [u8; 32],
     pub(super) feature_source: super::source::FeatureSource,
     pub(super) services: Vec<String>,
+    pub(super) relabel_checkout: bool,
+    pub(super) recovery_user: Option<String>,
+    pub(super) agent_mount_available: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct WorkspaceService {
     container_name: String,
     working_dir: String,
     environment: BTreeMap<String, String>,
-    volumes: [Value; 1],
+    volumes: Vec<Value>,
     labels: BTreeMap<&'static str, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     user: Option<String>,
@@ -62,6 +68,7 @@ impl<'a> ComposePlan<'a> {
         compose: &ComposeConfig,
         namespace: &str,
         container_name: &str,
+        saved_relabel: Option<bool>,
     ) -> Result<Self> {
         selection::validate_names(compose)?;
         let source = project.root()?;
@@ -84,6 +91,7 @@ impl<'a> ComposePlan<'a> {
         if let Some(reason) = super::super::environment::workspace_folder_problem(&folder, true) {
             anyhow::bail!("{reason}");
         }
+        let relabel_checkout = relabel_workspace(executor, source, saved_relabel)?;
         let mut service = workspace_service(
             executor,
             project,
@@ -91,14 +99,24 @@ impl<'a> ComposePlan<'a> {
             source,
             &folder,
             container_name,
+            relabel_checkout,
         )?;
-        let feature_source = super::source::FeatureSource::from_model(
-            &model
-                .services
-                .get(&compose.service)
-                .ok_or(crate::podman::ComposeFeatureError::ImageReference)?
-                .definition,
-        );
+        let definition = &model
+            .services
+            .get(&compose.service)
+            .ok_or(crate::podman::ComposeFeatureError::ImageReference)?
+            .definition;
+        let feature_source = super::source::FeatureSource::from_model(definition);
+        let agent_mount_available = agent_mount_available(definition, &folder);
+        let env = &project.config().environment;
+        let recovery_user = env
+            .remote_user
+            .as_deref()
+            .or(env.container_user.as_deref())
+            .and_then(|user| crate::identity::Selector::parse(user).ok())
+            .and_then(crate::identity::Selector::numeric)
+            .filter(|ids| ids.uid != 0 && ids.gid != 0)
+            .map(|ids| ids.to_string());
         let features = resolve_features(executor, project, workspace, &folder, &feature_source)?;
         let inputs = Inputs {
             resolved: model.digest,
@@ -134,16 +152,52 @@ impl<'a> ComposePlan<'a> {
             feature_source,
             model_digest: model.digest,
             services,
+            relabel_checkout,
+            recovery_user,
+            agent_mount_available,
         })
     }
 
     /// Image selection happens after the fingerprint has been fixed.
-    pub(super) fn render(&self, image: Option<&str>) -> Result<Vec<u8>> {
-        render(&self.service_name, &self.service, image)
+    pub(super) fn render(
+        &self,
+        image: Option<&str>,
+        agent: Option<&crate::config::ComposeAgent>,
+    ) -> Result<Vec<u8>> {
+        render(&self.service_name, &self.service, image, agent)
     }
 }
 
-fn render(name: &str, service: &WorkspaceService, image: Option<&str>) -> Result<Vec<u8>> {
+fn relabel_workspace(executor: &Executor, source: &str, saved: Option<bool>) -> Result<bool> {
+    if saved == Some(false) {
+        return Ok(false);
+    }
+    let mount = super::super::default_mount::DefaultMountSource::validate(executor, source)?;
+    mount.ensure_source(source)?;
+    Ok(saved.unwrap_or(mount.selinux_enabled))
+}
+
+fn render(
+    name: &str,
+    service: &WorkspaceService,
+    image: Option<&str>,
+    agent: Option<&crate::config::ComposeAgent>,
+) -> Result<Vec<u8>> {
+    let mut service = service.clone();
+    if let Some(agent) = agent {
+        let bind = if agent.relabel {
+            json!({"propagation":"rprivate","selinux":"Z"})
+        } else {
+            json!({"propagation":"rprivate"})
+        };
+        service.volumes.push(json!({
+            "type":"bind", "source":literal(&agent.generation.directory),
+            "target":crate::provider::agent::TARGET, "bind":bind
+        }));
+        service
+            .labels
+            .insert("sshpod.agent-generation", agent.generation.name.clone());
+    }
     let mut value = serde_json::to_value(service)?;
     if let Some(image) = image {
         let object = value
@@ -153,6 +207,41 @@ fn render(name: &str, service: &WorkspaceService, image: Option<&str>) -> Result
         object.insert("pull_policy".into(), json!("never"));
     }
     Ok(serde_json::to_vec(&json!({"services": {(name): value}}))?)
+}
+
+fn agent_mount_available(service: &serde_json::Map<String, Value>, folder: &str) -> bool {
+    let disjoint = |target: &str| {
+        let path = Path::new(target);
+        path.is_absolute()
+            && !path.components().any(|part| part == Component::ParentDir)
+            && [crate::provider::agent::TARGET, "/var/run/sshpod-agent"]
+                .into_iter()
+                .map(Path::new)
+                .all(|reserved| !path.starts_with(reserved) && !reserved.starts_with(path))
+    };
+    disjoint(folder)
+        && service
+            .get("volumes_from")
+            .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty))
+        && service.get("volumes").is_none_or(|value| {
+            value.as_array().is_some_and(|volumes| {
+                volumes.iter().all(|volume| {
+                    volume
+                        .get("target")
+                        .and_then(Value::as_str)
+                        .is_some_and(disjoint)
+                })
+            })
+        })
+        && service.get("tmpfs").is_none_or(|value| {
+            value.as_array().is_some_and(|mounts| {
+                mounts.iter().all(|mount| {
+                    mount.as_str().is_some_and(|mount| {
+                        disjoint(mount.split_once(':').map_or(mount, |(path, _)| path))
+                    })
+                })
+            })
+        })
 }
 
 fn resolve_features<'a>(
@@ -236,6 +325,7 @@ fn workspace_service(
     source: &str,
     folder: &str,
     container_name: &str,
+    relabel_checkout: bool,
 ) -> Result<WorkspaceService> {
     let config = project.config();
     let provider = executor.provider_name();
@@ -256,15 +346,19 @@ fn workspace_service(
     for value in environment.values_mut() {
         *value = literal(value);
     }
+    let mut checkout = serde_json::Map::from_iter([
+        ("type".into(), json!("bind")),
+        ("source".into(), json!(literal(source))),
+        ("target".into(), json!(literal(folder))),
+    ]);
+    if relabel_checkout {
+        checkout.insert("bind".into(), json!({"selinux":"z"}));
+    }
     Ok(WorkspaceService {
         container_name: container_name.to_owned(),
         working_dir: literal(folder),
         environment,
-        volumes: [json!({
-            "type": "bind",
-            "source": literal(source),
-            "target": literal(folder),
-        })],
+        volumes: vec![Value::Object(checkout)],
         labels: BTreeMap::from([
             ("sshpod.managed", "true".into()),
             ("sshpod.workspace", workspace.into()),
@@ -298,7 +392,9 @@ mod tests {
                 ("COST".to_owned(), "$$42".to_owned()),
                 ("SSHPOD_WORKSPACE_ID".to_owned(), "demo".to_owned()),
             ]),
-            volumes: [json!({"type": "bind", "source": "/home/user/project", "target": "/works"})],
+            volumes: vec![
+                json!({"type": "bind", "source": "/home/user/project", "target": "/works"}),
+            ],
             labels: BTreeMap::from([
                 ("sshpod.managed", "true".into()),
                 ("sshpod.workspace", "demo".into()),
@@ -356,10 +452,13 @@ mod tests {
             model_digest: [7; 32],
             feature_source: super::super::source::FeatureSource::from_model(&serde_json::Map::new()),
             services: vec![],
+            relabel_checkout: false,
+            recovery_user: None,
+            agent_mount_available: true,
         };
-        let original: Value = serde_json::from_slice(&plan.render(None)?)?;
+        let original: Value = serde_json::from_slice(&plan.render(None, None)?)?;
         for tag in ["localhost/private:first", "localhost/private:second"] {
-            let mut rendered: Value = serde_json::from_slice(&plan.render(Some(tag))?)?;
+            let mut rendered: Value = serde_json::from_slice(&plan.render(Some(tag), None)?)?;
             assert_eq!(
                 rendered
                     .get("services")
@@ -375,6 +474,40 @@ mod tests {
             assert_eq!(selected.remove("pull_policy"), Some(json!("never")));
             assert_eq!(rendered, original);
             assert_eq!(plan.fingerprint, before);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn private_agent_mount_requires_disjoint_targets_and_only_renders_for_the_selected_service()
+    -> Result<()> {
+        let service = demo_service("workspace".into());
+        let agent = crate::config::ComposeAgent {
+            generation: crate::config::AgentGeneration {
+                name: "1234567890abcdef".into(),
+                directory: "/run/user/1234/sshpod-agent/1234567890abcdef".into(),
+            },
+            relabel: true,
+        };
+        let value: Value = serde_json::from_slice(&render("app", &service, None, Some(&agent))?)?;
+        assert_eq!(
+            value.pointer("/services/app/volumes/1/bind/selinux"),
+            Some(&json!("Z"))
+        );
+        assert!(value.pointer("/services/db").is_none());
+        assert!(!agent_mount_available(&serde_json::Map::new(), "/run"));
+        assert!(agent_mount_available(&serde_json::Map::new(), "/works"));
+        for value in [
+            json!({"volumes": [{"target": "/run/sshpod-agent/child"}]}),
+            json!({"volumes_from": ["db"]}),
+            json!({"tmpfs": ["/var/run/sshpod-agent:mode=0700"]}),
+        ] {
+            assert!(!agent_mount_available(
+                value
+                    .as_object()
+                    .ok_or_else(|| anyhow::anyhow!("service definition"))?,
+                "/works"
+            ));
         }
         Ok(())
     }

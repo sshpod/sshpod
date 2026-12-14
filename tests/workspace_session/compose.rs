@@ -62,6 +62,161 @@ pub(super) fn workspace_command(
 }
 
 #[test]
+fn compose_agent_mount_requires_explicit_creation_and_survives_plain_up() -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    for explicit in [false, true] {
+        let f = fixture()?;
+        let runtime = f.0.join("runtime");
+        fs::DirBuilder::new().mode(0o700).create(&runtime)?;
+        let config = f.0.join("project/.devcontainer/devcontainer.json");
+        fs::write(
+            &config,
+            r#"{"dockerComposeFile":"../compose.yaml","service":"app","workspaceFolder":"/works"}"#,
+        )?;
+        let invoke = |args: &[&str]| -> Result<Output> {
+            Ok(f.command("local")
+                .env("XDG_RUNTIME_DIR", &runtime)
+                .args(["up", "demo", "--provider", "local"])
+                .args(args)
+                .output()?)
+        };
+        let started = invoke(if explicit { &["--forward-agent"] } else { &[] })?;
+        ensure!(
+            started.status.success(),
+            "{}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let path = f.0.join("compose-override");
+        let original = fs::read_to_string(&path)?;
+        assert_eq!(
+            original.contains("/run/sshpod-agent"),
+            explicit,
+            "{original}"
+        );
+        if explicit {
+            let resumed = invoke(&[])?;
+            ensure!(
+                resumed.status.success(),
+                "{}",
+                String::from_utf8_lossy(&resumed.stderr)
+            );
+            assert_eq!(fs::read_to_string(&path)?, original);
+        } else {
+            let refused = invoke(&["--forward-agent"])?;
+            assert!(!refused.status.success());
+            let stderr = String::from_utf8_lossy(&refused.stderr);
+            assert!(
+                stderr.contains("requires a Compose service created with --forward-agent"),
+                "{stderr}"
+            );
+            assert_eq!(fs::read_to_string(&path)?, original);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn compose_relabels_only_the_new_checkout_bind_on_selinux_providers() -> Result<()> {
+    let f = fixture()?;
+    let flag = f.0.join("selinux-enforce");
+    let ssh = f.0.join("ssh");
+    script(
+        &ssh,
+        &fs::read_to_string(&ssh)?.replace(
+            "exec /bin/sh -c \"$6\"",
+            r#"command=$(printf '%s' "$6" | sed "s|/sys/fs/selinux/enforce|$HOME/selinux-enforce|g")
+exec /bin/sh -c "$command""#,
+        ),
+    )?;
+    fs::write(&flag, "1")?;
+    let run = || workspace_command(&f, "remote", "up", &[]);
+    let rendered = || -> Result<Value> {
+        Ok(serde_json::from_slice(&fs::read(
+            f.0.join("compose-override"),
+        )?)?)
+    };
+    let started = run()?;
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let original = rendered()?;
+    assert_eq!(
+        original.pointer("/services/app/volumes/0/bind/selinux"),
+        Some(&Value::String("z".into()))
+    );
+    assert!(original.pointer("/services/db").is_none());
+    fs::remove_file(flag)?;
+    let resumed = run()?;
+    assert!(
+        resumed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    assert_eq!(rendered()?, original);
+    Ok(())
+}
+
+#[test]
+fn compose_recovery_uses_only_the_recorded_numeric_user_and_container() -> Result<()> {
+    for provider in ["local", "remote"] {
+        let f = fixture()?;
+        let path = f.0.join("project/.devcontainer/devcontainer.json");
+        let mut config: serde_json::Map<String, Value> = serde_json::from_str(CONFIG)?;
+        config.insert("remoteUser".into(), Value::String("1234:2345".into()));
+        config.insert("postAttachCommand".into(), Value::String("exit 90".into()));
+        fs::write(&path, serde_json::to_vec(&config)?)?;
+        let started = workspace_command(&f, provider, "up", &[])?;
+        ensure!(
+            started.status.success(),
+            "{}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        fs::write(&path, "{")?;
+        let recovered = workspace_command(&f, provider, "exec", &["--recover", "--", "true"])?;
+        ensure!(
+            recovered.status.success(),
+            "{}",
+            String::from_utf8_lossy(&recovered.stderr)
+        );
+        let args = fs::read_to_string(f.0.join("compose-exec-args"))?;
+        assert!(args.contains("--user\n1234:2345\n"), "{args}");
+        assert!(args.contains("--workdir\n/works\n"), "{args}");
+        let path = f.0.join("sshpod/config.yaml");
+        let config = fs::read_to_string(&path)?;
+        let changed = config
+            .lines()
+            .map(|line| {
+                let trimmed = line.trim_start();
+                if trimmed.starts_with("container: ") {
+                    format!(
+                        "{:width$}container: {}",
+                        "",
+                        "f".repeat(64),
+                        width = line.len() - trimmed.len()
+                    )
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_ne!(config, changed);
+        fs::write(&path, changed)?;
+        let refused = workspace_command(&f, provider, "exec", &["--recover", "--", "true"])?;
+        assert!(!refused.status.success());
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("session user of this Compose container is unknown"),
+            "{stderr}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn opting_out_suppresses_the_compose_mapping_notice_in_check_and_up() -> Result<()> {
     let f = fixture()?;
     let mut config: serde_json::Map<String, Value> = serde_json::from_str(CONFIG)?;
@@ -209,18 +364,14 @@ fn compose_attach_and_exec_keep_custom_socket_after_one_default_warning() -> Res
         fs::read_to_string(&settings)?
             .replace("type: local", "type: local\n    forwardAgent: true"),
     )?;
+    let default_up = workspace_command(&f, "local", "up", &[])?;
+    assert!(succeeded(default_up)?.contains("created and started"));
     let explicit_up = workspace_command(&f, "local", "up", &["--forward-agent"])?;
     assert!(!explicit_up.status.success());
-    assert!(String::from_utf8(explicit_up.stderr)?.contains("is not supported for Compose"));
-    assert!(!f.0.join("compose-events").exists());
-    let default_up = workspace_command(&f, "local", "up", &[])?;
-    assert_eq!(
-        String::from_utf8_lossy(&default_up.stderr)
-            .matches("is not supported for Compose")
-            .count(),
-        1
+    assert!(
+        String::from_utf8(explicit_up.stderr)?
+            .contains("requires a Compose service created with --forward-agent")
     );
-    assert!(succeeded(default_up)?.contains("created and started"));
     let rebuild = workspace_command(&f, "local", "rebuild", &["--forward-agent"])?;
     assert!(!rebuild.status.success());
     assert!(String::from_utf8(rebuild.stderr)?.contains("Compose"));
@@ -245,7 +396,7 @@ fn compose_attach_and_exec_keep_custom_socket_after_one_default_warning() -> Res
         let output = workspace_command(&f, "local", action, args)?;
         assert_eq!(
             String::from_utf8_lossy(&output.stderr)
-                .matches("is not supported for Compose")
+                .matches("requires a Compose service created with --forward-agent")
                 .count(),
             1
         );
@@ -257,7 +408,10 @@ fn compose_attach_and_exec_keep_custom_socket_after_one_default_warning() -> Res
         let output =
             workspace_command(&f, "local", action, &[&["--forward-agent"], args].concat())?;
         assert!(!output.status.success());
-        assert!(String::from_utf8(output.stderr)?.contains("is not supported for Compose"));
+        assert!(
+            String::from_utf8(output.stderr)?
+                .contains("requires a Compose service created with --forward-agent")
+        );
     }
     Ok(())
 }
@@ -648,7 +802,8 @@ fn compose_recovery_is_refused_whatever_the_mapping_label_says() -> Result<()> {
         assert!(!output.status.success(), "{target}");
         let stderr = String::from_utf8(output.stderr)?;
         assert!(
-            stderr.contains("cannot recover: the session user of this container is unknown"),
+            stderr
+                .contains("cannot recover: the session user of this Compose container is unknown"),
             "{target}: {stderr}"
         );
         assert!(!stderr.contains("SENTINEL"), "{target}: {stderr}");

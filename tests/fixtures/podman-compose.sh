@@ -18,15 +18,20 @@ case "$1 ${2-}" in
         test -f "$HOME/compose-state" || exit 125
         case "$4" in *NetworkMode*)
             test "$5" = "$CID"
-            printf '{"SecurityOpt":[],"CapAdd":[],"NetworkMode":"compose_project_default"}'
+            agent="$(sed -n 's/.*"source":"\([^"]*\/sshpod-agent\/[^"]*\)".*/\1/p' "$HOME/compose-override")"
+            printf '{"SecurityOpt":[],"CapAdd":[],"NetworkMode":"compose_project_default","AgentSources":['
+            if [ -n "$agent" ]; then printf '"%s",' "$agent"; fi
+            printf 'null]}'
             exit 0 ;;
         esac
         named "$5" || exit 125
         fingerprint="$(sed -n 's/.*"sshpod.fingerprint":"\([^"]*\)".*/\1/p' "$HOME/compose-override")"
         # A service image can supply an otherwise valid identity record.
         test -n "$fingerprint"
+        generation="$(sed -n 's/.*"sshpod.agent-generation":"\([^"]*\)".*/\1/p' "$HOME/compose-override")"
+        if [ -n "$generation" ]; then generation="$(printf ',"sshpod.agent-generation":"%s"' "$generation")"; fi
         printf '[{"Id":"%s","State":{"Status":"%s"},"Config":{"Labels":{"sshpod.managed":"true","sshpod.provider":"%s","sshpod.workspace":"%s","sshpod.fingerprint":"%s","sshpod.image-metadata":"v1:%s:planted","sshpod.folder":"/works","com.docker.compose.project":"%s"%s}}}]' \
-            "$CID" "$(cat "$HOME/compose-state")" "$TARGET" "${COMPOSE_OWNER:-demo}" "$fingerprint" "$fingerprint" "$(cat "$HOME/compose-project")" "${COMPOSE_LABELS-}"
+            "$CID" "$(cat "$HOME/compose-state")" "$TARGET" "${COMPOSE_OWNER:-demo}" "$fingerprint" "$fingerprint" "$(cat "$HOME/compose-project")" "$generation${COMPOSE_LABELS-}"
         ;;
     'ps --all')
         test "$*" = "ps --all --no-trunc --filter label=com.docker.compose.project=$(cat "$HOME/compose-project") --format {{.ID}}" ||

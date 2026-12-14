@@ -20,7 +20,7 @@ use crate::{
         validate_name,
     },
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 
 // This fixed script runs inside the container. User argv is never part of it;
 // its positional parameters are only fixed shell startup flags.
@@ -108,17 +108,6 @@ impl<'a> SessionMode<'a> {
     const fn relays(self) -> bool {
         matches!(self, Self::SshRelay | Self::SshRelayProbe)
     }
-}
-
-/// Compose workspaces refuse an explicit request and drop a provider default;
-/// otherwise an explicit `SSH_AUTH_SOCK` conflicts with forwarding.
-fn session_policy(policy: Policy, compose: bool, explicit_env: bool) -> Result<Policy> {
-    if compose {
-        policy.compose()?;
-        return Ok(Policy::Off);
-    }
-    policy.check_env(explicit_env)?;
-    Ok(policy)
 }
 
 pub(crate) fn enter(
@@ -272,11 +261,13 @@ fn open_session(
         || container.compose_project.is_some()
         || matches!(&loaded, Loaded::Valid(project)
             if matches!(project.config().source, ContainerSource::Compose(_)));
-    target.agent = session_policy(
-        target.agent,
-        compose,
-        input.overrides.contains_key("SSH_AUTH_SOCK"),
-    )?;
+    if compose {
+        target.agent =
+            super::compose::agent_policy(&executor, target.agent, compose_state, &container)?;
+    }
+    target
+        .agent
+        .check_env(input.overrides.contains_key("SSH_AUTH_SOCK"))?;
     let project = match loaded {
         Loaded::Valid(project) => *project,
         Loaded::Invalid(invalid, timeline) => {
@@ -511,27 +502,27 @@ fn recover(
     let compose = target.is_compose;
     // The container's default user may be root and image metadata alone may
     // be stale, so neither stands in for the recorded session identity.
-    // sshpod never maps a Compose service's user, so a mapping label on its
-    // container cannot name the session user, whatever it says.
-    let labels_owned = !compose && podman::recovery_labels_are_owned(executor, container)?;
-    let recorded = if compose {
-        None
+    let (user, folder) = if compose {
+        let settings = log.store.load()?;
+        let state = super::compose_state(&settings, log.workspace, log.provider)
+            .context("missing recorded Compose project")?;
+        super::compose::verify_project(Some(container), state)?;
+        let record = state.recovery.as_ref().filter(|record| record.container == container.id)
+            .with_context(|| format!("{summary}; cannot recover: the session user of this Compose container is unknown; repair the configuration from the provider"))?;
+        (record.user.clone(), record.folder.clone())
     } else {
-        container
+        let labels_owned = podman::recovery_labels_are_owned(executor, container)?;
+        let user = container
             .mapping
             .as_ref()
             .and_then(Mapping::automatic)
             .filter(|_| labels_owned)
-    };
-    let Some(user) = recorded.map(|auto| auto.session.to_string()) else {
-        bail!(
-            "{summary}; cannot recover: the session user of this container is unknown; repair the configuration from the provider or rebuild"
-        );
-    };
-    let Some(folder) = container.folder.as_deref() else {
-        bail!(
+            .map(|auto| auto.session.to_string())
+            .with_context(|| format!("{summary}; cannot recover: the session user of this container is unknown; repair the configuration from the provider or rebuild"))?;
+        let folder = container.folder.clone().with_context(|| format!(
             "{summary}; cannot recover: the workspace folder of this container is unknown; repair the configuration from the provider or rebuild"
-        );
+        ))?;
+        (user, folder)
     };
     let generation = target.agent.generation(executor, container)?;
     let mut session = BTreeMap::from([("SSH_AUTH_SOCK".to_owned(), None)]);
@@ -548,7 +539,7 @@ fn recover(
             executor,
             log.workspace,
             &container.id,
-            folder,
+            &folder,
             Some(&user),
             &mut env,
         )?;
@@ -565,7 +556,7 @@ fn recover(
     podman::session(
         executor,
         &container.id,
-        folder,
+        &folder,
         Some(&user),
         &env,
         input.command.unwrap_or(&shell),

@@ -14,8 +14,8 @@ pub(crate) use approval::{AllowList, AllowSetting, parse_allow};
 pub(crate) use commit::{ComposeRetention, TargetWrite};
 pub(crate) use lock::{LockError, LockGuard};
 pub(crate) use model::{
-    AgentGeneration, CheckoutToken, ComposeState, Config, Dotfiles, Hook, RebuildJournal,
-    SecretMapping, WorkspaceTarget,
+    AgentGeneration, CheckoutToken, ComposeAgent, ComposeRecovery, ComposeSecretMount,
+    ComposeState, Config, Dotfiles, Hook, RebuildJournal, SecretMapping, WorkspaceTarget,
 };
 pub(crate) use receipts::ReceiptProblem;
 pub(crate) use store::{ReceiptCleanupError, Store, UnsyncedSaveError};

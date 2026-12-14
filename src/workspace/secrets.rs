@@ -8,7 +8,7 @@ use std::{
 
 use super::{Project, ResolvedTarget, client_files, mapping, session};
 use crate::{
-    config::{SecretMapping, Store, WorkspaceTarget},
+    config::{ComposeSecretMount, ComposeState, SecretMapping, Store, WorkspaceTarget},
     file_manifest,
     podman::{
         self,
@@ -33,7 +33,7 @@ impl fmt::Display for SecretError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::MissingMount => "missing the dedicated secret tmpfs for this session user",
-            Self::Compose => "automatic secret mappings require an image or Dockerfile workspace; use secret put for Compose",
+            Self::Compose => "Compose secret mappings require a dedicated, writable tmpfs at /run/sshpod-secrets on the selected service",
             Self::Reserved => "path overlaps the reserved secret directory /run/sshpod-secrets (or /var/run/sshpod-secrets)",
             Self::Conflict => "secret destination already mapped to a different file; unmap it first",
             Self::Target => "invalid --to path; use a normalized absolute path with short ASCII components and no reserved names",
@@ -105,11 +105,14 @@ pub(crate) fn edit(
     SecretMapping::name(to)?;
     let (_guards, mut config, target) = super::guard_configured_target(store, workspace, provider)?;
     let provider = &target.provider_name;
-    let mappings = &mut super::binding_mut(&mut config, workspace, provider)?.secret_mappings;
+    let binding = super::binding_mut(&mut config, workspace, provider)?;
+    if let Some(state) = &mut binding.compose
+        && client.is_some()
+    {
+        state.secret_mount = Some(record_compose_mount(workspace, &target, state)?);
+    }
+    let mappings = &mut binding.secret_mappings;
     if let Some(client) = client {
-        if target.is_compose {
-            return Err(SecretError::Compose.into());
-        }
         // Joining rather than canonicalizing preserves symlinks and traversal
         // for the descriptor-relative validator. No bytes are read here.
         let client = std::env::current_dir()?.join(client);
@@ -120,27 +123,87 @@ pub(crate) fn edit(
             // Path equality ignores trailing `/` and `/.`; validate the actual argument.
             previous.client = client;
             client_files::mapped(mappings)?;
-            return Ok(());
+        } else {
+            mappings.push(SecretMapping {
+                client,
+                to: to.into(),
+            });
+            client_files::mapped(mappings)?;
         }
-        mappings.push(SecretMapping {
-            client,
-            to: to.into(),
-        });
-        client_files::mapped(mappings)?;
     } else {
         mappings.retain(|entry| entry.to != to);
     }
     store.commit(|fresh| {
-        super::binding_mut(fresh, workspace, provider)?.secret_mappings = std::mem::take(mappings);
+        let updated = super::binding_mut(fresh, workspace, provider)?;
+        updated.secret_mappings = std::mem::take(mappings);
+        if let Some(state) = &mut updated.compose {
+            state.secret_mount = binding
+                .compose
+                .as_ref()
+                .and_then(|state| state.secret_mount.clone());
+        }
         Ok(())
     })
 }
 
 pub(super) fn check_compose(binding: &WorkspaceTarget) -> Result<()> {
-    if !binding.secret_mappings.is_empty() {
+    if !binding.secret_mappings.is_empty()
+        && binding
+            .compose
+            .as_ref()
+            .and_then(|state| state.secret_mount.as_ref())
+            .is_none()
+    {
         return Err(SecretError::Compose.into());
     }
     Ok(())
+}
+
+fn record_compose_mount(
+    workspace: &str,
+    target: &ResolvedTarget,
+    state: &ComposeState,
+) -> Result<ComposeSecretMount> {
+    let executor = Executor::new(&target.provider_name, &target.provider);
+    let container = session::running_container(&executor, workspace, target)?;
+    super::compose::verify_project(Some(&container), state)?;
+    if let Some(expected) = &state.feature_image {
+        super::compose::verify_image(&executor, &container, expected)?;
+    }
+    let project = super::project::load_session_project(&executor, target, workspace)
+        .map_err(super::project::InvalidConfiguration::into_ordinary)?;
+    verify_compose_plan(&executor, target, workspace, &project, state)?;
+    let user = project.config().environment.remote_user.as_deref();
+    if let Some(user) = user {
+        crate::identity::Selector::parse(user)?;
+    }
+    let session = Session::new(&executor, &container.id, user)?;
+    let deadline = podman::time_limit(Duration::from_secs(30)).into();
+    let mounts = session.inspect(deadline).context(SecretError::Compose)?;
+    if !mounts.iter().any(|root| root == file_manifest::MOUNT) {
+        return Err(SecretError::Compose.into());
+    }
+    session
+        .verify_mapped_mount(&mounts, deadline)
+        .context(SecretError::Compose)?;
+    Ok(ComposeSecretMount {
+        container: container.id,
+        user: user.unwrap_or("@").into(),
+    })
+}
+
+fn verify_compose_plan(
+    executor: &Executor,
+    target: &ResolvedTarget,
+    workspace: &str,
+    project: &Project,
+    state: &ComposeState,
+) -> Result<()> {
+    let name = target
+        .container_name
+        .clone()
+        .unwrap_or_else(|| crate::naming::legacy_container_name(workspace, &target.provider_name));
+    super::compose::verify_session_plan(executor, project, workspace, &name, state)
 }
 
 /// Reconcile under the target lock without running host initialization.
@@ -151,7 +214,14 @@ pub(super) fn provision_for_attach(
     binding: &WorkspaceTarget,
     container: &podman::ManagedContainer,
 ) -> Result<Option<Box<Project>>> {
-    if binding.secret_mappings.is_empty() && container.secret_user.is_none() {
+    if binding.secret_mappings.is_empty()
+        && container.secret_user.is_none()
+        && binding
+            .compose
+            .as_ref()
+            .and_then(|state| state.secret_mount.as_ref())
+            .is_none()
+    {
         return Ok(None);
     }
     // A standalone mount still needs reconciliation after the last unmap.
@@ -161,7 +231,25 @@ pub(super) fn provision_for_attach(
             "workspace already has a standalone container; delete it before switching to Compose"
         )
     };
-    if target.is_compose || container.compose_project.is_some() {
+    if let Some(state) = &binding.compose {
+        super::compose::verify_project(Some(container), state)?;
+        if let Some(expected) = &state.feature_image {
+            super::compose::verify_image(executor, container, expected)?;
+        }
+        let project = super::project::load_session_project(executor, target, workspace)
+            .map_err(super::project::InvalidConfiguration::into_ordinary)?;
+        verify_compose_plan(executor, target, workspace, &project, state)?;
+        provision_compose(
+            executor,
+            workspace,
+            container,
+            project.config().environment.remote_user.as_deref(),
+            state.secret_mount.as_ref(),
+            &binding.secret_mappings,
+        )?;
+        return Ok(Some(Box::new(project)));
+    }
+    if container.compose_project.is_some() {
         return reject_compose();
     }
     let project = super::project::load_session_project(executor, target, workspace)
@@ -215,15 +303,67 @@ pub(super) fn provision(
     user: Option<&str>,
     inputs: Inputs<'_>,
 ) -> Result<()> {
+    if matches!(inputs, Inputs::Client([]) | Inputs::Loaded([])) && container.secret_user.is_none()
+    {
+        return Ok(());
+    }
+    check_mount_label(container, user, workspace, executor.provider_name())?;
+    deliver(
+        executor,
+        workspace,
+        container,
+        user,
+        inputs,
+        MountOwner::Align,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum MountOwner {
+    Align,
+    Compose,
+}
+
+pub(super) fn provision_compose(
+    executor: &Executor,
+    workspace: &str,
+    container: &podman::ManagedContainer,
+    user: Option<&str>,
+    record: Option<&ComposeSecretMount>,
+    mappings: &[SecretMapping],
+) -> Result<()> {
+    match record {
+        Some(record) if record.container == container.id && record.user == user.unwrap_or("@") => {}
+        _ if mappings.is_empty() => return Ok(()),
+        _ => {
+            return Err(anyhow::Error::new(SecretError::Compose).context(
+                "register the verified tmpfs and session user again with sshpod secret map",
+            ));
+        }
+    }
+    deliver(
+        executor,
+        workspace,
+        container,
+        user,
+        Inputs::Client(mappings),
+        MountOwner::Compose,
+    )
+}
+
+fn deliver(
+    executor: &Executor,
+    workspace: &str,
+    container: &podman::ManagedContainer,
+    user: Option<&str>,
+    inputs: Inputs<'_>,
+    owner: MountOwner,
+) -> Result<()> {
     let (count, mappings, snapshot) = match inputs {
         Inputs::Client(mappings) => (mappings.len(), Some(mappings), None),
         Inputs::Loaded(files) => (files.len(), None, Some(files)),
     };
-    if count == 0 && container.secret_user.is_none() {
-        return Ok(());
-    }
     let provider = executor.provider_name();
-    check_mount_label(container, user, workspace, provider)?;
     let opened = mappings
         .filter(|mappings| !mappings.is_empty())
         .map(client_files::mapped)
@@ -234,6 +374,9 @@ pub(super) fn provision(
     let sample = liveness.confirm(None)?;
     let deadline = podman::time_limit(Duration::from_secs(30 + u64::try_from(count)?)).into();
     let mounts = session.inspect(deadline).map_err(|error| match error {
+        SecretRuntimeError::Storage if matches!(owner, MountOwner::Compose) => {
+            anyhow::Error::new(error).context(SecretError::Compose)
+        }
         SecretRuntimeError::Storage => {
             anyhow::Error::new(error).context(rebuild_hint(workspace, provider))
         }
@@ -243,9 +386,15 @@ pub(super) fn provision(
         return Err(anyhow::Error::new(SecretError::MissingMount)
             .context(rebuild_hint(workspace, provider)));
     }
-    session
-        .prepare_owner(&mounts, deadline)
-        .context("assign the verified secret tmpfs to the session user; check chown support")?;
+    if matches!(owner, MountOwner::Align) {
+        session
+            .prepare_owner(&mounts, deadline)
+            .context("assign the verified secret tmpfs to the session user; check chown support")?;
+    } else {
+        session
+            .verify_mapped_mount(&mounts, deadline)
+            .context(SecretError::Compose)?;
+    }
     let loaded = opened.map(client_files::ClientFiles::load).transpose()?;
     let files = snapshot
         .or(loaded.as_deref())
@@ -312,12 +461,13 @@ pub(crate) fn change(
         .transpose()?;
     let executor = Executor::new(&target.provider_name, &target.provider);
     let container = session::running_container(&executor, workspace, &target)?;
-    if container.secret_user.is_some() {
+    let compose = super::compose_state(&settings, workspace, &target.provider_name);
+    if container.secret_user.is_some() || compose.is_some_and(|state| state.secret_mount.is_some())
+    {
         check_path(Path::new(destination))?;
     }
     let sample = podman::Sample::observed(container.started_at.as_deref(), Instant::now())
         .ok_or(SecretError::Instance)?;
-    let compose = super::compose_state(&settings, workspace, &target.provider_name);
     if let Some(state) = compose {
         super::compose::verify_project(Some(&container), state)?;
         if let Some(expected) = state.feature_image.as_deref() {

@@ -1,5 +1,5 @@
 use super::*;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 #[path = "feature_build.rs"]
 mod feature_build;
@@ -249,6 +249,62 @@ fn configure_compose_features(fixture: &Cleanup) -> Result<()> {
         devcontainer.join("devcontainer-lock.json"),
         include_str!("../fixtures/compose-git-feature-lock.json"),
     )?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires rootless Podman and a Compose backend"]
+fn compose_maps_secrets_to_an_explicit_tmpfs_before_workspace_hooks() -> Result<()> {
+    let f = fixture()?;
+    let project = f.directory.join("project");
+    fs::write(
+        project.join("compose.yaml"),
+        format!(
+            "services:\n  app:\n    image: {IMAGE}\n    command: [sleep, infinity]\n    tmpfs: [/run/sshpod-secrets:mode=0700]\n"
+        ),
+    )?;
+    fs::write(
+        project.join(".devcontainer/devcontainer.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "dockerComposeFile":"../compose.yaml","service":"app","workspaceFolder":"/works",
+            "postStartCommand":["sh","-ec", "test ! -r /run/sshpod-secrets/files/example || cat /run/sshpod-secrets/files/example > observed"],
+        }))?,
+    )?;
+    let ws = Workspace {
+        name: f.workspace.clone(),
+        fixture: &f,
+    };
+    let client = f.directory.join("input");
+    fs::write(&client, b"fixture payload\n")?;
+    ws.run(&["provider", "add", "local", "--type", "local"])?;
+    ws.run(&["up", &ws.name])?;
+    ws.run(&[
+        "secret",
+        "map",
+        &ws.name,
+        client.to_str().context("client path")?,
+        "--to",
+        "/run/sshpod-secrets/files/example",
+    ])?;
+    ws.run(&["down", &ws.name])?;
+    ws.run(&["up", &ws.name])?;
+    assert_eq!(fs::read(project.join("observed"))?, b"fixture payload\n");
+    ws.run(&[
+        "secret",
+        "unmap",
+        &ws.name,
+        "--to",
+        "/run/sshpod-secrets/files/example",
+    ])?;
+    ws.run(&["up", &ws.name])?;
+    ws.run(&[
+        "exec",
+        &ws.name,
+        "--",
+        "sh",
+        "-ec",
+        "test ! -e /run/sshpod-secrets/files",
+    ])?;
     Ok(())
 }
 

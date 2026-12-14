@@ -531,14 +531,51 @@ fn update_content_and_dotfiles_see_the_published_generation() -> Result<()> {
 }
 
 #[test]
-fn compose_rejects_mapping_edits_and_hand_edited_startup() -> Result<()> {
+fn compose_mapping_registration_checks_the_physical_mount_before_delivery() -> Result<()> {
+    use super::super::compose;
+    let f = compose::fixture()?;
+    let podman = f.0.join("custom podman");
+    let runtime = fs::read_to_string(&podman)?.replace(
+        "case \"$1 ${2-}\" in",
+        r#"case "$1:${4-}" in
+    info:*) echo false; exit 0 ;;
+    container:*HostConfig.Tmpfs*) printf '["/run/sshpod-secrets",null]'; exit 0 ;;
+    exec:*) case " $* " in *' sh verify '*)
+        printf 'mounts-v1 /run/sshpod-secrets\n1 0 0:3 / / rw - overlay overlay rw\n'
+        if [ -f "$HOME/physical-tmpfs" ]; then
+            printf '2 1 0:42 / /run/sshpod-secrets rw - tmpfs tmpfs rw\n'
+        fi
+        printf 'end\n'
+        exit 0 ;;
+    esac ;;
+esac
+case "$1 ${2-}" in"#,
+    );
+    script(&podman, &runtime)?;
+    fs::write(f.0.join("input"), CONTENT)?;
+    check(compose::workspace_command(&f, "local", "up", &[])?, true)?;
+    let missing = check(map(&f, "local", "input", DEST)?, false)?;
+    assert!(
+        missing.contains("require a dedicated, writable tmpfs"),
+        "{missing}"
+    );
+    fs::write(f.0.join("physical-tmpfs"), "")?;
+    check(map(&f, "local", "input", DEST)?, true)?;
+    let config = fs::read_to_string(f.0.join("sshpod/config.yaml"))?;
+    assert!(config.contains("secret_mount:"), "{config}");
+    assert!(!config.contains(std::str::from_utf8(CONTENT)?), "{config}");
+    Ok(())
+}
+
+#[test]
+fn compose_rejects_unverified_mapping_edits_and_hand_edited_startup() -> Result<()> {
     use super::super::compose;
     let f = compose::fixture()?;
     fs::write(f.0.join("input"), CONTENT)?;
     check(compose::workspace_command(&f, "local", "up", &[])?, true)?;
     let config = f.0.join("sshpod/config.yaml");
     let saved = fs::read_to_string(&config)?;
-    let reason = "automatic secret mappings require an image or Dockerfile workspace; use secret put for Compose";
+    let reason = "Compose secret mappings require a dedicated, writable tmpfs at /run/sshpod-secrets on the selected service";
     let error = check(map(&f, "local", "input", DEST)?, false)?;
     assert!(error.contains(reason), "{error}");
     assert_eq!(fs::read_to_string(&config)?, saved);

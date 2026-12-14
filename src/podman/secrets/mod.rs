@@ -144,6 +144,7 @@ enum Mode {
     Remove,
     Status,
     File,
+    Verify,
 }
 
 // A legacy manual destination can have exactly the same path as a mapped set.
@@ -187,6 +188,7 @@ impl<'a> Session<'a> {
                 Mode::Remove => "rm",
                 Mode::Status => "status",
                 Mode::File => "file",
+                Mode::Verify => "verify",
             }
             .into(),
         ]);
@@ -269,6 +271,23 @@ impl<'a> Session<'a> {
         Ok(self
             .executor
             .private_conversation(&self.executor.provider().podman(), args)?)
+    }
+
+    /// Verify the physical tmpfs and the session user's access without
+    /// sending a manifest. EOF releases the waiting coordinator.
+    pub(crate) fn verify_mapped_mount(
+        &self,
+        recorded: &[String],
+        deadline: Deadline<'_>,
+    ) -> Result<()> {
+        let mut args = self.args(Mode::Verify);
+        args.push(crate::file_manifest::MAPPED.into());
+        let mut control = self.start(&args)?;
+        evidence(&mut control, Destination::Mapped, recorded, deadline)?;
+        if !control.complete(deadline)?.success() {
+            return Err(Error::Inaccessible);
+        }
+        Ok(())
     }
 
     /// Podman's U option follows the process user, not an explicit session

@@ -484,11 +484,10 @@ fn start_project(
         compose,
     } = request
     {
-        if compose || matches!(project.config().source, ContainerSource::Compose(_)) {
-            // The subsequent session emits the single provider-default warning.
-            if policy == agent::Policy::Explicit {
-                policy.compose()?;
-            }
+        if policy == agent::Policy::Provider
+            && (compose || matches!(project.config().source, ContainerSource::Compose(_)))
+        {
+            // A provider default cannot add a Compose mount during attach.
             policy = agent::Policy::Off;
         }
         policy.check_env(explicit_env)?;
@@ -498,8 +497,14 @@ fn start_project(
     }
     if let ContainerSource::Compose(compose) = &project.config().source {
         secrets::check_compose(checkpoint.target()?)?;
-        policy.compose()?;
-        return compose::start(checkpoint, executor, &project, compose, user_environment);
+        return compose::start(
+            checkpoint,
+            executor,
+            &project,
+            compose,
+            user_environment,
+            policy,
+        );
     }
     ensure!(
         compose_state(checkpoint.config, workspace_name, &target.provider_name).is_none(),

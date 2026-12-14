@@ -180,9 +180,13 @@ T=$1
 parent=${T%/*}
 parent=${parent:-/}
 actual=$(physical "$parent") || fail inaccessible
+if [ "$op" = verify ]; then
+    [ -r "$actual" ] && [ -w "$actual" ] && [ -x "$actual" ] || fail inaccessible
+fi
 printf 'mounts-v1 %s\n' "$actual"
 cat /proc/self/mountinfo || { printf '\n'; fail mounts-error; }
 printf 'end\n'
+[ "$op" != verify ] || exit 0
 read -r M mid token published manifest || exit 1
 
 on_mount() (

@@ -619,8 +619,8 @@ host account; container root is no longer that account. Files written with
 
 Existing containers keep their namespace. Run `sshpod rebuild <workspace>`
 to adopt automatic mapping (rebuild discards the writable layer). Root
-sessions and rootful providers do not need automatic mapping. Compose
-workspaces do not receive it yet.
+sessions and rootful providers do not need automatic mapping. For Compose,
+configure [the service's user namespace](docs/compose.md#workspace-access-and-permissions).
 
 ## Working in a workspace
 
@@ -695,11 +695,11 @@ For `containerUser` and image-user origins, recorded process and session IDs mus
 also match. A distinct `remoteUser` remains supported.
 
 sshpod refuses recovery when the container has no recorded session user: for
-example on a rootful provider, a root session user, Compose workspaces,
+example on a rootful provider, a root session user,
 `updateRemoteUserUID: false`, an explicit `--userns`, or a container created
-before the mapping was recorded. A Compose workspace is refused before any
-mapping label on its service is consulted, because sshpod never maps a
-service's user. It never falls back to the container's default user. It also refuses when the container has no valid recorded
+before the mapping was recorded. Compose recovery uses the non-root numeric
+identity and folder [saved at service creation](docs/compose.md#workspace-access-and-permissions).
+Recovery also requires a valid recorded
 workspace folder. Repair the configuration from the provider or rebuild
 instead. `--recover` cannot be combined with `ssh --start`. An interrupted
 rebuild still blocks every session, recovery included, until `sshpod rebuild`
@@ -1173,7 +1173,8 @@ that renders mounts must bind and honor that field.
   share it. This applies locally and over SSH; Podman skips relabeling when
   SELinux is disabled. Explicit `workspaceMount` and additional `mounts` retain
   their options and are your responsibility, including SELinux labeling.
-  Compose workspaces do not receive this automatic relabeling yet.
+  New Compose bindings apply shared relabeling to the generated checkout bind
+  on SELinux-enabled providers. Existing Compose bindings keep their saved mount.
 - Relabeling changes host file labels recursively. Plan for a relabel walk on
   each container creation; the first run rewrites labels and can be slow on
   large checkouts. Shared labels permit access by multiple containers that

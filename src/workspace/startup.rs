@@ -173,7 +173,10 @@ impl<'a> Checkpoint<'a> {
 
     /// Save a generation record change at once, so `delete` can remove a
     /// directory even after an interrupted creation.
-    fn update_generations(&mut self, change: &super::agent::Inventory<'_>) -> Result<()> {
+    pub(super) fn update_generations(
+        &mut self,
+        change: &super::agent::Inventory<'_>,
+    ) -> Result<()> {
         change.apply(&mut self.target()?.agent_generations);
         self.commit()
     }

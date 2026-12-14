@@ -59,6 +59,47 @@ found before the teardown and whether it removed the private Feature image tag,
 even when the workspace service was already gone, and reports the checkout and
 all volumes as kept.
 
+## Workspace access and permissions
+
+On SELinux-enabled providers, a new Compose binding gives the generated
+checkout bind the shared `z` label after validating the source. Companion
+services and repository-defined mounts retain their Compose settings. Existing
+bindings keep their original checkout bind. Preserve any work in the writable
+layer before using `delete` followed by `up` to adopt a new mount.
+
+For rootless UID mapping, configure the workspace service's `user` and
+`userns_mode` in Compose. A backend that forwards Podman's namespace mode
+can map the provider account to a different numeric container UID and GID:
+
+```yaml
+services:
+  app:
+    user: "1234:2345"
+    userns_mode: "keep-id:uid=1234,gid=2345"
+```
+
+Choose IDs suitable for the image. Verify the effective mapping and checkout
+writes on your provider. Automatic `updateRemoteUserUID` mapping applies to
+standalone workspaces. [Podman user namespaces](https://docs.podman.io/en/stable/markdown/podman-run.1.html#userns-mode)
+
+For a trusted Compose project, use `sshpod up --forward-agent` when creating
+the workspace service. sshpod binds a private generation to that service
+only and verifies the recorded directory before starting a lease. A provider
+default can use a mount that already exists, and explicit `--no-forward-agent`
+disables the lease. Existing Compose services keep their mounts when `up`
+runs. [Agent forwarding](agent-forwarding.md)
+
+`ssh --recover` and `exec --recover` can enter a running Compose service
+after a configuration load fails when sshpod recorded its folder and explicit
+non-root numeric `remoteUser` or `containerUser` in the client binding at
+creation. Recovery requires the same container ID and saved project
+fingerprint.
+
+For automatic secret delivery, declare a dedicated tmpfs on the workspace
+service and register the client path with `sshpod secret map` while that
+service is running. The mapping is tied to the verified container and session
+user. [Compose secret mounts](session-secrets.md#prepare-the-workspace)
+
 sshpod names the workspace service container. New workspaces use
 `sshpod-<workspace>-<provider>.<hash>`, as described in
 [container and checkout names](../README.md#container-and-checkout-names). The
