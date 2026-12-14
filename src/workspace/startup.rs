@@ -418,6 +418,10 @@ fn plan_for<'a>(
             verify_resume(&mut plan, project, existing, name, workspace, provider)?;
             publish::check_engine(executor, &plan.runtime)?;
         }
+        if existing.fingerprint.is_some() {
+            plan.resume_features(existing);
+            super::runtime::report_settings_in_effect(plan.effective_runtime());
+        }
     }
     Ok(plan)
 }
@@ -727,8 +731,6 @@ fn verify_resume(
             ),
         );
     }
-    plan.resume_features(existing);
-    super::runtime::report_settings_in_effect(plan.effective_runtime());
     Ok(())
 }
 

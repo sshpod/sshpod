@@ -150,6 +150,56 @@ fn resuming_a_stopped_container_checks_locality_and_network_before_initializatio
 }
 
 #[test]
+fn resume_reports_elevated_settings_and_raw_options_once() -> Result<()> {
+    for provider in ["local", "remote"] {
+        let f = fixture(&json!({
+            "appPort":[8080],
+            "capAdd":["NET_RAW"],
+            "runArgs":["--shm-size=256m"],
+            "initializeCommand":["true"],
+            "shutdownAction":"none",
+        }))?;
+        let created = up(&f, provider)
+            .args(["--allow", "cap-add:NET_RAW", "--allow", "raw-run-args"])
+            .output()?;
+        ensure!(
+            created.status.success(),
+            "{}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+        for (state, action) in [("running", "up"), ("exited", "up"), ("exited", "ssh")] {
+            fs::write(f.0.join("state"), format!("{state}\n"))?;
+            let mut command = f.command(provider);
+            command
+                .env("RUNTIME_RESULT", r#"{"NetworkMode":"pasta"}"#)
+                .env("PORTS_RESULT", BINDINGS)
+                .args([action, "demo", "--provider", provider]);
+            if action == "ssh" {
+                command.arg("--start");
+            }
+            let output = command.output()?;
+            let stderr = String::from_utf8(output.stderr)?;
+            ensure!(
+                output.status.success(),
+                "{provider} {state} {action}: {stderr}"
+            );
+            for message in [
+                "Elevated runtime settings in effect: cap-add:NET_RAW",
+                "Raw runtime option: runArgs[0] --shm-size=256m",
+                "Raw runtime options require trusted configuration",
+            ] {
+                assert_eq!(
+                    stderr.matches(message).count(),
+                    1,
+                    "{provider} {state} {action}: {stderr}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_hung_network_inspection_fails_verification_and_releases_the_lock() -> Result<()> {
     for provider in ["local", "remote"] {
         let f = fixture(&json!({"appPort":[8080]}))?;
