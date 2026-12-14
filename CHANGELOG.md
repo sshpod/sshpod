@@ -6,8 +6,56 @@ may be combined or rewritten as the prototype evolves.
 
 ## [0.4.1] - 2026-12-14
 
-### Changed
-- Updated dependencies.
+- Report a safe diagnostic summary in command errors and `sshpod logs` when a
+  standalone Dev Container Feature build fails, identifying a uniquely matched
+  declared Feature when possible while keeping raw builder output private at
+  every log level.
+
+- Allow standalone projects to redeclare Features whose IDs also appear in the
+  base image's verified `devcontainer.metadata` prefix, attributing only the
+  newly installed entries after that prefix.
+
+- Support transitive OCI `dependsOn` Features in standalone workspaces when
+  pinned by a complete frozen `devcontainer-lock.json` (or
+  `.devcontainer-lock.json`), requiring every directly declared OCI Feature in
+  an existing lockfile during both `check` and `up` and gating indirect
+  Features under the same runtime approval policy.
+
+- Apply verified standalone Feature `remoteEnv` defaults in installation order
+  (above base-image `remoteEnv` and below project `remoteEnv` and session
+  overrides), rejecting provider environment lookups and keeping `SSHPOD*`,
+  `REMOTE_CONTAINERS`, and `SSH_AUTH_SOCK` protected. Local Feature `remoteEnv`
+  values are carried safely across `@devcontainers/cli` builds and verified
+  against a digest of the built image's `devcontainer.metadata` label.
+
+- Apply standalone `containerUser`, `containerEnv`, `remoteEnv`, and
+  `userEnvProbe` defaults from the base image's `devcontainer.metadata` label
+  at creation, hooks, sessions, and `pull` while keeping base Feature entries,
+  hooks, and security options inert.
+
+- Extend Compose workspace support:
+  - Apply shared SELinux relabeling (`z`) to generated checkout bind mounts on
+    new SELinux-enabled bindings.
+  - Support `up --forward-agent` on trusted Compose services with private
+    generation binding, overlap validation, and cleanup on failed creation.
+  - Support automatic `secret map` delivery against a verified, dedicated
+    `/run/sshpod-secrets` tmpfs on the selected Compose service, clearing empty
+    registrations on warm attach and startup.
+  - Support `ssh --recover` and `exec --recover` for running Compose services
+    created with an explicit non-root numeric `remoteUser` or `containerUser`.
+  - Document manual `userns_mode` UID mapping in
+    [Compose workspace access and permissions](docs/compose.md#workspace-access-and-permissions).
+
+- Keep recorded raw `runArgs` option names visible in narrow `status` tables by
+  right-truncating list fields while keeping end-truncation for paths.
+
+- Report elevated runtime settings and raw `runArgs` once (instead of twice)
+  when resuming containers with published `appPort` bindings.
+
+- Document workarounds for rootless Podman 5.8 `/tmp` permissions after
+  multi-Feature builds (`tmpfs-mode=1777`) and rootless named-volume ownership
+  under non-root home directories (`install -d` / `U=true`), and update
+  compatible Cargo dependencies.
 
 ## [0.4.0] - 2026-12-13
 
