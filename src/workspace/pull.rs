@@ -71,6 +71,7 @@ pub(crate) fn pull(store: &Store, workspace: &str, provider: Option<&str>) -> Re
         workspace,
         &target.provider_name,
     )?;
+    let defaults = podman::container_image_defaults(&executor, &container)?;
     let folder = match container.folder {
         Some(folder) => folder,
         None => super::substituted_workspace_folder(&executor, config, source, workspace)?,
@@ -79,6 +80,7 @@ pub(crate) fn pull(store: &Store, workspace: &str, provider: Option<&str>) -> Re
         &executor,
         &container.id,
         &config.environment.remote,
+        &defaults.remote,
         source,
         &folder,
         workspace,

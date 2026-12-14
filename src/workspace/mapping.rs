@@ -27,7 +27,11 @@ pub(super) fn session_user(
     if let Some(auto) = container.mapping.as_ref().and_then(Mapping::automatic) {
         let image =
             (auto.origin == crate::identity::Origin::ImageUser).then_some(auto.selector.as_str());
-        let (_, current) = session_selector(remote, metadata, env.container_user.as_deref(), image);
+        let user = env
+            .container_user
+            .as_deref()
+            .or_else(|| container.image_defaults.as_ref()?.user.as_deref());
+        let (_, current) = session_selector(remote, metadata, user, image);
         ensure!(
             current == auto.selector,
             "remoteUser changed since creation; run sshpod rebuild {workspace} --provider {provider}"
@@ -58,7 +62,7 @@ pub(super) fn resolve(
     let (origin, text) = session_selector(
         env.remote_user.as_deref(),
         image.metadata.remote_user.as_deref(),
-        plan.user,
+        plan.effective_user(),
         image_user,
     );
     let session = Selector::parse(text)?;
@@ -69,7 +73,7 @@ pub(super) fn resolve(
     if !facts.rootless {
         return Ok(Mapping::Rootful);
     }
-    let process_text = plan.user.or(image_user).unwrap_or("0:0");
+    let process_text = plan.effective_user().or(image_user).unwrap_or("0:0");
     let automatic = |session, process| -> Result<_> {
         ensure!(
             facts.supports_mapping,

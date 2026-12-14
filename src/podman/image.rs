@@ -2,9 +2,43 @@ use anyhow::{Result, bail, ensure};
 
 use super::commands::command_failure;
 use crate::{
-    devcontainer::image_metadata::ImageMetadata,
-    provider::{Bounded, CommandOutput, Executor},
+    devcontainer::image_metadata::{ImageDefaults, ImageMetadata},
+    provider::{Bounded, CommandOutput, Executor, probe::ProbeOutput},
 };
+
+/// Read the inherited base prefix from the owned container so a session
+/// doesn't need the registry or the original image to be available.
+pub(crate) fn container_image_defaults(
+    executor: &Executor,
+    container: &super::ManagedContainer,
+) -> Result<ImageDefaults> {
+    if container.compose_project.is_some() {
+        return Ok(ImageDefaults::default());
+    }
+    let Some(record) = &container.image_defaults else {
+        return Ok(ImageDefaults::default());
+    };
+    let output = executor.timed_capture_in(
+        None,
+        &executor.provider().podman(),
+        &[
+            "container".into(),
+            "inspect".into(),
+            "--format".into(),
+            r#"{{index .Config.Labels "devcontainer.metadata"}}"#.into(),
+            container.id.clone(),
+        ],
+        crate::devcontainer::image_metadata::LABEL_LIMIT + 2,
+        super::time_limit(std::time::Duration::from_secs(60)),
+        "container image metadata",
+    )?;
+    match output {
+        ProbeOutput::Completed(status, bytes, _) if status.success() => {
+            record.read(bytes.strip_suffix(b"\n").unwrap_or(&bytes))
+        }
+        _ => bail!("cannot read recorded image metadata defaults from the workspace container"),
+    }
+}
 
 pub(crate) struct PreparedImage {
     pub(crate) id: String,

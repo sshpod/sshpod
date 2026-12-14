@@ -33,6 +33,7 @@ const PROBE_PROCESS: [&str; 4] = ["PWD", "OLDPWD", "SHLVL", "_"];
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ProbeSource {
     Explicit,
+    Image,
     Default,
 }
 
@@ -40,6 +41,7 @@ impl ProbeSource {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Explicit => "explicit",
+            Self::Image => "image metadata",
             Self::Default => "default",
         }
     }
@@ -52,8 +54,7 @@ pub(crate) struct ProbeSetting {
 }
 
 impl ProbeSetting {
-    /// The project setting, else the specification default. Image metadata
-    /// belongs between the two once it is read for `userEnvProbe`.
+    /// The project setting, else the specification default.
     pub(crate) fn of(config: &NormalizedDevContainer) -> Self {
         Self {
             mode: config.environment.user_env_probe,
@@ -62,6 +63,17 @@ impl ProbeSetting {
             } else {
                 ProbeSource::Default
             },
+        }
+    }
+
+    pub(super) fn with_image(config: &NormalizedDevContainer, image: Option<UserEnvProbe>) -> Self {
+        let project = Self::of(config);
+        match image {
+            Some(mode) if project.source == ProbeSource::Default => Self {
+                mode,
+                source: ProbeSource::Image,
+            },
+            _ => project,
         }
     }
 
@@ -126,8 +138,8 @@ fn describe(
     failure: &dyn fmt::Display,
 ) -> fmt::Result {
     write!(out, "userEnvProbe {}", setting.mode.as_str())?;
-    if setting.source == ProbeSource::Default {
-        out.write_str(" (default)")?;
+    if setting.source != ProbeSource::Explicit {
+        write!(out, " ({})", setting.source.as_str())?;
     }
     write!(
         out,
@@ -504,6 +516,17 @@ mod tests {
             )?
             .validate()?;
             assert_eq!(ProbeSetting::of(&config), ProbeSetting { mode, source });
+            assert_eq!(
+                ProbeSetting::with_image(&config, Some(UserEnvProbe::InteractiveShell)),
+                if source == ProbeSource::Default {
+                    ProbeSetting {
+                        mode: UserEnvProbe::InteractiveShell,
+                        source: ProbeSource::Image,
+                    }
+                } else {
+                    ProbeSetting { mode, source }
+                }
+            );
             assert_eq!(
                 ProbeSetting::of(&config).shell().is_none(),
                 mode == UserEnvProbe::None

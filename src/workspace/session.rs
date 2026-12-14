@@ -345,6 +345,7 @@ fn run_session(
         executor.provider_name(),
     )?;
     let generation = target.agent.generation(executor, &container)?;
+    let defaults = podman::container_image_defaults(executor, &container)?;
     let folder = match container.folder {
         Some(folder) => folder,
         None => substituted_workspace_folder(executor, config, source, workspace)?,
@@ -353,6 +354,7 @@ fn run_session(
         executor,
         &container.id,
         &config.environment.remote,
+        &defaults.remote,
         source,
         &folder,
         workspace,
@@ -367,7 +369,7 @@ fn run_session(
         container: &container.id,
         user: user.as_deref(),
         workspace,
-        setting: ProbeSetting::of(config),
+        setting: ProbeSetting::with_image(config, defaults.probe),
     };
     let mut env = session_environment(&probe, user_environment, &session, mode, command.is_some())?;
     podman::warn_exposed(podman::assigned_environment(&env));

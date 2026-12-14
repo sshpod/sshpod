@@ -30,7 +30,10 @@ pub(crate) use compose::{
 pub(crate) use environment_file::{
     assigned as assigned_environment, fits_private_file, warn_exposed,
 };
-pub(crate) use image::{PreparedImage, inspect_compose_image, inspect_image, inspect_image_fields};
+pub(crate) use image::{
+    PreparedImage, container_image_defaults, inspect_compose_image, inspect_image,
+    inspect_image_fields,
+};
 pub(crate) use liveness::{Liveness, Logs, Outcome, Sample, StartupError, logs_hint};
 pub(crate) use mapping_info::mapping_facts;
 pub(crate) use ports::{

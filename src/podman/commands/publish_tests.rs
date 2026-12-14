@@ -17,6 +17,7 @@ fn spec(published_ports: &[PublishedPort], network_mode: Option<NetworkMode>) ->
         image: "base",
         command: ContainerCommand::Override,
         image_user: None,
+        image_defaults: None,
         mapping: &crate::identity::Mapping::Disabled,
         fingerprint: "v1:test",
         rebuild_token: None,

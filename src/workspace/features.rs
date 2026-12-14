@@ -428,7 +428,10 @@ impl<'a> FeaturePlan<'a> {
             features: &self.declarations,
             override_feature_install_order: self.order,
             remote_user: self.remote_user.as_deref(),
-            container_user: self.container_user.as_deref(),
+            container_user: self
+                .container_user
+                .as_deref()
+                .or(base.defaults.user.as_deref()),
         };
         let podman = executor.provider().podman().into_owned();
         let (status, tail) = executor.private_diagnostics(

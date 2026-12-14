@@ -53,6 +53,7 @@ pub(crate) struct ManagedContainer {
     pub(crate) subdir_identity: Option<String>,
     pub(crate) folder: Option<String>,
     pub(crate) image_metadata: Option<String>,
+    pub(crate) image_defaults: Option<crate::devcontainer::image_metadata::DefaultsRecord>,
     pub(crate) mapping: Option<crate::identity::Mapping>,
     /// The Feature runtime settings recorded at creation for this fingerprint.
     pub(crate) feature_runtime: Option<crate::devcontainer::feature_metadata::FeatureRuntime>,
@@ -150,7 +151,7 @@ const LABELS: [Label; 13] = [
     Label::any("sshpod.subdir-identity"),
     Label::any("sshpod.rebuild"),
     Label::any("com.docker.compose.project"),
-    Label::bounded("sshpod.image-metadata", 512),
+    Label::bounded("sshpod.image-metadata", 1024),
     Label::bounded("sshpod.user-mapping", 512),
     Label::bounded("sshpod.feature-runtime", 2048),
     Label::bounded("sshpod.agent-generation", 16),
@@ -247,11 +248,8 @@ fn inspect(
         executor.provider_name()
     );
     let compose_project = compose_project.filter(|s| !s.is_empty());
-    let image_metadata = image_metadata
-        .as_deref()
-        .zip(fingerprint.as_deref())
-        .and_then(|(record, fp)| crate::devcontainer::image_metadata::recorded_user(record, fp))
-        .map(str::to_owned);
+    let metadata_record = image_metadata.as_deref().zip(fingerprint.as_deref());
+    let (image_defaults, image_metadata) = image_record(metadata_record);
     let feature_runtime = feature_runtime
         .as_deref()
         .zip(fingerprint.as_deref())
@@ -279,6 +277,7 @@ fn inspect(
         subdir_identity,
         folder: folder.filter(|folder| valid_folder(folder)),
         image_metadata,
+        image_defaults,
         feature_runtime,
         rebuild_token,
         compose_project,
@@ -314,6 +313,22 @@ pub(crate) fn recovery_labels_are_owned(
 }
 
 /// Run a read-only Podman query within its bound and output limit.
+fn image_record(
+    record: Option<(&str, &str)>,
+) -> (
+    Option<crate::devcontainer::image_metadata::DefaultsRecord>,
+    Option<String>,
+) {
+    use crate::devcontainer::image_metadata::{recorded_defaults, recorded_user};
+    let Some((record, fingerprint)) = record else {
+        return (None, None);
+    };
+    match recorded_defaults(record, fingerprint) {
+        Some((defaults, user)) => (Some(defaults), Some(user.to_owned())),
+        None => (None, recorded_user(record, fingerprint).map(str::to_owned)),
+    }
+}
+
 fn bounded_query(executor: &Executor, args: &[String], operation: &str) -> Result<CommandOutput> {
     let timeout = super::time_limit(QUERY_DEADLINE);
     match executor.bounded_probe(

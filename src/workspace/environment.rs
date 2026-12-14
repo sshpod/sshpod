@@ -16,6 +16,22 @@ pub(super) const WORKSPACE_MARKERS: [&str; 4] = [
     "REMOTE_CONTAINERS",
 ];
 
+pub(super) fn image_reserved(name: &str) -> bool {
+    name.starts_with("SSHPOD") || matches!(name, "REMOTE_CONTAINERS" | "SSH_AUTH_SOCK")
+}
+
+pub(super) fn image_variable(
+    vars: &devcontainer::Variables<'_>,
+    value: &str,
+    container_env: Option<&[String]>,
+) -> Result<String> {
+    vars.substitute(
+        value,
+        |_| bail!("image metadata cannot reference provider environment variables"),
+        container_env,
+    )
+}
+
 pub(super) fn add_workspace_markers(
     environment: &mut BTreeMap<String, String>,
     workspace: &str,
@@ -169,6 +185,7 @@ pub(super) fn resolved_remote_environment(
     executor: &Executor,
     id: &str,
     environment: &BTreeMap<String, Option<String>>,
+    image: &BTreeMap<String, Option<String>>,
     source: &str,
     workspace_folder: &str,
     workspace: &str,
@@ -179,8 +196,12 @@ pub(super) fn resolved_remote_environment(
             .all(|k| !k.is_empty() && !k.contains(['=', '\0'])),
         "invalid remoteEnv name"
     );
+    let inherited = image
+        .iter()
+        .filter(|(name, _)| !environment.contains_key(*name) && !image_reserved(name));
     let container_env = if environment
         .values()
+        .chain(inherited.clone().map(|(_, value)| value))
         .flatten()
         .any(|v| v.contains("${containerEnv:"))
     {
@@ -188,30 +209,30 @@ pub(super) fn resolved_remote_environment(
     } else {
         Vec::new()
     };
-    environment
-        .iter()
-        .map(|(key, value)| {
-            Ok((
-                key.clone(),
-                value
-                    .as_deref()
-                    .map(|value| {
-                        devcontainer::Variables {
-                            source,
-                            folder: workspace_folder,
-                            workspace,
-                            provider: executor.provider_name(),
-                        }
-                        .substitute(
-                            value,
-                            |key| executor.environment(key),
-                            Some(&container_env),
-                        )
-                    })
-                    .transpose()?,
-            ))
-        })
-        .collect()
+    let vars = devcontainer::Variables {
+        source,
+        folder: workspace_folder,
+        workspace,
+        provider: executor.provider_name(),
+    };
+    let mut resolved = BTreeMap::new();
+    for (key, value) in inherited {
+        let value = value
+            .as_deref()
+            .map(|value| image_variable(&vars, value, Some(&container_env)))
+            .transpose()?;
+        resolved.insert(key.clone(), value);
+    }
+    for (key, value) in environment {
+        let value = value
+            .as_deref()
+            .map(|value| {
+                vars.substitute(value, |key| executor.environment(key), Some(&container_env))
+            })
+            .transpose()?;
+        resolved.insert(key.clone(), value);
+    }
+    Ok(resolved)
 }
 
 #[cfg(test)]
@@ -221,6 +242,31 @@ mod tests {
         devcontainer::{ConfigOrigin, parse_bytes},
         provider::Provider,
     };
+
+    #[test]
+    fn image_environment_cannot_read_provider_variables() -> Result<()> {
+        let vars = devcontainer::Variables {
+            source: "/checkout",
+            folder: "/workspaces/test",
+            workspace: "test",
+            provider: "local",
+        };
+        for value in ["${localEnv:TOKEN}", "${env:TOKEN:default}"] {
+            let error = image_variable(&vars, value, None)
+                .err()
+                .context("accepted provider lookup")?;
+            assert!(!error.to_string().contains("TOKEN"));
+        }
+        assert_eq!(
+            image_variable(
+                &vars,
+                "${containerEnv:PATH}",
+                Some(&["PATH=/usr/bin".into()])
+            )?,
+            "/usr/bin"
+        );
+        Ok(())
+    }
 
     #[test]
     fn renders_readonly_bind_modes_after_variable_resolution() -> Result<()> {

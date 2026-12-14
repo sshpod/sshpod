@@ -140,7 +140,7 @@ fn write_compatibility(
     } else {
         writeln!(
             out,
-            "Image metadata: read when the container is created (remoteUser only)"
+            "Image metadata: defaults read when the container is created"
         )?;
     }
     write_features(out, &report.features)?;
@@ -262,14 +262,14 @@ mod tests {
         write_compatibility(&mut out, &report, None)?;
         assert_eq!(
             String::from_utf8(out)?,
-            "Dev Container: \".devcontainer.json\"\nuserEnvProbe: loginInteractiveShell (default)\nImage metadata: read when the container is created (remoteUser only)\nRequires approval: host-network\nRequires approval: selinux-label-disable\nStatic compatibility checks passed.\n"
+            "Dev Container: \".devcontainer.json\"\nuserEnvProbe: loginInteractiveShell (default)\nImage metadata: defaults read when the container is created\nRequires approval: host-network\nRequires approval: selinux-label-disable\nStatic compatibility checks passed.\n"
         );
         let configured = [AllowSetting::HostNetwork].into();
         let mut out = Vec::new();
         write_compatibility(&mut out, &report, Some(("vm", &configured)))?;
         assert_eq!(
             String::from_utf8(out)?,
-            "Dev Container: \".devcontainer.json\"\nuserEnvProbe: loginInteractiveShell (default)\nImage metadata: read when the container is created (remoteUser only)\nApproved by provider \"vm\": host-network\nRequires approval: selinux-label-disable\nStatic compatibility checks passed.\n"
+            "Dev Container: \".devcontainer.json\"\nuserEnvProbe: loginInteractiveShell (default)\nImage metadata: defaults read when the container is created\nApproved by provider \"vm\": host-network\nRequires approval: selinux-label-disable\nStatic compatibility checks passed.\n"
         );
         Ok(())
     }
@@ -400,7 +400,7 @@ mod tests {
         write_compatibility(&mut out, &report, None)?;
         assert_eq!(
             String::from_utf8(out)?,
-            "Dev Container: \".devcontainer.json\"\nAccepted: waitFor=initializeCommand; sshpod waits through postStartCommand\nuserEnvProbe: none (explicit)\nImage metadata: read when the container is created (remoteUser only)\nStatic compatibility checks passed.\n"
+            "Dev Container: \".devcontainer.json\"\nAccepted: waitFor=initializeCommand; sshpod waits through postStartCommand\nuserEnvProbe: none (explicit)\nImage metadata: defaults read when the container is created\nStatic compatibility checks passed.\n"
         );
         Ok(())
     }

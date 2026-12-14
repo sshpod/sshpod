@@ -3,6 +3,9 @@ use std::{collections::BTreeSet, fmt};
 
 use serde_json::Value;
 
+mod defaults;
+pub(crate) use defaults::{DefaultsRecord, ImageDefaults, recorded_defaults};
+
 pub(crate) const LABEL_LIMIT: usize = 64 * 1024;
 pub(super) const ENTRY_LIMIT: usize = 128;
 
@@ -21,6 +24,10 @@ pub(crate) enum ImageMetadataError {
         index: usize,
         property: &'static str,
     },
+    InvalidProperty {
+        index: usize,
+        property: &'static str,
+    },
 }
 
 impl fmt::Display for ImageMetadataError {
@@ -35,7 +42,7 @@ impl fmt::Display for ImageMetadataError {
             }
             Self::TooLarge => f.write_str("devcontainer.metadata exceeds 64 KiB"),
             Self::TooManyEntries => f.write_str("devcontainer.metadata exceeds 128 entries"),
-            Self::InvalidUser { index, property } => {
+            Self::InvalidUser { index, property } | Self::InvalidProperty { index, property } => {
                 write!(f, "invalid devcontainer.metadata entry {index} {property}")
             }
         }
@@ -47,15 +54,24 @@ impl std::error::Error for ImageMetadataError {}
 #[derive(Default)]
 pub(crate) struct ImageMetadata {
     pub(crate) remote_user: Option<String>,
+    pub(crate) defaults: ImageDefaults,
     ignored: BTreeSet<String>,
     feature: BTreeSet<String>,
     /// The label bytes, which Feature attribution reparses rejecting
     /// repeated keys this lenient reading would merge.
     label: Option<Vec<u8>>,
+    entries: usize,
 }
 
 impl ImageMetadata {
     pub(crate) fn parse(label: Option<&[u8]>) -> Result<Self, ImageMetadataError> {
+        Self::parse_prefix(label, None)
+    }
+
+    fn parse_prefix(
+        label: Option<&[u8]>,
+        count: Option<usize>,
+    ) -> Result<Self, ImageMetadataError> {
         let mut metadata = Self::default();
         let Some(label) = label else {
             return Ok(metadata);
@@ -74,6 +90,12 @@ impl ImageMetadata {
         if entries.len() > ENTRY_LIMIT {
             return Err(ImageMetadataError::TooManyEntries);
         }
+        let entries = entries.get(..count.unwrap_or(entries.len())).ok_or(
+            ImageMetadataError::InvalidShape {
+                index: entries.len(),
+            },
+        )?;
+        metadata.entries = entries.len();
         for (index, entry) in entries.iter().enumerate() {
             let object = entry
                 .as_object()
@@ -91,13 +113,17 @@ impl ImageMetadata {
                         },
                     )?;
                     metadata.remote_user = Some(user.to_owned());
-                } else {
+                } else if !metadata.defaults.apply(index, key, value)? {
                     metadata.ignored.insert(key.clone());
                 }
             }
         }
         metadata.label = Some(label.to_vec());
         Ok(metadata)
+    }
+
+    pub(crate) fn defaults_record(&self) -> anyhow::Result<Option<DefaultsRecord>> {
+        self.defaults.record(self.entries)
     }
 
     pub(crate) fn label(&self) -> Option<&[u8]> {
@@ -111,6 +137,10 @@ impl ImageMetadata {
             lines.push(format!("Applied from image metadata: remoteUser={user}"));
         } else if self.remote_user.is_some() {
             ignored.insert("remoteUser".into());
+        }
+        let defaults = self.defaults.properties();
+        if !defaults.is_empty() {
+            lines.push(format!("Image metadata defaults: {}", defaults.join(", ")));
         }
         for (prefix, names) in [
             ("Not applied from image metadata", &ignored),
@@ -313,6 +343,57 @@ mod tests {
                 metadata.report(None, record),
                 [r#"Not applied from image metadata: "remoteUser""#]
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn records_only_base_defaults_and_rejects_changes() -> Result<()> {
+        let label = json!([
+            {"containerUser":"first","containerEnv":{"A":"original","B":"kept"},"remoteEnv":{"A":"old"}},
+            {"id":"inherited-feature","containerUser":false,"remoteEnv":{"A":"ignored"}},
+            {"containerUser":"42:43","containerEnv":{"A":"last"},"remoteEnv":{"A":null},"userEnvProbe":"none"}
+        ]);
+        let metadata = ImageMetadata::parse(Some(&serde_json::to_vec(&label)?))?;
+        let record = metadata
+            .defaults_record()?
+            .context("missing defaults record")?;
+        assert_eq!(record.user.as_deref(), Some("42:43"));
+        assert_eq!(
+            metadata.defaults.container.get("A").map(String::as_str),
+            Some("last")
+        );
+        assert_eq!(
+            metadata.defaults.container.get("B").map(String::as_str),
+            Some("kept")
+        );
+        assert_eq!(metadata.defaults.remote.get("A"), Some(&None));
+        assert_eq!(
+            metadata.defaults.probe,
+            Some(crate::devcontainer::UserEnvProbe::None)
+        );
+        let encoded = record.encode("fp", Some("dev"));
+        assert!(!encoded.contains("kept"));
+        assert!(recorded_defaults(&encoded, "other").is_none());
+        let (decoded, remote) =
+            recorded_defaults(&encoded, "fp").context("invalid defaults record")?;
+        assert_eq!(remote, "dev");
+        assert_eq!(record, decoded);
+        let mut entries = label.as_array().context("label entries")?.clone();
+        entries.push(json!({"remoteEnv":{"A":"builder-private-project"}}));
+        assert_eq!(
+            record.read(&serde_json::to_vec(&entries)?)?.remote.get("A"),
+            Some(&None)
+        );
+        entries.get_mut(2).context("base entry")?["remoteEnv"] = json!({"A":"changed"});
+        assert!(record.read(&serde_json::to_vec(&entries)?).is_err());
+        for invalid in [
+            json!({"containerEnv":{"A":42}}),
+            json!({"remoteEnv":{"A":true}}),
+            json!({"containerUser":"-wrong"}),
+            json!({"userEnvProbe":null}),
+        ] {
+            assert!(ImageMetadata::parse(Some(&serde_json::to_vec(&invalid)?)).is_err());
         }
         Ok(())
     }

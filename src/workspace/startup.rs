@@ -227,6 +227,11 @@ fn ensure_adoptable(
         runtime.clone(),
     )?;
     plan.mapping.clone_from(&existing.mapping);
+    plan.apply_image_defaults(
+        executor,
+        workspace,
+        &podman::container_image_defaults(executor, existing)?,
+    )?;
     let fingerprint = plan.fingerprint()?;
     ensure!(
         existing.fingerprint.as_deref() == Some(fingerprint.as_str()),
@@ -241,7 +246,7 @@ fn ensure_adoptable(
 #[derive(Clone, Copy)]
 pub(super) struct HookTarget<'a> {
     pub(super) generation: Option<&'a crate::provider::agent::Generation>,
-    pub(super) id: &'a str,
+    pub(super) container: &'a podman::ManagedContainer,
     pub(super) user: Option<&'a str>,
     pub(super) workspace: &'a str,
     pub(super) folder: &'a str,
@@ -261,17 +266,20 @@ pub(super) fn finish_hooks(
 ) -> Result<()> {
     let HookTarget {
         generation,
-        id,
+        container,
         user,
         workspace,
         folder,
         dotfiles,
     } = target;
+    let id = &container.id;
     let config = project.config();
+    let defaults = podman::container_image_defaults(executor, container)?;
     let mut remote = user_env::without_markers(resolved_remote_environment(
         executor,
         id,
         &config.environment.remote,
+        &defaults.remote,
         project.root()?,
         folder,
         workspace,
@@ -283,7 +291,7 @@ pub(super) fn finish_hooks(
         container: id,
         user,
         workspace,
-        setting: ProbeSetting::of(config),
+        setting: ProbeSetting::with_image(config, defaults.probe),
     };
     // Warn only when a command receives the environment, once per invocation.
     let mut warned = false;
@@ -390,6 +398,7 @@ fn plan_for<'a>(
     approval: &super::runtime_policy::RuntimeApproval,
     current: Option<&podman::ManagedContainer>,
     name: &str,
+    defaults: &crate::devcontainer::image_metadata::ImageDefaults,
 ) -> Result<CreationPlan<'a>> {
     let (workspace, provider) = (checkpoint.workspace, checkpoint.provider);
     let preflight = Preflight::new(current, name);
@@ -403,6 +412,7 @@ fn plan_for<'a>(
     }
     let mut plan = CreationPlan::resolve(executor, project, workspace, purpose, runtime)?;
     if let Some(existing) = current {
+        plan.apply_image_defaults(executor, workspace, defaults)?;
         plan.mapping.clone_from(&existing.mapping);
         verify_resume(&mut plan, project, existing, name, workspace, provider)?;
         if existing.is_stopped() {
@@ -414,6 +424,7 @@ fn plan_for<'a>(
             let runtime = checkpoint.initialize(executor, project, plan.runtime, preflight)?;
             // Initialization can regenerate Dockerfiles and other creation inputs.
             plan = CreationPlan::resolve(executor, project, workspace, purpose, runtime)?;
+            plan.apply_image_defaults(executor, workspace, defaults)?;
             plan.mapping.clone_from(&existing.mapping);
             verify_resume(&mut plan, project, existing, name, workspace, provider)?;
             publish::check_engine(executor, &plan.runtime)?;
@@ -447,6 +458,11 @@ pub(super) fn start_project(
         .map(|c| super::mapping::session_user(project, c, false, workspace, provider))
         .transpose()?
         .flatten();
+    let defaults = current
+        .as_ref()
+        .map(|container| podman::container_image_defaults(executor, container))
+        .transpose()?
+        .unwrap_or_default();
     let mut plan = plan_for(
         checkpoint,
         executor,
@@ -454,6 +470,7 @@ pub(super) fn start_project(
         approval,
         current.as_ref(),
         &name,
+        &defaults,
     )?;
     // The agent mount is not a fingerprint input, so it never causes drift.
     plan.forward_agent = agent != super::agent::Policy::Off;
@@ -505,7 +522,7 @@ pub(super) fn start_project(
         project,
         HookTarget {
             generation: generation.as_ref(),
-            id: &container.id,
+            container: &container,
             user: user.as_deref(),
             workspace,
             folder: &plan.folder,
@@ -573,7 +590,7 @@ fn create_container(
     approval: &super::runtime_policy::RuntimeApproval,
 ) -> Result<(podman::ManagedContainer, Option<String>, Option<Sample>)> {
     let (workspace, provider) = (checkpoint.workspace, checkpoint.provider);
-    let image = plan.prepare(executor, project, approval)?;
+    let image = plan.prepare(executor, project, workspace, approval)?;
     let fingerprint = plan.fingerprint()?;
     checkpoint.save(Some(Hook::OnCreate))?;
     let options = super::plan::CreationOptions {

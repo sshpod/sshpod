@@ -25,6 +25,10 @@ case "$1" in
                     test "$5" = "$CID"
                     exec cat container-env.json
                 fi
+                if [ "$4" = '{{index .Config.Labels "devcontainer.metadata"}}' ]; then
+                    test "$5" = "$CID"
+                    exec cat container-image-label
+                fi
                 case "$4" in *NetworkMode*)
                     test "$5" = "$CID"
                     printf '%s' "${RUNTIME_RESULT:-}"

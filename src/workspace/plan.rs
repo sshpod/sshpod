@@ -33,7 +33,8 @@ pub(super) struct CreationPlan<'a> {
     // Keep the fingerprint compatible with containers created before these
     // workspace markers were added.
     workspace_uid: String,
-    pub(super) user: Option<&'a str>,
+    user: Option<&'a str>,
+    image_user_default: Option<String>,
     pub(super) folder: String,
     /// The project's settings. Only these enter the fingerprint: Feature
     /// contributions derive from fingerprinted inputs.
@@ -347,6 +348,7 @@ impl<'a> CreationPlan<'a> {
             environment,
             workspace_uid: vars.devcontainer_id()?,
             user: config.environment.container_user.as_deref(),
+            image_user_default: None,
             folder,
             runtime,
             with_features: None,
@@ -427,7 +429,7 @@ impl<'a> CreationPlan<'a> {
             features: self.features.as_ref(),
             mounts: &self.mounts,
             environment: &self.environment,
-            user: self.user,
+            user: self.effective_user(),
             folder: &self.folder,
             keep_id: self.runtime.user_namespace().is_some(),
             mapped_namespace: mapped_namespace.as_deref(),
@@ -504,16 +506,8 @@ impl<'a> CreationPlan<'a> {
             .then(|| super::secrets::mount(self.project, self, image))
             .transpose()?;
         let runtime = self.effective_runtime();
+        let image_defaults = image.metadata.defaults_record()?;
         let mut environment = self.environment.clone();
-        let namespace = runtime.user_namespace().map(|namespace| match namespace {
-            devcontainer::UserNamespace::KeepId(None) => podman::UserNamespace::KeepId,
-            devcontainer::UserNamespace::KeepId(Some(mapping)) => {
-                podman::UserNamespace::KeepIdMapped {
-                    uid: mapping.uid(),
-                    gid: mapping.gid(),
-                }
-            }
-        });
         super::environment::add_workspace_markers(&mut environment, workspace, &self.workspace_uid);
         let published_ports = super::publish::podman_ports(&self.runtime)?;
         if !published_ports.is_empty() {
@@ -537,6 +531,7 @@ impl<'a> CreationPlan<'a> {
                     image: &image.id,
                     command: self.command,
                     image_user: image.metadata.remote_user.as_deref(),
+                    image_defaults: image_defaults.as_ref(),
                     mapping: self
                         .mapping
                         .as_ref()
@@ -552,8 +547,8 @@ impl<'a> CreationPlan<'a> {
                     folder: &self.folder,
                     mounts: &self.mounts,
                     environment: &environment,
-                    user: self.user,
-                    user_namespace: namespace,
+                    user: self.effective_user(),
+                    user_namespace: podman_namespace(runtime),
                     init: runtime.init(),
                     security_options: &runtime
                         .security_options()
@@ -595,6 +590,10 @@ impl<'a> CreationPlan<'a> {
             None => id?,
         };
         let created = claim_created(executor, name, workspace, rebuild_token, &id)?;
+        ensure!(
+            created.image_defaults == image_defaults,
+            "created container has an invalid image defaults record"
+        );
         if !published_ports.is_empty() {
             super::publish::verify_created(executor, &created.id)?;
         }
@@ -608,6 +607,34 @@ impl<'a> CreationPlan<'a> {
         self.with_features
             .as_ref()
             .map_or(&self.runtime, |(_, merged)| merged)
+    }
+
+    pub(super) fn effective_user(&self) -> Option<&str> {
+        self.user.or(self.image_user_default.as_deref())
+    }
+
+    pub(super) fn apply_image_defaults(
+        &mut self,
+        executor: &Executor,
+        workspace: &str,
+        defaults: &devcontainer::image_metadata::ImageDefaults,
+    ) -> Result<()> {
+        self.image_user_default.clone_from(&defaults.user);
+        let vars = devcontainer::Variables {
+            source: self.project.root()?,
+            folder: &self.folder,
+            workspace,
+            provider: executor.provider_name(),
+        };
+        for (name, value) in &defaults.container {
+            if !self.environment.contains_key(name) && !super::environment::image_reserved(name) {
+                self.environment.insert(
+                    name.clone(),
+                    super::environment::image_variable(&vars, value, None)?,
+                );
+            }
+        }
+        Ok(())
     }
 
     /// A resumed container is not rebuilt, so the Feature settings it was
@@ -626,6 +653,7 @@ impl<'a> CreationPlan<'a> {
         &mut self,
         executor: &Executor,
         project: &Project,
+        workspace: &str,
         approval: &super::runtime_policy::RuntimeApproval,
     ) -> Result<podman::PreparedImage> {
         // Host initialization may have switched the active Podman connection.
@@ -653,6 +681,7 @@ impl<'a> CreationPlan<'a> {
         }?;
         let mut image =
             podman::inspect_image(executor, &base, matches!(self.image, Image::Registry(_)))?;
+        self.apply_image_defaults(executor, workspace, &image.metadata.defaults)?;
         if let Some(features) = &self.features {
             executor.progress(format_args!("Building Dev Container Features"));
             let built = features
@@ -675,6 +704,16 @@ impl<'a> CreationPlan<'a> {
         self.mapping = Some(super::mapping::resolve(executor, self, project, &image)?);
         Ok(image)
     }
+}
+
+fn podman_namespace(runtime: &RuntimeOptions) -> Option<podman::UserNamespace<'_>> {
+    runtime.user_namespace().map(|namespace| match namespace {
+        devcontainer::UserNamespace::KeepId(None) => podman::UserNamespace::KeepId,
+        devcontainer::UserNamespace::KeepId(Some(mapping)) => podman::UserNamespace::KeepIdMapped {
+            uid: mapping.uid(),
+            gid: mapping.gid(),
+        },
+    })
 }
 
 /// Normalization defaults image and Dockerfile sources to `overrideCommand: true`.

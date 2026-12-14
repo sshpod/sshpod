@@ -78,6 +78,7 @@ pub(crate) struct ContainerSpec<'a> {
     pub(crate) image: &'a str,
     pub(crate) command: ContainerCommand,
     pub(crate) image_user: Option<&'a str>,
+    pub(crate) image_defaults: Option<&'a crate::devcontainer::image_metadata::DefaultsRecord>,
     pub(crate) mapping: &'a crate::identity::Mapping,
     pub(crate) fingerprint: &'a str,
     pub(crate) subdir_identity: Option<&'a str>,
@@ -337,9 +338,15 @@ fn labels(spec: &ContainerSpec<'_>) -> Vec<String> {
         ),
         "--label".into(),
         format!(
-            "sshpod.image-metadata=v1:{}:{}",
-            spec.fingerprint,
-            spec.image_user.unwrap_or_default()
+            "sshpod.image-metadata={}",
+            spec.image_defaults.map_or_else(
+                || format!(
+                    "v1:{}:{}",
+                    spec.fingerprint,
+                    spec.image_user.unwrap_or_default()
+                ),
+                |defaults| defaults.encode(spec.fingerprint, spec.image_user),
+            )
         ),
         "--label".into(),
         format!("sshpod.folder={}", spec.folder),

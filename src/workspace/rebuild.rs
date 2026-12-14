@@ -219,7 +219,7 @@ impl<'a> Replacement<'a> {
             project,
             startup::HookTarget {
                 generation: generation.as_ref(),
-                id: &id,
+                container: &candidate,
                 user: user.as_deref(),
                 workspace: self.workspace,
                 folder: &plan.folder,
@@ -759,7 +759,7 @@ fn rebuild_target_runtime(
         CreationPlan::resolve(&executor, &project, workspace, PlanPurpose::Create, runtime)?;
     plan.forward_agent = target.agent != super::agent::Policy::Off;
     plan.mapped_secrets = !saved.secret_mappings.is_empty();
-    let image = plan.prepare(&executor, &project, approval)?;
+    let image = plan.prepare(&executor, &project, workspace, approval)?;
     let fingerprint = plan.fingerprint()?;
     let journal = RebuildJournal {
         token: super::new_token()?,

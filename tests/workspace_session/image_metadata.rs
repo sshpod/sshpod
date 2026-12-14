@@ -40,6 +40,66 @@ fn success(command: &mut Command) -> Result<Output> {
 }
 
 #[test]
+fn base_image_defaults_reach_creation_hooks_and_sessions() -> Result<()> {
+    let label = json!([
+        {"containerUser":"42:43","containerEnv":{"IMAGE_ONLY":"from-image","LAYER":"image"},
+          "remoteEnv":{"SESSION_ONLY":"from-image","LAYER":"image","MASKED":"image","SSHPOD":"bad",
+             "REMOTE_CONTAINERS":"bad"},"userEnvProbe":"none"},
+        {"id":"base-feature","remoteEnv":{"SESSION_ONLY":"ignored"}}
+    ]);
+    for provider in ["local", "remote"] {
+        let f = fixture(
+            LIFECYCLE,
+            &json!({
+                "image":"base", "containerEnv":{"LAYER":"project"},
+                "remoteEnv":{"LAYER":"project", "MASKED":null},
+                "postCreateCommand":["sh","-ec",
+                    "test \"$SESSION_ONLY/$LAYER/${MASKED-unset}/$SSHPOD/$REMOTE_CONTAINERS\" = from-image/project/unset/true/true"],
+            }),
+        )?;
+        fs::write(f.0.join("container-image-label"), label.to_string())?;
+        success(
+            command(&f, provider, "up")
+                .env("MAPPING_INFO", r#"[true,"5.6.0"]"#)
+                .env("IMAGE_LABEL", json!(label.to_string()).to_string()),
+        )?;
+        let create = fs::read_to_string(f.0.join("create-args"))?;
+        assert!(
+            create.contains("--userns=keep-id:uid=42,gid=43"),
+            "{create}"
+        );
+        assert!(create.contains("--user\n42:43\n"), "{create}");
+        assert!(!create.contains("from-image"), "{create}");
+        let environment = fs::read_to_string(f.0.join("create-env"))?;
+        assert!(
+            environment
+                .lines()
+                .any(|line| line == "IMAGE_ONLY=from-image")
+        );
+        assert!(environment.lines().any(|line| line == "LAYER=project"));
+        let hook_args = fs::read_to_string(f.0.join("exec-args"))?;
+        assert!(hook_args.contains("--user\n42:43\n"), "{hook_args}");
+
+        fs::write(f.0.join("image-missing"), "")?;
+        success(&mut command(&f, provider, "up"))?;
+        let exec = success(command(&f, provider, "exec").args([
+            "--env",
+            "LAYER=session",
+            "--",
+            "sh",
+            "-ec",
+            "printf '%s/%s/%s' \"$SESSION_ONLY\" \"$LAYER\" \"${MASKED-unset}\"",
+        ]))?;
+        assert_eq!(exec.stdout, b"from-image/session/unset");
+        assert_eq!(
+            fs::read_to_string(f.0.join("image-operations"))?,
+            "inspect base\n"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn status_escapes_project_user_only_in_human_output() -> Result<()> {
     let user = "dev\n\r\x1b\u{202e}end";
     let f = fixture(
@@ -79,7 +139,7 @@ fn captures_image_user_once_and_prefers_fresh_project_settings() -> Result<()> {
         if provider == "remote" {
             fs::write(f.0.join("image-missing"), "")?;
         }
-        let label = json!({"remoteUser":"image-user","initializeCommand":["false"],"postCreateCommand":["false"],"privileged":true,"userEnvProbe":null,"updateRemoteUserUID":true,"waitFor":"postStartCommand"});
+        let label = json!({"remoteUser":"image-user","initializeCommand":["false"],"postCreateCommand":["false"],"privileged":true,"updateRemoteUserUID":true,"waitFor":"postStartCommand"});
         let run = |action, extra: &[&str]| -> Result<_> {
             let output = f
                 .command(provider)
@@ -273,7 +333,7 @@ fn unloadable_checkout_keeps_recorded_metadata_but_not_a_guessed_session_user() 
 }
 
 #[test]
-fn label_run_args_and_user_env_probe_do_not_change_runtime_argv() -> Result<()> {
+fn label_run_args_do_not_change_runtime_argv() -> Result<()> {
     let f = fixture(LIFECYCLE, &json!({"image":"base"}))?;
     let snapshot = |label: Value| -> Result<_> {
         success(
@@ -309,8 +369,7 @@ fn label_run_args_and_user_env_probe_do_not_change_runtime_argv() -> Result<()> 
     fs::remove_file(f.0.join("exec-attempts"))?;
     let observed = snapshot(json!({
         "remoteUser":"image-user",
-        "runArgs":["--privileged","--name","x","--user","0","--label","sshpod.fingerprint=x"],
-        "userEnvProbe":"loginInteractiveShell"
+        "runArgs":["--privileged","--name","x","--user","0","--label","sshpod.fingerprint=x"]
     }))?;
     assert_eq!(observed, baseline);
     Ok(())

@@ -1361,23 +1361,31 @@ that target. A separate [Linux Arm64 CI job](.github/workflows/test.yml) runs
 the loopback OpenSSH workflow for workspace creation, lifecycle hooks, sessions,
 forwarding, and cleanup.
 
-When creating an image or Dockerfile workspace, sshpod reads `remoteUser` from
-the image's `devcontainer.metadata` label before installing Features. Sessions,
-hooks and dotfiles use the current project's `remoteUser` first, the recorded
-image user second, and otherwise the container default (`containerUser`, image
-process user, then `0:0`). Automatic mapping resolves named accounts and bare
+When creating an image or Dockerfile workspace, sshpod reads the base image's
+`devcontainer.metadata` before installing Features. Project `containerUser`
+takes precedence over the image's `containerUser`, and the effective setting
+participates in automatic mapping and creation drift detection. Sessions,
+hooks and dotfiles use the project's `remoteUser` first, the recorded image
+`remoteUser` second, and otherwise the container's process user.
+Automatic mapping resolves named accounts and bare
 UIDs from the final image's account files in a never-started container; a
 numeric `uid:gid` needs no lookup. Sessions and hooks use the recorded numeric
 IDs. Changing the session selector on a mapped container requires a rebuild.
 Without automatic mapping, project user edits still take effect on the next
 session. `status` shows the creation decision and observed user namespace.
 
+Metadata `containerEnv` and `remoteEnv` supply defaults per name. Project
+settings take precedence, including `remoteEnv: null` removals. Session
+overrides apply last, and sshpod protects its workspace markers. Image
+`userEnvProbe` is used when the project omits it. Image environment templates
+can reference container values in `remoteEnv`, with provider environment
+lookups reserved for project configuration.
+
 The label must be strict JSON (one object or up to 128 objects, at most 64 KiB).
-In the base image's label, Feature entries and all other properties, including
-hooks and security options, are reported but never applied. Features the
-project installs are attributed separately, as described under
-[Runtime support](#runtime-support). Only the project's `updateRemoteUserUID` and
-`containerUser` participate in mapping. Compose is excluded.
+Base Feature entries, lifecycle hooks, and security options stay inert.
+Features the project installs are attributed separately, as described under
+[Runtime support](#runtime-support). These defaults apply to standalone
+workspaces created with this support.
 
 ### Read-only bind mounts
 

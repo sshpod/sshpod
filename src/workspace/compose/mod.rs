@@ -108,7 +108,7 @@ pub(super) fn start(
         project,
         HookTarget {
             generation: None,
-            id: &current.id,
+            container: &current,
             user: config.environment.remote_user.as_deref(),
             workspace,
             folder: &plan.folder,
