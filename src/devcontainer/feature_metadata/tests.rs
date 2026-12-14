@@ -178,23 +178,28 @@ fn settings(runtime: &FeatureRuntime) -> Vec<(String, Vec<String>)> {
 
 #[test]
 fn attributes_feature_entries_after_the_base_prefix_in_installation_order() -> Result<()> {
-    let base = [json!({"remoteUser":"base"}), json!({"id":"inherited"})];
+    let base = [
+        json!({"remoteUser":"base"}),
+        json!({"id":"inherited","capAdd":["SYS_ADMIN"]}),
+    ];
     let runtime = attribute(
         &json!([
             {"remoteUser":"base"},
-            {"id":"inherited"},
+            {"id":"inherited","capAdd":["SYS_ADMIN"]},
             {"id":"second","capAdd":["NET_RAW"]},
+            {"id":"inherited","capAdd":["CHOWN"]},
             {"id":"first","init":true,"customizations":{"tool":{"x":1}},"privileged":false},
             {"id":"inert"},
             {"remoteUser":"config","capAdd":["SYS_ADMIN"],"mounts":["x"]},
         ]),
         &base,
-        &["first", "second", "inert"],
+        &["first", "second", "inert", "inherited"],
     )?;
     assert_eq!(
         settings(&runtime),
         [
             (r#""second""#.to_owned(), vec!["capAdd NET_RAW".to_owned()]),
+            (r#""inherited""#.to_owned(), vec!["capAdd CHOWN".to_owned()]),
             (r#""first""#.to_owned(), vec!["init".to_owned()]),
         ]
     );
@@ -571,14 +576,14 @@ fn fails_closed_when_provenance_does_not_match_the_build() -> Result<()> {
             "Feature image devcontainer.metadata has no entry for declared Feature \"b\"".to_owned(),
         ),
         (
-            json!([{"remoteUser":"base"},{"id":"inherited","init":true},{"id":"inherited"}]),
+            json!([{"remoteUser":"base"},{"id":"inherited","init":true}]),
             vec!["inherited"],
-            "Feature image devcontainer.metadata entry 2: Feature \"inherited\" also appears in the base image metadata, so its settings cannot be attributed".to_owned(),
+            "Feature image devcontainer.metadata has no entry for declared Feature \"inherited\"".to_owned(),
         ),
         (
-            json!([{"remoteUser":"base"},{"id":"inherited","init":true},{"id":"a"},{"id":"a","init":true}]),
-            vec!["a"],
-            "Feature image devcontainer.metadata entry 3: Feature \"a\" appears more than once, so its settings cannot be attributed".to_owned(),
+            json!([{"remoteUser":"base"},{"id":"inherited","init":true},{"id":"inherited"},{"id":"inherited","init":true}]),
+            vec!["inherited"],
+            "Feature image devcontainer.metadata entry 3: Feature \"inherited\" appears more than once, so its settings cannot be attributed".to_owned(),
         ),
         (
             json!([{"remoteUser":"base"},{"id":"inherited","init":true},{"remoteUser":"x"},{"id":"a"}]),

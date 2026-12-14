@@ -41,7 +41,6 @@ pub(crate) enum FeatureMetadataError {
     Ambiguous {
         index: usize,
         feature: String,
-        inherited: bool,
     },
     Missing {
         feature: String,
@@ -128,11 +127,10 @@ impl fmt::Display for FeatureMetadataError {
                 f,
                 "{label} entry {index}: Feature {feature} is not declared by the project; Features added as dependencies are not supported yet"
             ),
-            Self::Ambiguous {
-                index,
-                feature,
-                inherited,
-            } => fmt_ambiguity(f, *index, feature, *inherited),
+            Self::Ambiguous { index, feature } => write!(
+                f,
+                "{label} entry {index}: Feature {feature} appears more than once, so its settings cannot be attributed"
+            ),
             Self::Missing { feature } => {
                 write!(f, "{label} has no entry for declared Feature {feature}")
             }
@@ -174,24 +172,6 @@ impl fmt::Display for FeatureMetadataError {
             }
         }
     }
-}
-
-fn fmt_ambiguity(
-    f: &mut fmt::Formatter<'_>,
-    index: usize,
-    feature: &str,
-    inherited: bool,
-) -> fmt::Result {
-    let reason = if inherited {
-        "also appears in the base image metadata"
-    } else {
-        "appears more than once"
-    };
-    write!(
-        f,
-        "{} entry {index}: Feature {feature} {reason}, so its settings cannot be attributed",
-        Document::Label
-    )
 }
 
 impl Error for FeatureMetadataError {

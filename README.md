@@ -1130,10 +1130,12 @@ that renders mounts must bind and honor that field.
   `devcontainer.metadata` label. It must begin with exactly the base image's
   own entries, followed by one entry for each declared Feature in installation
   order and an optional final configuration entry without an `id`. Base
-  entries and the final entry stay inert. A changed base prefix, an entry for
+  entries and the final entry stay inert. A declared Feature can reuse an
+  ID in the base prefix if it also has its own entry after that prefix.
+  A changed base prefix, an entry for
   an undeclared Feature (including Features added through `dependsOn`), a
-  missing or repeated Feature, a Feature id that also appears in the base
-  entries, a repeated key anywhere in an entry, more than 128 entries or more
+  missing or repeated entry for a newly installed Feature, a repeated key
+  anywhere in an entry, more than 128 entries or more
   than 64 KiB fails closed before the user-mapping probe.
 - For image/Dockerfile workspaces, the default source bind mount targets
   `/workspaces/<workspace>` or the configured `workspaceFolder`. It uses the

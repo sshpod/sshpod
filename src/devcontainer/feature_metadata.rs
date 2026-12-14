@@ -341,7 +341,7 @@ impl FeatureRuntime {
                     .ok_or(FeatureMetadataError::InvalidShape { index: Some(index) })?,
             );
         }
-        let inherited = entries
+        entries
             .get(..base.len())
             .filter(|inherited| {
                 inherited
@@ -355,10 +355,6 @@ impl FeatureRuntime {
             Some((last, features)) if !last.contains_key("id") => features,
             _ => own_objects,
         };
-        let inherited_ids: Vec<&str> = inherited
-            .iter()
-            .filter_map(|entry| entry.value.get("id")?.as_str())
-            .collect();
         let mut seen: Vec<&str> = Vec::with_capacity(own_objects.len());
         let mut requests = Vec::with_capacity(own_objects.len());
         for (offset, object) in own_objects.iter().enumerate() {
@@ -372,12 +368,10 @@ impl FeatureRuntime {
             if !declared.contains(&id) {
                 return Err(FeatureMetadataError::Undeclared { index, feature });
             }
-            if seen.contains(&id) || inherited_ids.contains(&id) {
-                return Err(FeatureMetadataError::Ambiguous {
-                    index,
-                    feature,
-                    inherited: !seen.contains(&id),
-                });
+            // The verified base prefix cannot contribute to this build,
+            // even when a newly installed Feature has the same id.
+            if seen.contains(&id) {
+                return Err(FeatureMetadataError::Ambiguous { index, feature });
             }
             seen.push(id);
             requests.push(FeatureRequest::parse(

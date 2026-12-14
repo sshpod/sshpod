@@ -377,6 +377,38 @@ fn rebuild_denies_feature_requests_before_any_probe_candidate_or_journal() -> Re
 }
 
 #[test]
+fn a_declared_feature_can_reuse_a_verified_base_id() -> Result<()> {
+    for provider in ["local", "remote"] {
+        let base = json!([
+            {"id":FEATURE,"capAdd":["SYS_ADMIN"]},
+            {"remoteUser":"base-user"}
+        ]);
+        let entries = json!([
+            {"id":FEATURE,"capAdd":["SYS_ADMIN"]},
+            {"remoteUser":"base-user"},
+            {"id":FEATURE,"capAdd":["NET_RAW"]}
+        ]);
+        let f = feature_fixture(&json!({}), &entries)?;
+        let up = |extra: &[&str]| {
+            f.command(provider)
+                .env("MAPPING_INFO", r#"[true,"5.6.0"]"#)
+                .env("IMAGE_LABEL", json!(base.to_string()).to_string())
+                .args(["up", "demo", "--provider", provider])
+                .args(extra)
+                .output()
+        };
+        let stderr = failed(up(&[])?)?;
+        assert!(stderr.contains("cap-add:NET_RAW: use --allow"), "{stderr}");
+        assert!(!stderr.contains("SYS_ADMIN"), "{stderr}");
+        created_nothing(&f)?;
+
+        succeeded(up(&["--allow", "cap-add:NET_RAW"])?)?;
+        assert_eq!(values(&read(&f, "create-args")?, "--cap-add"), ["NET_RAW"]);
+    }
+    Ok(())
+}
+
+#[test]
 fn unsupported_or_unattributable_feature_metadata_fails_before_creation() -> Result<()> {
     let undeclared = json!([
         {"remoteUser":"base-user"}, {"id":FEATURE}, {"id":"ghcr.io/x/dependency:1","init":true}
