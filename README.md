@@ -383,6 +383,7 @@ SSHPOD_LOG_LEVEL=debug sshpod up myproject --provider sandbox
 | --- | --- |
 | A lifecycle hook or dotfiles installer failed | Fix the cause, then run `up` again (or `ssh --start`) to resume at the pending step. |
 | `apt-get` reports `Unable to mkstemp /tmp/apt.sig.*` after a multi-Feature build | Check the [/tmp permissions workaround](#tmp-permissions-after-multi-feature-builds). |
+| A non-root hook cannot write under a named volume's parent directory | See [named volumes under non-root home directories](#named-volumes-under-non-root-home-directories). |
 | `up` reports changed creation settings | Restore the previous settings or apply the changes with `rebuild` for a standalone container. For Compose, follow the [replacement workflow](docs/compose.md). |
 | `doctor` fails `Subordinate UIDs` or `Subordinate GIDs` | Rootless Podman has no ID range for the provider user. Ask the administrator to add ranges to `/etc/subuid` and `/etc/subgid` (or the identity service), install `newuidmap` and `newgidmap`, then run `podman system migrate`. See [runtime checks](docs/preflight.md#runtime-checks). |
 | Checkout reads or hooks fail with `Permission denied` on an SELinux host | Run `doctor --provider <name>` to see the SELinux mode; `enforcing` is expected and handled by the default mount's [shared relabeling](#runtime-support), while `permissive` hides denials until SELinux enforces. For an image/Dockerfile workspace using the default mount, run `sshpod rebuild <workspace> --provider <name>` once to acquire shared relabeling. If using explicit mounts, configure their labels yourself. Back up anything needed from the old container's writable layer before rebuilding. |
@@ -1432,6 +1433,40 @@ mode.
 On SELinux-enforcing hosts, a host bind may be unreadable without a label
 option. sshpod does not add label options to explicit mounts. Compose
 workspaces still reject the Dev Container `mounts` property.
+
+### Named volumes under non-root home directories
+
+Rootless Podman can create missing ancestors of a mount target as container
+root. A mount at `/home/vscode/.local/share/mise` can therefore leave
+`/home/vscode/.local` unwritable to `vscode`, causing a hook that creates
+`$HOME/.local/bin` to fail.
+
+Create the missing directories with the intended ownership in the image,
+before Podman mounts the volume. For a Dockerfile whose base already contains
+the `vscode` user and group, run this in a root build step.
+
+```dockerfile
+RUN install -d -o vscode -g vscode /home/vscode/.local \
+    /home/vscode/.local/share /home/vscode/.local/share/mise
+```
+
+To also opt into Podman's ownership change for a dedicated named volume, use
+a string mount in a standalone `devcontainer.json`.
+
+```json
+{
+  "mounts": ["type=volume,source=infra-mise-data,target=/home/vscode/.local/share/mise,U=true"]
+}
+```
+
+`U=true` recursively changes the volume's contents to match the container
+process UID and GID. It leaves the mount's parent directories in the image
+filesystem untouched. Podman uses the process identity from `containerUser`
+or the image's `USER` even when `remoteUser` selects a different session
+user. Check ownership before
+using this option on a shared or populated volume, since other containers may
+rely on the existing ownership. Use `sshpod rebuild` to apply the mount change
+to an existing workspace. [Podman volume options](https://docs.podman.io/en/stable/markdown/podman-run.1.html#mount-type-type-type-specific-option)
 
 ### Variables and tool settings
 

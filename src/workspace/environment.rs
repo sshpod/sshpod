@@ -572,8 +572,10 @@ mod tests {
             let workspace_mount =
                 format!("type=bind,source=${{localWorkspaceFolder}},target=/workspace{option}");
             let additional = "type=bind,source=/etc,target=/additional,Z";
+            let volume =
+                "type=volume,source=infra-mise-data,target=/home/vscode/.local/share/mise,U=true";
             let document = serde_json::json!({
-                "image":"base", "workspaceMount":workspace_mount, "mounts":[additional]
+                "image":"base", "workspaceMount":workspace_mount, "mounts":[additional, volume]
             });
             let config = parse_bytes(
                 ConfigOrigin::from_path("devcontainer.json".into(), None),
@@ -586,7 +588,8 @@ mod tests {
                     resolved_mounts(&executor, &config, source, "/workspace", "project", None)?,
                     [
                         format!("type=bind,source={source},target=/workspace{option}"),
-                        additional.to_owned()
+                        additional.to_owned(),
+                        volume.to_owned()
                     ]
                 );
             }

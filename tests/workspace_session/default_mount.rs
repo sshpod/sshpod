@@ -45,6 +45,43 @@ exec /bin/sh -c "$command"
 }
 
 #[test]
+fn named_volume_ownership_is_explicit_on_both_providers() -> Result<()> {
+    let owned = "type=volume,source=infra-mise-data,target=/home/vscode/.local/share/mise,U=true";
+    for provider in ["local", "remote"] {
+        let f = mount_fixture()?;
+        fs::write(
+            f.0.join("project/.devcontainer.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "image":"base", "mounts":[owned,
+                    {"type":"volume","source":"shared-cache","target":"/home/vscode/.cache"}]
+            }))?,
+        )?;
+        let output = f
+            .command(provider)
+            .args(["up", "demo", "--provider", provider])
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let home = if provider == "local" {
+            f.0.clone()
+        } else {
+            f.0.join("provider-home")
+        };
+        let args = fs::read_to_string(home.join("create-args"))?;
+        assert!(args.lines().any(|arg| arg == owned), "{args}");
+        assert!(
+            args.lines()
+                .any(|arg| arg == "type=volume,source=shared-cache,target=/home/vscode/.cache"),
+            "{args}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn default_mount_uses_canonical_provider_source_and_one_probe() -> Result<()> {
     for provider in ["local", "remote"] {
         let f = mount_fixture()?;
