@@ -234,7 +234,10 @@ fn table_row(field: &'static str, value: String) -> [Cell<'static>; 2] {
         "State" if running => cell.styled(OPTION_STYLE),
         "State" => cell.styled(AnsiColor::Red.on_default()),
         "Setup" | "Pending hook" => cell.keep_end().styled(AnsiColor::Yellow.on_default()),
-        _ => cell.keep_end(),
+        "Source" | "Subdirectory" | "Dev Container" | "Secret mapping" | "Secrets" => {
+            cell.keep_end()
+        }
+        _ => cell,
     };
     [Cell::new(field), cell]
 }
@@ -305,6 +308,45 @@ fn status_rows<'a>(
 #[cfg(test)]
 mod tests {
     use super::{AnsiColor, OPTION_STYLE, Presentation, table, table_row, write_rows};
+
+    #[test]
+    fn narrow_tables_keep_the_start_of_status_lists_and_the_end_of_paths() -> anyhow::Result<()> {
+        let raw = "--shm-size, --pids-limit, --ulimit, --hostname (recorded at creation; effects not fully observed)";
+        let source = "/a/very/long/path/to/a/workspace/on/the/provider/that/ends/in/the/checkout";
+        let mut out = Vec::new();
+        write_rows(
+            &mut out,
+            [
+                ("Recorded raw run args", raw),
+                ("Observed capability additions", "NET_RAW"),
+                ("Source", source),
+            ]
+            .into_iter(),
+            Some(Presentation {
+                columns: 80,
+                color: false,
+            }),
+        )?;
+        let output = String::from_utf8(out)?;
+        let mut rows = output
+            .lines()
+            .skip(2)
+            .filter_map(|row| row.split_once(" | "));
+        let (_, raw_value) = rows
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("missing raw run args"))?;
+        assert!(raw_value.starts_with("--shm-size, --pids-limit, --ulimit, --hostname"));
+        assert!(raw_value.ends_with('…'));
+        assert_eq!(rows.next().map(|(_, value)| value), Some("NET_RAW"));
+        let (_, path) = rows
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("missing source"))?;
+        assert!(
+            path.starts_with('…') && path.ends_with("/the/checkout"),
+            "{path}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn remote_user_stays_on_one_row_in_both_presentations() -> anyhow::Result<()> {
