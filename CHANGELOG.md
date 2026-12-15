@@ -4,6 +4,19 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
+## Unreleased
+
+- Support native OpenSSH inetd (`sshd -i`) sessions via `--stdio` (and optional
+  `--sshd-config <path>`) on `sshpod ssh-config` and `sshpod ssh-proxy`,
+  carrying OpenSSH directly over container stdin/stdout with no background
+  daemon, no `socat` or BusyBox `nc`, and no listening TCP port, including in
+  `--network=host` workspaces on both local and SSH providers. By default
+  `--stdio` enforces public-key authentication, enables `internal-sftp` and
+  `AllowAgentForwarding`, refuses symlinks in its state directory, and
+  atomically generates an Ed25519 host key in
+  `${XDG_STATE_HOME:-$HOME/.local/state}/sshpod-sshd` that can be persisted
+  across `rebuild` with a named volume.
+
 ## [0.4.2] - 2026-12-15
 
 - Support managed Git checkouts on `local` providers (`sshpod up <git-url> --provider local`,

@@ -1,12 +1,47 @@
 use std::sync::atomic::AtomicBool;
 
 use anyhow::Result;
-use sshpod::cli::{self, actions::Action};
+use sshpod::cli::{
+    self,
+    actions::{Action, ssh_config},
+    dispatch::Invocation,
+};
 
 fn main() -> Result<()> {
-    let action = cli::start()?;
+    let invocation = cli::start_invocation()?;
     let cancelled = cli::enable_probe_signals();
+    match invocation {
+        Invocation::Action(action) => run_action(action, cancelled),
+        Invocation::SshConfigStdio {
+            workspace,
+            provider,
+            sshd_config,
+            user,
+            forward_agent,
+            check,
+        } => ssh_config::execute_stdio_checked(
+            &workspace,
+            provider.as_deref(),
+            sshd_config.as_deref(),
+            user.as_deref(),
+            forward_agent,
+            check,
+        ),
+        Invocation::SshProxyStdio {
+            workspace,
+            provider,
+            sshd_config,
+            check,
+        } => ssh_config::proxy_stdio_checked(
+            &workspace,
+            provider.as_deref(),
+            sshd_config.as_deref(),
+            check,
+        ),
+    }
+}
 
+fn run_action(action: Action, cancelled: &AtomicBool) -> Result<()> {
     match action {
         Action::Up {
             workspace,
@@ -72,7 +107,7 @@ fn main() -> Result<()> {
             user,
             forward_agent,
             check,
-        } => cli::actions::ssh_config::execute_checked(
+        } => ssh_config::execute_checked(
             &workspace,
             provider.as_deref(),
             port,
@@ -85,7 +120,7 @@ fn main() -> Result<()> {
             provider,
             port,
             check,
-        } => cli::actions::ssh_config::proxy_checked(&workspace, provider.as_deref(), port, check),
+        } => ssh_config::proxy_checked(&workspace, provider.as_deref(), port, check),
         Action::Forward {
             workspace,
             provider,

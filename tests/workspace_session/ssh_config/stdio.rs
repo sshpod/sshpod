@@ -1,0 +1,360 @@
+//! Exercise the native inetd-mode transport through both provider types.
+
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+use anyhow::{Result, ensure};
+
+use super::super::{Fixture, provider_fixture, script};
+
+fn fixture() -> Result<Fixture> {
+    let f = Fixture::new()?;
+    let podman = f.0.join("custom podman");
+    // Model the container's absolute executable paths independently of the test host.
+    let shim = fs::read_to_string(&podman)?.replace(
+        " shift 7\n exec \"$@\";;",
+        r#" shift 7
+ if [ "$4" = sshpod-ssh-stdio ]; then
+    program=$(printf '%s' "$3" | sed 's|/usr/sbin/sshd|"$HOME/usr-sbin/sshd"|g; s|/sbin/sshd|"$HOME/sbin/sshd"|g')
+    set -- "$1" "$2" "$program" "$4" "$5"
+ fi
+ exec "$@";;"#,
+    );
+    script(&podman, &shim)?;
+    Ok(f)
+}
+
+fn command(f: &Fixture, provider: &str, action: &str) -> Command {
+    let mut command = f.command(provider);
+    command
+        .args([action, "demo", "--provider", provider, "--stdio"])
+        .env_remove("XDG_STATE_HOME");
+    command
+}
+
+fn succeeded(output: Output) -> Result<Vec<u8>> {
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(output.stdout)
+}
+
+fn config(f: &Fixture, name: &str) -> Result<PathBuf> {
+    let path = f.0.join(name);
+    fs::write(&path, "")?;
+    Ok(path)
+}
+
+#[test]
+fn stdio_reports_missing_openssh_on_both_providers() -> Result<()> {
+    let f = fixture()?;
+    // PATH lookup must also reject a non-executable candidate.
+    fs::write(f.0.join("sshd"), "#!/bin/sh\nexit 0\n")?;
+    let path = provider_fixture::path_without(&f, "sshd")?;
+    for provider in ["local", "remote"] {
+        let failure = command(&f, provider, "ssh-proxy")
+            .env("PATH", &path)
+            .output()?;
+        assert!(!failure.status.success());
+        assert_eq!(failure.stdout, [] as [u8; 0]);
+        let error = String::from_utf8(failure.stderr)?;
+        assert!(
+            error.contains("Install openssh-server in the workspace image to use OpenSSH --stdio"),
+            "{error}"
+        );
+
+        let failure = command(&f, provider, "ssh-config")
+            .env("PATH", &path)
+            .arg("--check")
+            .output()?;
+        assert!(!failure.status.success());
+        assert_eq!(failure.stdout, [] as [u8; 0]);
+        let error = String::from_utf8(failure.stderr)?;
+        assert!(error.contains("SSH identification line"), "{error}");
+        assert!(
+            error.contains("openssh-server") && error.contains("sshd -i"),
+            "{error}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn stdio_preserves_custom_path_through_openssh_and_the_remote_shell() -> Result<()> {
+    let f = fixture()?;
+    fs::create_dir(f.0.join("sbin"))?;
+    script(
+        &f.0.join("sbin/sshd"),
+        "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$HOME/sshd-args\"\n",
+    )?;
+    let path = config(&f, "a ' %h %r $(touch injected) # config")?;
+    let expected = [
+        b"-i".as_slice(),
+        b"-f",
+        path.as_os_str().as_encoded_bytes(),
+        b"",
+    ];
+    let stdout = succeeded(
+        command(&f, "remote", "ssh-config")
+            .arg("--sshd-config")
+            .arg(&path)
+            .args(["--user", "developer", "--forward-agent"])
+            .output()?,
+    )?;
+    let snippet = String::from_utf8(stdout)?;
+    assert!(snippet.starts_with("Host demo.remote.sshpod\n  ForwardAgent yes\n  User developer\n"));
+    assert!(snippet.contains("ssh-proxy demo --provider remote --stdio --sshd-config '"));
+    assert!(
+        snippet.ends_with("a '\\'' %%h %%r $(touch injected) # config'\n"),
+        "{snippet}"
+    );
+
+    let client_config = f.0.join("client-config");
+    fs::write(&client_config, snippet)?;
+    let client = Command::new(provider_fixture::host_tool("ssh")?);
+    let output = f
+        .command_with("remote", client)
+        .env("SHELL", "/bin/sh")
+        .current_dir(&f.0)
+        .arg("-F")
+        .arg(client_config)
+        .arg("demo.remote.sshpod")
+        .output()?;
+    // The fixture exits after recording argv, before it sends a server banner.
+    assert!(!output.status.success());
+    let actual = fs::read(f.0.join("sshd-args"))?;
+    assert_eq!(
+        actual.split(|byte| *byte == 0).collect::<Vec<_>>(),
+        expected
+    );
+    assert!(!f.0.join("injected").exists());
+    assert!(!f.0.join(".local").exists());
+    Ok(())
+}
+
+#[test]
+fn stdio_check_uses_binary_io_and_only_accepts_stdout_on_host_network() -> Result<()> {
+    let f = fixture()?;
+    fs::create_dir(f.0.join("usr-sbin"))?;
+    script(&f.0.join("sshd"), "#!/bin/sh\nexit 91\n")?;
+    script(
+        &f.0.join("usr-sbin/sshd"),
+        r#"#!/bin/sh
+[ "$#" = 3 ] && [ "$1" = -i ] && [ "$2" = -f ] && [ "$3" = "$HOME/custom sshd_config" ] || exit 92
+case "$BANNER" in
+    stderr) printf 'SSH-2.0-OpenSSH_fixture\r\n' >&2 ;;
+    incomplete) printf 'SSH-2.0-OpenSSH_fixture' ;;
+    legacy) printf 'SSH-1.99-OpenSSH_fixture\r\n' ;;
+    *) printf 'SSH-2.0-OpenSSH_fixture\r\n' ;;
+esac
+"#,
+    )?;
+    fs::write(
+        f.0.join("project/.devcontainer.json"),
+        r#"{"image":"alpine","workspaceFolder":"/work tree","remoteUser":"developer","remoteEnv":{"MODE":"hi there"},"postAttachCommand":"exit 88"}"#,
+    )?;
+    let path = config(&f, "custom sshd_config")?;
+    let remote = f.0.join("ssh");
+    let shim = fs::read_to_string(&remote)?.replace(
+        "#!/bin/sh\n",
+        "#!/bin/sh\n[ \"$1\" = -o ] && [ \"$2\" = BatchMode=yes ] || exit 98\n",
+    );
+    script(&remote, &shim)?;
+    for provider in ["local", "remote"] {
+        let checked = |action, banner| {
+            let mut c = command(&f, provider, action);
+            c.env("RUNTIME_RESULT", r#"{"NetworkMode":"host"}"#)
+                .env("BANNER", banner)
+                .arg("--check")
+                .arg("--sshd-config")
+                .arg(&path);
+            c
+        };
+        let banner = succeeded(checked("ssh-proxy", "stdout").output()?)?;
+        assert_eq!(banner, b"SSH-2.0-OpenSSH_fixture\r\n");
+        for banner in ["stdout", "legacy"] {
+            let entry = succeeded(checked("ssh-config", banner).output()?)?;
+            assert!(String::from_utf8(entry)?.contains(" --stdio --sshd-config "));
+        }
+        for banner in ["stderr", "incomplete"] {
+            let output = checked("ssh-config", banner).output()?;
+            assert!(!output.status.success());
+            assert_eq!(output.stdout, [] as [u8; 0]);
+            let error = String::from_utf8(output.stderr)?;
+            assert!(
+                error.contains("SSH identification line") && error.contains("sshd -i"),
+                "{error}"
+            );
+        }
+        // Inetd mode skips namespace inspection altogether, including when
+        // the provider cannot report it for this container.
+        succeeded(
+            checked("ssh-config", "stdout")
+                .env("RUNTIME_RESULT", "failure")
+                .output()?,
+        )?;
+    }
+    assert!(!f.0.join("network-inspections").exists());
+    assert!(!f.0.join("user-env-probes").exists());
+    for provider in ["local", "remote"] {
+        let failure = f
+            .command(provider)
+            .args([
+                "ssh-proxy",
+                "demo",
+                "--provider",
+                provider,
+                "--check",
+                "--port",
+                "22",
+            ])
+            .env("RUNTIME_RESULT", r#"{"NetworkMode":"host"}"#)
+            .output()?;
+        assert!(!failure.status.success());
+        assert_eq!(failure.stdout, [] as [u8; 0]);
+        assert!(String::from_utf8(failure.stderr)?.contains("cannot relay ports"));
+    }
+    Ok(())
+}
+
+#[test]
+fn stdio_generates_and_reuses_one_valid_key_for_concurrent_connections() -> Result<()> {
+    const CONNECTIONS: usize = 4;
+    let f = fixture()?;
+    let keygen = provider_fixture::host_tool("ssh-keygen")?;
+    // All children must reach key generation while the destination is absent.
+    script(
+        &f.0.join("ssh-keygen"),
+        r#"#!/bin/sh
+: > "$HOME/keygen-ready.$$"
+count_ready() { printf '%s\n' "$#"; }
+i=0
+while [ "$(count_ready "$HOME"/keygen-ready.*)" -lt "$CONNECTIONS" ]; do
+    [ "$i" -lt 200 ] || exit 97
+    i=$((i + 1))
+    sleep 0.05
+done
+exec "$REAL_SSH_KEYGEN" "$@"
+"#,
+    )?;
+    script(&f.0.join("sshd"), "#!/bin/sh\nprintf '%s\\0' \"$@\"\n")?;
+    let children = (0..CONNECTIONS)
+        .map(|_| {
+            command(&f, "local", "ssh-proxy")
+                .env("REAL_SSH_KEYGEN", &keygen)
+                .env("CONNECTIONS", CONNECTIONS.to_string())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+
+    let state = f.0.join(".local/state/sshpod-sshd");
+    let key = state.join("ssh_host_ed25519_key");
+    for child in children {
+        let result = succeeded(child.wait_with_output()?)?;
+        assert_hardened_options(&result, &key)?;
+    }
+    let public = succeeded(Command::new(&keygen).arg("-yf").arg(&key).output()?)?;
+    assert!(public.starts_with(b"ssh-ed25519 "));
+    let original = fs::metadata(&key)?;
+    assert_eq!(original.permissions().mode() & 0o777, 0o600);
+    assert_eq!(fs::metadata(&state)?.permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::read_dir(&state)?.count(), 1);
+    assert_eq!(
+        fs::read_dir(&f.0)?
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("keygen-ready."))
+            .count(),
+        CONNECTIONS
+    );
+
+    script(&f.0.join("ssh-keygen"), "#!/bin/sh\nexit 98\n")?;
+    let next = succeeded(command(&f, "remote", "ssh-proxy").output()?)?;
+    assert_hardened_options(&next, &key)?;
+    assert_eq!(original.ino(), fs::metadata(&key)?.ino());
+    assert_eq!(
+        succeeded(Command::new(keygen).arg("-yf").arg(&key).output()?)?,
+        public
+    );
+    Ok(())
+}
+
+fn assert_hardened_options(output: &[u8], key: &Path) -> Result<()> {
+    let host_key = format!("HostKey={}", key.display());
+    let mut expected = vec!["-i", "-f", "/dev/null"];
+    for option in [
+        host_key.as_str(),
+        "AuthorizedKeysFile=.ssh/authorized_keys",
+        "PasswordAuthentication=no",
+        "KbdInteractiveAuthentication=no",
+        "PubkeyAuthentication=yes",
+        "UsePAM=no",
+        "PidFile=none",
+        "StrictModes=yes",
+        "AllowAgentForwarding=yes",
+        "Subsystem=sftp internal-sftp",
+    ] {
+        expected.extend(["-o", option]);
+    }
+    expected.push("");
+    assert_eq!(
+        std::str::from_utf8(output)?.split('\0').collect::<Vec<_>>(),
+        expected
+    );
+    Ok(())
+}
+
+#[test]
+fn stdio_refuses_symlink_state_and_keys_without_touching_the_target() -> Result<()> {
+    let f = fixture()?;
+    script(&f.0.join("sshd"), "#!/bin/sh\nexit 0\n")?;
+    let state_root = f.0.join("state");
+    let state = state_root.join("sshpod-sshd");
+    let target = f.0.join("unrelated-directory");
+    fs::create_dir(&state_root)?;
+    fs::create_dir(&target)?;
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755))?;
+    symlink(&target, &state)?;
+    let proxy = || {
+        command(&f, "local", "ssh-proxy")
+            .env("XDG_STATE_HOME", &state_root)
+            .output()
+    };
+    let failure = proxy()?;
+    assert!(!failure.status.success());
+    assert!(String::from_utf8(failure.stderr)?.contains("refuses a symlink"));
+    assert_eq!(fs::metadata(&target)?.permissions().mode() & 0o777, 0o755);
+    assert_eq!(fs::read_dir(&target)?.count(), 0);
+
+    fs::remove_file(&state)?;
+    fs::create_dir(&state)?;
+    let key = state.join("ssh_host_ed25519_key");
+    for exists in [false, true] {
+        let unrelated = target.join("unrelated-file");
+        if exists {
+            fs::write(&unrelated, b"unchanged")?;
+        }
+        symlink(&unrelated, &key)?;
+        let failure = proxy()?;
+        assert!(!failure.status.success());
+        assert!(String::from_utf8(failure.stderr)?.contains("refuses a symlink"));
+        assert_eq!(fs::read_link(&key)?, unrelated);
+        if exists {
+            assert_eq!(fs::read(unrelated)?, b"unchanged");
+        } else {
+            assert!(!unrelated.exists());
+        }
+        fs::remove_file(&key)?;
+    }
+    Ok(())
+}

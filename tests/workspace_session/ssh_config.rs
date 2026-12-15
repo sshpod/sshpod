@@ -6,6 +6,9 @@ use anyhow::{Result, ensure};
 
 use super::{Fixture, script};
 
+#[path = "ssh_config/stdio.rs"]
+mod stdio;
+
 #[test]
 fn local_stalling_inspection_is_bounded_and_cleaned_up() -> Result<()> {
     stalling_inspection("local")

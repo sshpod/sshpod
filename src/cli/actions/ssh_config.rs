@@ -4,7 +4,7 @@ use std::{
     fs,
     io::{self, Write},
     os::unix::fs::MetadataExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -14,7 +14,7 @@ use crate::{
     config::Store,
     podman::RelayNetworkError,
     provider::{probe, validate_name},
-    workspace,
+    workspace::{self, OpenSshTransport},
 };
 
 // The client speaks SSH through this connection. The project supplies the
@@ -29,6 +29,23 @@ fi
 printf '%s\n' 'Install socat or BusyBox nc in the workspace image to use OpenSSH' >&2
 exit 1
 "#;
+
+// Only the optional config path is passed to this fixed script.
+const CONNECT_STDIO: &str = include_str!("ssh_stdio.sh");
+
+#[derive(Clone, Copy)]
+enum Transport<'a> {
+    Loopback(u16),
+    Stdio(Option<&'a str>),
+}
+
+pub(crate) fn validate_sshd_config(path: &str) -> Result<()> {
+    ensure!(
+        path.starts_with('/') && path.len() <= 1024 && !path.chars().any(char::is_control),
+        "--sshd-config must be an absolute container path of at most 1024 bytes with no control characters"
+    );
+    Ok(())
+}
 
 /// Print a host entry without writing to the user's SSH configuration.
 /// # Errors
@@ -71,7 +88,55 @@ pub fn execute_checked(
     forward_agent: bool,
     check: bool,
 ) -> Result<()> {
-    ensure!(port != 0, "SSH server port must be between 1 and 65535");
+    print_entry(
+        workspace,
+        provider,
+        Transport::Loopback(port),
+        user,
+        forward_agent,
+        check,
+    )
+}
+
+/// Print an OpenSSH entry for an inetd-mode server, optionally checking its banner.
+///
+/// # Errors
+///
+/// Returns an error if the config path, workspace, or executable is invalid,
+/// the requested probe fails, or the entry cannot be written.
+pub fn execute_stdio_checked(
+    workspace: &str,
+    provider: Option<&str>,
+    sshd_config: Option<&str>,
+    user: Option<&str>,
+    forward_agent: bool,
+    check: bool,
+) -> Result<()> {
+    print_entry(
+        workspace,
+        provider,
+        Transport::Stdio(sshd_config),
+        user,
+        forward_agent,
+        check,
+    )
+}
+
+fn print_entry(
+    workspace: &str,
+    provider: Option<&str>,
+    transport: Transport<'_>,
+    user: Option<&str>,
+    forward_agent: bool,
+    check: bool,
+) -> Result<()> {
+    match transport {
+        Transport::Loopback(port) => {
+            ensure!(port != 0, "SSH server port must be between 1 and 65535");
+        }
+        Transport::Stdio(Some(path)) => validate_sshd_config(path)?,
+        Transport::Stdio(None) => {}
+    }
     if let Some(user) = user {
         validate_name(user, "SSH user")?;
     }
@@ -85,68 +150,9 @@ pub fn execute_checked(
         "sshpod path contains a control character"
     );
     if check {
-        let port = port.to_string();
-        let command = probe::client_command(
-            &executable,
-            &[
-                "ssh-proxy",
-                workspace,
-                "--provider",
-                &provider,
-                "--port",
-                &port,
-                "--check",
-            ],
-        );
-        let outcome = probe::run(command, Duration::from_secs(30), |bytes| {
-            bytes.split_inclusive(|b| *b == b'\n').any(|line| {
-                line.ends_with(b"\n")
-                    && (line.starts_with(b"SSH-2.0-") || line.starts_with(b"SSH-1.99-"))
-            })
-        })
-        .context("verify workspace SSH server and relay")?;
-        match outcome {
-            probe::ProbeOutput::Matched => {}
-            probe::ProbeOutput::TimedOut(_, _) => bail!("workspace SSH relay check timed out"),
-            probe::ProbeOutput::Exceeded(_) => {
-                bail!("workspace SSH relay check returned too much output")
-            }
-            probe::ProbeOutput::Completed(_, _, diagnostics) => {
-                // Preserve typed guard errors, then report one bounded child
-                // error. Stderr must never be accepted as an SSH banner.
-                for error in [
-                    RelayNetworkError::Unavailable,
-                    RelayNetworkError::LocalHost,
-                    RelayNetworkError::RemoteHost,
-                    RelayNetworkError::Shared,
-                ] {
-                    let expected = format!("Error: {error}");
-                    if diagnostics.lines().any(|line| line == expected) {
-                        return Err(error.into());
-                    }
-                }
-                if let Some(line) = diagnostics
-                    .lines()
-                    .find_map(|line| line.strip_prefix("Error: "))
-                {
-                    let mut error = String::new();
-                    for character in line.chars() {
-                        let escaped = character.escape_debug();
-                        let length: usize = escaped.clone().map(char::len_utf8).sum();
-                        if error.len() + length > 512 {
-                            break;
-                        }
-                        error.extend(escaped);
-                    }
-                    bail!("{error}");
-                }
-                bail!(
-                    "workspace relay did not receive an SSH identification line; check the daemon, port and relay tools"
-                );
-            }
-        }
+        check_banner(&executable, workspace, &provider, transport)?;
     }
-    let quoted = quote_executable(path);
+    let quoted = quote_proxy_argument(path);
     let mut out = io::stdout().lock();
     writeln!(
         out,
@@ -163,11 +169,110 @@ pub fn execute_checked(
         writeln!(out, "  User {user}")?;
     }
     writeln!(out, "  ServerAliveInterval 15\n  ServerAliveCountMax 3")?;
-    writeln!(
+    write!(
         out,
-        "  ProxyCommand {quoted} ssh-proxy {workspace} --provider {provider} --port {port}"
+        "  ProxyCommand {quoted} ssh-proxy {workspace} --provider {provider}"
     )?;
+    match transport {
+        Transport::Loopback(port) => write!(out, " --port {port}")?,
+        Transport::Stdio(config) => {
+            write!(out, " --stdio")?;
+            if let Some(path) = config {
+                write!(out, " --sshd-config {}", quote_proxy_argument(path))?;
+            }
+        }
+    }
+    writeln!(out)?;
     Ok(())
+}
+
+fn check_banner(
+    executable: &Path,
+    workspace: &str,
+    provider: &str,
+    transport: Transport<'_>,
+) -> Result<()> {
+    let port;
+    let mut args = vec!["ssh-proxy", workspace, "--provider", provider];
+    match transport {
+        Transport::Loopback(value) => {
+            port = value.to_string();
+            args.extend(["--port", &port]);
+        }
+        Transport::Stdio(config) => {
+            args.push("--stdio");
+            if let Some(path) = config {
+                args.extend(["--sshd-config", path]);
+            }
+        }
+    }
+    args.push("--check");
+    let command = probe::client_command(executable, &args);
+    let outcome = probe::run(command, Duration::from_secs(30), |bytes| {
+        bytes.split_inclusive(|b| *b == b'\n').any(|line| {
+            line.ends_with(b"\n")
+                && (line.starts_with(b"SSH-2.0-") || line.starts_with(b"SSH-1.99-"))
+        })
+    })
+    .context("verify workspace SSH server and relay")?;
+    let missing_banner = match transport {
+        Transport::Loopback(_) => {
+            "workspace relay did not receive an SSH identification line; check the daemon, port and relay tools"
+        }
+        Transport::Stdio(_) => {
+            "workspace did not receive an SSH identification line; verify openssh-server is installed and sshd -i starts with the selected configuration"
+        }
+    };
+    match outcome {
+        probe::ProbeOutput::Matched => Ok(()),
+        probe::ProbeOutput::TimedOut(_, _) => match transport {
+            Transport::Loopback(_) => bail!("workspace SSH relay check timed out"),
+            Transport::Stdio(_) => bail!("workspace SSH stdio check timed out: {missing_banner}"),
+        },
+        probe::ProbeOutput::Exceeded(_) => {
+            bail!("workspace SSH relay check returned too much output")
+        }
+        probe::ProbeOutput::Completed(_, _, diagnostics) => {
+            report_probe_failure(&diagnostics, transport, missing_banner)
+        }
+    }
+}
+
+fn report_probe_failure(
+    diagnostics: &str,
+    transport: Transport<'_>,
+    missing_banner: &str,
+) -> Result<()> {
+    // Preserve typed guard errors from the loopback child. Stderr is diagnostic only.
+    if matches!(transport, Transport::Loopback(_)) {
+        for error in [
+            RelayNetworkError::Unavailable,
+            RelayNetworkError::LocalHost,
+            RelayNetworkError::RemoteHost,
+            RelayNetworkError::Shared,
+        ] {
+            let expected = format!("Error: {error}");
+            if diagnostics.lines().any(|line| line == expected) {
+                return Err(error.into());
+            }
+        }
+    }
+    if let Some(line) = diagnostics
+        .lines()
+        .find_map(|line| line.strip_prefix("Error: "))
+    {
+        let mut error = String::new();
+        for character in line.chars() {
+            let escaped = character.escape_debug();
+            let length: usize = escaped.clone().map(char::len_utf8).sum();
+            if error.len() + length > 512 {
+                break;
+            }
+            error.extend(escaped);
+        }
+        bail!("{error}");
+    }
+    bail!("{missing_banner}");
 }
 
 fn executable_path() -> Result<PathBuf> {
@@ -184,8 +289,8 @@ fn executable_path() -> Result<PathBuf> {
     Ok(running)
 }
 
-fn quote_executable(path: &str) -> String {
-    // Protect the shell path and OpenSSH's percent-token expansion independently.
+fn quote_proxy_argument(path: &str) -> String {
+    // Protect the shell argument and OpenSSH's percent-token expansion independently.
     format!("'{}'", path.replace('%', "%%").replace('\'', "'\\''"))
 }
 
@@ -222,7 +327,48 @@ pub fn proxy_checked(
         "sshpod-ssh-proxy".into(),
         port.to_string(),
     ];
-    workspace::enter_ssh_relay(&store, workspace, provider, &command, check)
+    workspace::enter_openssh(
+        &store,
+        workspace,
+        provider,
+        &command,
+        OpenSshTransport::Loopback,
+        check,
+    )
+}
+
+/// Run an inetd-mode OpenSSH server over the workspace's input and output.
+///
+/// # Errors
+///
+/// Returns an error if the config path is invalid or the workspace session
+/// cannot be opened.
+pub fn proxy_stdio_checked(
+    workspace: &str,
+    provider: Option<&str>,
+    sshd_config: Option<&str>,
+    check: bool,
+) -> Result<()> {
+    if let Some(path) = sshd_config {
+        validate_sshd_config(path)?;
+    }
+    let store = Store::discover()?;
+    let command = [
+        "/bin/sh",
+        "-c",
+        CONNECT_STDIO,
+        "sshpod-ssh-stdio",
+        sshd_config.unwrap_or_default(),
+    ]
+    .map(str::to_owned);
+    workspace::enter_openssh(
+        &store,
+        workspace,
+        provider,
+        &command,
+        OpenSshTransport::Stdio,
+        check,
+    )
 }
 
 #[cfg(test)]
@@ -230,7 +376,7 @@ mod tests {
     #[test]
     fn quotes_shell_characters_and_open_ssh_tokens_in_the_binary_path() {
         assert_eq!(
-            super::quote_executable("/path with spaces/sshpod'%.bin"),
+            super::quote_proxy_argument("/path with spaces/sshpod'%.bin"),
             "'/path with spaces/sshpod'\\''%%.bin'"
         );
     }

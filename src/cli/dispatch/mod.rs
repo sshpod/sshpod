@@ -13,11 +13,74 @@ use crate::{
     workspace,
 };
 
+/// A parsed invocation, including OpenSSH stdio commands.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Invocation {
+    /// An operation using the original action interface.
+    Action(Action),
+    /// Print an OpenSSH entry for an inetd-mode server.
+    SshConfigStdio {
+        /// Logical workspace name.
+        workspace: String,
+        /// Optional provider target selection.
+        provider: Option<String>,
+        /// Optional absolute container path to `sshd_config`.
+        sshd_config: Option<String>,
+        /// OpenSSH login user.
+        user: Option<String>,
+        /// Enable OpenSSH client agent forwarding.
+        forward_agent: bool,
+        /// Check for an SSH banner before printing the entry.
+        check: bool,
+    },
+    /// Connect an OpenSSH client directly to an inetd-mode server.
+    SshProxyStdio {
+        /// Logical workspace name.
+        workspace: String,
+        /// Optional provider target selection.
+        provider: Option<String>,
+        /// Optional absolute container path to `sshd_config`.
+        sshd_config: Option<String>,
+        /// Use non-interactive provider SSH for a probe.
+        check: bool,
+    },
+}
+
+/// Dispatch a command, including the OpenSSH stdio transport.
+///
+/// # Errors
+///
+/// Returns an error if the parsed arguments cannot be dispatched.
+pub fn invocation(matches: &ArgMatches) -> Result<Invocation> {
+    match matches.subcommand() {
+        Some(("ssh-config", args)) if uses_stdio(args) => Ok(Invocation::SshConfigStdio {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            sshd_config: args.get_one::<String>("sshd-config").cloned(),
+            user: args.get_one::<String>("user").cloned(),
+            forward_agent: args.get_flag("forward-agent"),
+            check: args.get_flag("check"),
+        }),
+        Some(("ssh-proxy", args)) if uses_stdio(args) => Ok(Invocation::SshProxyStdio {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            sshd_config: args.get_one::<String>("sshd-config").cloned(),
+            check: args.get_flag("check"),
+        }),
+        _ => handler(matches).map(Invocation::Action),
+    }
+}
+
+fn uses_stdio(args: &ArgMatches) -> bool {
+    args.try_get_one::<bool>("stdio").ok().flatten() == Some(&true)
+}
+
 /// Convert parsed command-line arguments into an action.
 ///
 /// # Errors
 ///
 /// Returns an error if the parsed arguments contain no supported subcommand.
+/// Use [`invocation`] to dispatch OpenSSH stdio commands.
 pub fn handler(matches: &ArgMatches) -> Result<Action> {
     match matches.subcommand() {
         Some(("agent-lifetime", args)) => agent_lifetime(args),
@@ -75,6 +138,9 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
         }),
+        Some(("ssh-config" | "ssh-proxy", args)) if uses_stdio(args) => {
+            bail!("use invocation dispatch for OpenSSH --stdio")
+        }
         Some(("ssh-config", args)) => Ok(Action::SshConfig {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),

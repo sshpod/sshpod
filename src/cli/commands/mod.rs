@@ -52,13 +52,12 @@ pub fn new() -> Command {
             .arg(recover())
             .arg(Arg::new("command").last(true).required(true).num_args(1..).value_name("COMMAND")
                 .help("Command and arguments to run inside the workspace, after --")))
-        .subcommand(workspace_command("ssh-config", "Print an OpenSSH entry for an SSH server inside the workspace", false)
-            .arg(ssh_port())
-            .arg(Arg::new("check").long("check").action(ArgAction::SetTrue).help("Verify the workspace SSH relay before printing the entry"))
+        .subcommand(openssh_transport(workspace_command("ssh-config", "Print an OpenSSH entry for an SSH server inside the workspace", false))
+            .arg(Arg::new("check").long("check").action(ArgAction::SetTrue).help("Check for an SSH identification line before printing the entry"))
             .arg(Arg::new("forward-agent").long("forward-agent").action(ArgAction::SetTrue).help("Allow the workspace SSH session to use the client agent"))
             .arg(Arg::new("user").long("user").value_name("USER").help("OpenSSH login user inside the workspace")))
-        .subcommand(workspace_command("ssh-proxy", "Relay an OpenSSH connection to the workspace", false)
-            .hide(true).arg(ssh_port()).arg(Arg::new("check").long("check").action(ArgAction::SetTrue)))
+        .subcommand(openssh_transport(workspace_command("ssh-proxy", "Carry an OpenSSH connection to the workspace", false))
+            .hide(true).arg(Arg::new("check").long("check").action(ArgAction::SetTrue).help("Use non-interactive SSH to reach the provider for a probe")))
         .subcommand(session_environment(workspace_command("ssh", "Open a shell in a running workspace", false))
             .arg(Arg::new("start").long("start").action(ArgAction::SetTrue).help("Start or resume the configured target before attaching"))
             .arg(recover().conflicts_with("start")))
@@ -184,13 +183,33 @@ fn allow_setting() -> Arg {
         .help("Approve one runtime setting for this invocation; --allow requires --provider")
 }
 
-fn ssh_port() -> Arg {
-    Arg::new("port")
-        .long("port")
-        .value_name("PORT")
-        .value_parser(clap::value_parser!(u16).range(1..))
-        .default_value("22")
-        .help("SSH server port inside the container")
+fn openssh_transport(command: Command) -> Command {
+    command
+        .arg(
+            Arg::new("port")
+                .long("port")
+                .value_name("PORT")
+                .value_parser(clap::value_parser!(u16).range(1..))
+                .default_value("22")
+                .help("Relay to this SSH server port on container loopback"),
+        )
+        .arg(
+            Arg::new("stdio")
+                .long("stdio")
+                .action(ArgAction::SetTrue)
+                .conflicts_with("port")
+                .help("Run OpenSSH sshd -i directly over container standard input and output"),
+        )
+        .arg(
+            Arg::new("sshd-config")
+                .long("sshd-config")
+                .value_name("PATH")
+                .requires("stdio")
+                .value_parser(clap::builder::ValueParser::new(|path: &str| {
+                    super::actions::ssh_config::validate_sshd_config(path).map(|()| path.to_owned())
+                }))
+                .help("Use this absolute container path to sshd_config with --stdio"),
+        )
 }
 
 fn output_format() -> Arg {
@@ -351,6 +370,64 @@ mod tests {
     #[test]
     fn command_definition_is_valid() {
         new().debug_assert();
+    }
+
+    #[test]
+    fn openssh_stdio_requires_an_absolute_config_path_and_conflicts_with_port() -> anyhow::Result<()>
+    {
+        use clap::error::ErrorKind;
+
+        for sub in ["ssh-config", "ssh-proxy"] {
+            let parse = |extra: &[&str]| {
+                new().try_get_matches_from(
+                    ["sshpod", sub, "demo"]
+                        .into_iter()
+                        .chain(extra.iter().copied()),
+                )
+            };
+            let default = parse(&[])?;
+            let (_, default) = default
+                .subcommand()
+                .ok_or_else(|| anyhow::anyhow!("missing subcommand"))?;
+            assert_eq!(default.get_one::<u16>("port"), Some(&22));
+            assert!(parse(&["--stdio"]).is_ok());
+            assert!(parse(&["--stdio", "--sshd-config", "/etc/ssh/custom", "--check"]).is_ok());
+            assert!(parse(&["--stdio", "--sshd-config", &format!("/{}", "é".repeat(511))]).is_ok());
+            for (args, kind) in [
+                (
+                    &["--stdio", "--port", "22"][..],
+                    ErrorKind::ArgumentConflict,
+                ),
+                (
+                    &["--sshd-config", "/etc/ssh/custom"][..],
+                    ErrorKind::MissingRequiredArgument,
+                ),
+            ] {
+                assert_eq!(
+                    parse(args).err().as_ref().map(clap::Error::kind),
+                    Some(kind)
+                );
+            }
+            let oversized = format!("/{}", "é".repeat(512));
+            for path in [
+                "",
+                "relative",
+                "/a\nb",
+                "/a\0b",
+                "/a\tb",
+                "/a\u{85}b",
+                &oversized,
+            ] {
+                assert_eq!(
+                    parse(&["--stdio", "--sshd-config", path])
+                        .err()
+                        .as_ref()
+                        .map(clap::Error::kind),
+                    Some(ErrorKind::ValueValidation)
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]

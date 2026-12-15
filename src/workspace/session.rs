@@ -85,15 +85,23 @@ enum SessionMode<'a> {
     /// Ordinary, except that a configuration that was read but is not a
     /// valid document opens a recovery session instead of failing.
     Recoverable(Option<&'a ClientIdentity>),
-    SshRelay,
-    SshRelayProbe,
+    OpenSsh {
+        transport: OpenSshTransport,
+        probe: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum OpenSshTransport {
+    Loopback,
+    Stdio,
 }
 
 impl<'a> SessionMode<'a> {
     const fn git_identity(self) -> Option<&'a ClientIdentity> {
         match self {
             Self::Ordinary(identity) | Self::Recoverable(identity) => identity,
-            Self::SshRelay | Self::SshRelayProbe => None,
+            Self::OpenSsh { .. } => None,
         }
     }
 
@@ -106,7 +114,7 @@ impl<'a> SessionMode<'a> {
     }
 
     const fn relays(self) -> bool {
-        matches!(self, Self::SshRelay | Self::SshRelayProbe)
+        matches!(self, Self::OpenSsh { .. })
     }
 }
 
@@ -181,11 +189,12 @@ pub(crate) fn enter_recoverable(
     )
 }
 
-pub(crate) fn enter_ssh_relay(
+pub(crate) fn enter_openssh(
     store: &Store,
     workspace: &str,
     provider: Option<&str>,
     command: &[String],
+    transport: OpenSshTransport,
     probe: bool,
 ) -> Result<()> {
     open_session(
@@ -195,11 +204,7 @@ pub(crate) fn enter_ssh_relay(
         SessionInput {
             command: Some(command),
             overrides: BTreeMap::new(),
-            mode: if probe {
-                SessionMode::SshRelayProbe
-            } else {
-                SessionMode::SshRelay
-            },
+            mode: SessionMode::OpenSsh { transport, probe },
         },
         None,
         None,
@@ -234,7 +239,7 @@ fn open_session(
         executor = executor.with_environment(started.environment);
         user_environment = started.user_environment;
     }
-    let executor = if matches!(mode, SessionMode::SshRelayProbe) {
+    let executor = if matches!(mode, SessionMode::OpenSsh { probe: true, .. }) {
         executor.noninteractive()
     } else {
         executor
@@ -250,7 +255,13 @@ fn open_session(
             super::compose::verify_image(&executor, &container, expected)?;
         }
     }
-    if mode.relays() {
+    if matches!(
+        mode,
+        SessionMode::OpenSsh {
+            transport: OpenSshTransport::Loopback,
+            ..
+        }
+    ) {
         podman::require_relay_network(&executor, &container)?;
     }
     let loaded = match project {

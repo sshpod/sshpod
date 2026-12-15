@@ -48,10 +48,56 @@ a working provider, and access to build the test image.
 ## Connecting to an in-container SSH server
 
 Use `sshpod ssh` for a shell in any running workspace. For an OpenSSH client
-or an editor with Remote SSH support, the workspace must also have a running
-SSH server. Configure the server's login user, authorized keys, and persistent
-host keys in your image or project setup. It can listen on container loopback.
-The container also needs `socat` or BusyBox `nc` for the stdio relay.
+or an editor with Remote SSH support, choose between starting OpenSSH over
+stdio and relaying to an SSH server already listening inside the container.
+
+### Start OpenSSH over stdio
+
+Install `openssh-server` in the workspace image and add your client public key
+to the login user's `~/.ssh/authorized_keys`. With `--stdio`, each connection
+starts `sshd -i` as the workspace session user and carries SSH directly over
+the container's standard input and output. This mode needs no background
+daemon, `socat`, BusyBox `nc`, or listening TCP port. It works with
+`--network=host` on both local and SSH providers. OpenSSH handles SFTP and
+client agent forwarding. Add `--forward-agent` to enable forwarding in the
+generated host entry. [OpenSSH server manual](https://man.openbsd.org/sshd.8)
+
+```sh
+sshpod up demo --provider vm
+sshpod ssh-config demo --provider vm --stdio --user developer --check
+```
+
+By default sshpod uses public-key authentication and generates an Ed25519 host
+key in `${XDG_STATE_HOME:-$HOME/.local/state}/sshpod-sshd` on the first
+connection. To keep the same host identity across rebuilds, add a named
+volume at that directory. For example, for a workspace user named `developer`
+with the default state directory, add this to `devcontainer.json`.
+
+```json
+{
+  "mounts": [
+    "type=volume,source=demo-sshd-state,target=/home/developer/.local/state/sshpod-sshd"
+  ]
+}
+```
+
+The session user must own and be able to write to the mounted directory.
+Keep its parent directories under trusted control. If the image uses a
+different home directory or sets `XDG_STATE_HOME`, adjust the mount target
+accordingly.
+
+Use `--stdio --sshd-config /etc/ssh/workspace_sshd_config` to supply a custom
+configuration at an absolute path inside the container. In that mode the
+configuration and its host keys must be readable by the workspace session user,
+and the project manages their persistence. Keep the generated entry's
+`--stdio` option when using `--sshd-config`. [OpenSSH server configuration manual](https://man.openbsd.org/sshd_config.5)
+
+### Relay to a running SSH server
+
+Without `--stdio`, sshpod relays to port 22 on container loopback by default.
+Configure the listening daemon, login user, authorized keys, and persistent
+host keys in your image or project setup. The container also needs `socat`
+or BusyBox `nc`.
 
 The relay requires an observed separate container network namespace. Both
 `ssh-proxy` and `ssh-config --check` reject host networking, namespace-path
@@ -66,7 +112,7 @@ Named Compose networks and other isolated networks remain usable.
 
 `--port` changes only the relay destination; it neither configures an SSH
 daemon nor publishes a port. Provider `sshArgs` port settings are independent.
-Unchecked `ssh-config` still prints configuration, but the generated entry
+Choose one of `--port` and `--stdio`. Unchecked `ssh-config` still prints configuration, but the generated loopback entry
 cannot relay to a host-network workspace. Ordinary `sshpod ssh` and
 `sshpod exec` use Podman exec and remain available.
 
@@ -75,11 +121,13 @@ sshpod up demo --provider vm
 sshpod ssh-config demo --provider vm --port 2222 --user developer --check
 ```
 
+### Use the host entry
+
 Place the printed `Host` entry in the OpenSSH configuration used by your client.
 The entry uses the absolute binary path, so your editor can connect even when
 its PATH differs from your shell's. Regenerate the entry if you move the
 binary or an upgrade removes the referenced executable. The optional `--check`
-verifies that the running workspace's relay receives an SSH identification line
+verifies that the running workspace's SSH connection receives an identification line
 before printing the entry. It uses non-interactive SSH on providers and stops
 after 30 seconds. It does not authenticate as the container user. Connect using the printed host entry.
 
@@ -89,9 +137,8 @@ ssh demo.vm.sshpod
 
 Use the alias exactly as printed in the `Host` line. Regenerate entries for
 targets with dots or underscores in their names. Use the same alias in your editor. OpenSSH performs authentication and host-key
-verification with your regular client settings. The container daemon stays
-responsible for those checks, and the project should retain its keys across a
-rebuild. This connection requires a running workspace.
+verification with your regular client settings. This connection requires a
+running workspace.
 
 Run `cargo test --locked --test workspace_session ssh_config::` to verify entry
-generation and the transport's loopback destination with local fixtures.
+generation and both transports with local fixtures.
