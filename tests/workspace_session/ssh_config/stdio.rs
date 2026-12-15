@@ -56,7 +56,9 @@ fn stdio_reports_missing_openssh_on_both_providers() -> Result<()> {
     let f = fixture()?;
     // PATH lookup must also reject a non-executable candidate.
     fs::write(f.0.join("sshd"), "#!/bin/sh\nexit 0\n")?;
-    let path = provider_fixture::path_without(&f, "sshd")?;
+    let filtered = provider_fixture::path_without(&f, "sshd")?;
+    // Keep the simulated provider's GNU utilities and SSH wrapper on macOS.
+    let path = provider_fixture::path(&f).replace("/usr/bin:/bin", &filtered);
     for provider in ["local", "remote"] {
         let failure = command(&f, provider, "ssh-proxy")
             .env("PATH", &path)
