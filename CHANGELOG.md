@@ -4,7 +4,7 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
-## Unreleased
+## [0.4.2] - 2026-12-15
 
 - Support managed Git checkouts on `local` providers (`sshpod up <git-url> --provider local`,
   `--repo`, `--name`, `--ref`, `--subdir`, `sshpod pull`, and receipt-verified
