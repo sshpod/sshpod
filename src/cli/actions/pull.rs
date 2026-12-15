@@ -11,5 +11,20 @@ use crate::{config::Store, workspace};
 /// Returns an error when the target, mount, or Git checkout is ineligible, or
 /// when fetching or fast-forwarding fails.
 pub fn execute(workspace: &str, provider: Option<&str>) -> Result<()> {
-    workspace::pull(&Store::discover()?, workspace, provider)
+    execute_with_agent(workspace, provider, None)
+}
+
+/// Fetch the current branch's upstream and fast-forward a clean checkout with
+/// an explicit SSH agent forwarding override.
+///
+/// # Errors
+///
+/// Returns an error when the target, mount, agent policy, or Git checkout is
+/// ineligible, or when fetching or fast-forwarding fails.
+pub fn execute_with_agent(
+    workspace: &str,
+    provider: Option<&str>,
+    forward_agent: Option<bool>,
+) -> Result<()> {
+    workspace::pull(&Store::discover()?, workspace, provider, forward_agent)
 }

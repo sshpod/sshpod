@@ -164,3 +164,60 @@ fn pull_authorizes_recorded_feature_requests_with_provider_grants() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn pull_agent_forwarding_respects_flags_and_provider_default() -> Result<()> {
+    let f = PullFixture::new()?;
+    let explicit = f
+        .fixture
+        .command("remote")
+        .env("CHECKOUT", &f.checkout)
+        .args(["pull", "demo", "--provider", "remote", "--forward-agent"])
+        .output()?;
+    assert!(!explicit.status.success());
+    let stderr = String::from_utf8(explicit.stderr)?;
+    assert!(
+        stderr.contains("agent forwarding requires an agent mount"),
+        "{stderr}"
+    );
+
+    let settings = f.fixture.0.join("sshpod/config.yaml");
+    let original = fs::read_to_string(&settings)?;
+    fs::write(
+        &settings,
+        original.replace(
+            "  remote:\n    type: ssh",
+            "  remote:\n    forwardAgent: true\n    type: ssh",
+        ),
+    )?;
+    // Provider default warns and continues when the container has no agent mount.
+    let defaulted = f.pull()?;
+    assert!(
+        defaulted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&defaulted.stderr)
+    );
+    let warn = String::from_utf8(defaulted.stderr)?;
+    assert!(
+        warn.contains("Agent forwarding requires an agent mount"),
+        "{warn}"
+    );
+
+    // --no-forward-agent suppresses the provider default cleanly.
+    let opted_out = f
+        .fixture
+        .command("remote")
+        .env("CHECKOUT", &f.checkout)
+        .args(["pull", "demo", "--provider", "remote", "--no-forward-agent"])
+        .output()?;
+    assert!(
+        opted_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&opted_out.stderr)
+    );
+    assert!(
+        !String::from_utf8(opted_out.stderr)?.contains("Agent forwarding"),
+        "opt-out must not warn about agent forwarding"
+    );
+    Ok(())
+}

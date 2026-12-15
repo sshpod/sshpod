@@ -3,19 +3,28 @@
 use anyhow::{Context, Result, ensure};
 
 use super::{
+    agent::Policy,
     checkout_path, container, load_project,
     runtime_policy::{ApprovalCommand, RuntimeApproval},
     selection::Prompt,
 };
 use crate::{
     config::{AllowList, Store},
+    devcontainer::ContainerSource,
     podman,
-    provider::{Executor, validate_name, validate_network_git_source},
+    provider::{Executor, agent::Lease, validate_name, validate_network_git_source},
 };
 
-pub(crate) fn pull(store: &Store, workspace: &str, provider: Option<&str>) -> Result<()> {
+pub(crate) fn pull(
+    store: &Store,
+    workspace: &str,
+    provider: Option<&str>,
+    forward_agent: Option<bool>,
+) -> Result<()> {
     validate_name(workspace, "workspace")?;
-    let (_guards, settings, target) = super::guard_configured_target(store, workspace, provider)?;
+    let (_guards, settings, mut target) =
+        super::guard_configured_target(store, workspace, provider)?;
+    target.agent = Policy::resolve(&settings, &target.provider_name, forward_agent);
     ensure!(
         super::source::uses_checkout(&target.provider, &target.source),
         "sshpod pull requires a workspace cloned from a Git URL; run Git directly in the source checkout"
@@ -44,6 +53,20 @@ pub(crate) fn pull(store: &Store, workspace: &str, provider: Option<&str>) -> Re
         workspace,
         Prompt::Never,
     )?;
+    let compose_state = super::compose_state(&settings, workspace, &target.provider_name);
+    if let Some(state) = compose_state {
+        super::compose::verify_project(Some(&container), state)?;
+        if let Some(expected) = state.feature_image.as_deref() {
+            super::compose::verify_image(&executor, &container, expected)?;
+        }
+    }
+    let compose = target.is_compose
+        || container.compose_project.is_some()
+        || matches!(project.config().source, ContainerSource::Compose(_));
+    if compose {
+        target.agent =
+            super::compose::agent_policy(&executor, target.agent, compose_state, &container)?;
+    }
     let approval = RuntimeApproval::for_provider(
         &settings,
         store,
@@ -59,11 +82,9 @@ pub(crate) fn pull(store: &Store, workspace: &str, provider: Option<&str>) -> Re
         options
     };
     super::publish::check_running(&executor, &options, &container.id, workspace)?;
-    let source = project.root()?;
     // Pull updates the whole Git checkout, even when configuration is selected
     // from a subdirectory. A subdirectory-only mount cannot expose its .git.
     let destination = podman::checkout_mount(&executor, &container.id, checkout.as_str())?;
-    let config = project.config();
     let user = super::mapping::session_user(
         &project,
         &container,
@@ -71,26 +92,13 @@ pub(crate) fn pull(store: &Store, workspace: &str, provider: Option<&str>) -> Re
         workspace,
         &target.provider_name,
     )?;
-    let defaults = podman::container_image_defaults(&executor, &container)?;
-    let folder = match container.folder {
-        Some(folder) => folder,
-        None => super::substituted_workspace_folder(&executor, config, source, workspace)?,
-    };
-    let environment = super::resolved_remote_environment(
-        &executor,
-        &container.id,
-        &config.environment.remote,
-        &defaults.remote,
-        source,
-        &folder,
-        workspace,
-    )?;
+    let env = pull_environment(&executor, &container, &project, target.agent, workspace)?;
     podman::exec(
         &executor,
         &container.id,
         &destination,
         user.as_deref(),
-        &environment,
+        &env.environment,
         "/bin/sh",
         &[
             "-c".into(),
@@ -105,5 +113,51 @@ pub(crate) fn pull(store: &Store, workspace: &str, provider: Option<&str>) -> Re
             "update workspace {workspace:?} on provider {:?}",
             target.provider_name
         )
+    })
+}
+
+struct PullEnvironment {
+    environment: std::collections::BTreeMap<String, Option<String>>,
+    _lease: Option<Lease>,
+}
+
+fn pull_environment(
+    executor: &Executor,
+    container: &podman::ManagedContainer,
+    project: &super::Project,
+    policy: Policy,
+    workspace: &str,
+) -> Result<PullEnvironment> {
+    let source = project.root()?;
+    let config = project.config();
+    let generation = policy.generation(executor, container)?;
+    let defaults = podman::container_image_defaults(executor, container)?;
+    let folder = match container.folder.clone() {
+        Some(folder) => folder,
+        None => super::substituted_workspace_folder(executor, config, source, workspace)?,
+    };
+    let mut environment = super::resolved_remote_environment(
+        executor,
+        &container.id,
+        &config.environment.remote,
+        &defaults.remote,
+        source,
+        &folder,
+        workspace,
+    )?;
+    let lease = generation
+        .as_ref()
+        .map(|generation| Lease::start(executor, generation))
+        .transpose()?;
+    // Keep the lifetime writer close-on-exec: pull waits in the parent process,
+    // so the relay closes immediately if sshpod exits or receives a signal.
+    if let Some(lease) = &lease {
+        environment.insert("SSH_AUTH_SOCK".into(), Some(lease.socket.clone()));
+    } else {
+        environment.insert("SSH_AUTH_SOCK".into(), None);
+    }
+    Ok(PullEnvironment {
+        environment,
+        _lease: lease,
     })
 }

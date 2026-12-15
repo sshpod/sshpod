@@ -92,7 +92,11 @@ const EXAMPLES: &[(&str, &str)] = &[
         "sshpod status myproject --provider vm --output json"
     ),
     examples!("logs", "sshpod logs myproject --provider vm"),
-    examples!("pull", "sshpod pull myproject --provider vm"),
+    examples!(
+        "pull",
+        "sshpod pull myproject --provider vm",
+        "sshpod pull myproject --provider vm --forward-agent",
+    ),
     examples!("down", "sshpod down myproject --provider vm"),
     examples!(
         "customizations",

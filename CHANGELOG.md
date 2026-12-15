@@ -34,11 +34,16 @@ may be combined or rewritten as the prototype evolves.
   `sshpod delete` / `delete --purge`, and an advisory `Include` hint without
   modifying `~/.ssh/config`.
 
-- Forward the four workspace identity variables (`SSHPOD`,
-  `SSHPOD_WORKSPACE_ID`, `SSHPOD_WORKSPACE_UID`, `REMOTE_CONTAINERS`) through
-  native OpenSSH `--stdio` (`sshd -i`) via `-o SetEnv=...` so shells, prompt
-  tools, `direnv`, and Herdr sessions see the same workspace identity as
-  `sshpod ssh`.
+- Forward the workspace identity variables (`SSHPOD`, `SSHPOD_WORKSPACE_ID`,
+  `SSHPOD_WORKSPACE_UID`, `REMOTE_CONTAINERS`, and `SSHPOD_WORKSPACE_FOLDER`)
+  through native OpenSSH `--stdio` (`sshd -i`) via `-o SetEnv=...` so shells,
+  prompt tools, `direnv`, and Herdr sessions see the same workspace identity
+  and folder path as `sshpod ssh`.
+
+- Support `--forward-agent` and `--no-forward-agent` (plus the provider's
+  `forwardAgent: true` default) on `sshpod pull` so private SSH Git checkouts
+  can fast-forward inside the workspace container using the filtered agent
+  relay.
 
 ## [0.5.0] - 2026-12-15
 

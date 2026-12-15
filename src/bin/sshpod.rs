@@ -91,6 +91,11 @@ fn main() -> Result<()> {
             sshd_config.as_deref(),
             check,
         ),
+        Invocation::PullWithAgent {
+            workspace,
+            provider,
+            forward_agent,
+        } => cli::actions::pull::execute_with_agent(&workspace, provider.as_deref(), forward_agent),
     }
 }
 

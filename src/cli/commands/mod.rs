@@ -245,7 +245,7 @@ fn workspace_command(name: &'static str, about: &'static str, accepts_config: bo
         .about(about)
         .arg(workspace.required(true))
         .arg(provider_name());
-    let command = if matches!(name, "up" | "rebuild" | "ssh" | "exec") {
+    let command = if matches!(name, "up" | "rebuild" | "ssh" | "exec" | "pull") {
         command
             .arg(
                 Arg::new("forward-agent")
@@ -578,7 +578,7 @@ mod tests {
     fn agent_flags_conflict_and_never_reach_commands_without_agent_sessions() -> anyhow::Result<()>
     {
         use clap::error::ErrorKind;
-        for command in ["up", "rebuild", "ssh", "exec"] {
+        for command in ["up", "rebuild", "ssh", "exec", "pull"] {
             let mut arguments = vec![
                 "sshpod",
                 command,

@@ -375,38 +375,66 @@ fn stdio_forwards_safe_workspace_identity_markers_via_setenv() -> Result<()> {
     let state = f.0.join(".local/state/sshpod-sshd");
     fs::create_dir_all(&state)?;
     fs::write(state.join("ssh_host_ed25519_key"), b"placeholder-key")?;
+    let plain_dir = f.0.join("plain-folder");
+    fs::create_dir_all(&plain_dir)?;
     let output = succeeded(
         command(&f, "local", "ssh-proxy")
+            .current_dir(&plain_dir)
             .env("SSHPOD", "1")
             .env("SSHPOD_WORKSPACE_ID", "infra")
             .env("SSHPOD_WORKSPACE_UID", "deadbeef")
             .env("REMOTE_CONTAINERS", "true")
             .output()?,
     )?;
+    let expected_plain = format!(
+        "SetEnv=SSHPOD=1 SSHPOD_WORKSPACE_ID=infra SSHPOD_WORKSPACE_UID=deadbeef REMOTE_CONTAINERS=true SSHPOD_WORKSPACE_FOLDER={}",
+        plain_dir.display()
+    );
     let args: Vec<_> = std::str::from_utf8(&output)?.split('\0').collect();
     assert!(
-        args.windows(2).any(|pair| {
-            pair == [
-                "-o",
-                "SetEnv=SSHPOD=1 SSHPOD_WORKSPACE_ID=infra SSHPOD_WORKSPACE_UID=deadbeef REMOTE_CONTAINERS=true",
-            ]
-        }),
+        args.windows(2)
+            .any(|pair| pair == ["-o", expected_plain.as_str()]),
         "{args:?}"
     );
-    // Unsafe values with spaces/control chars must be dropped rather than injected.
+    // Unsafe identity values are dropped, and workspace folders with spaces are quoted.
+    let spaced_dir = f.0.join("work tree");
+    fs::create_dir_all(&spaced_dir)?;
     let hostile = succeeded(
         command(&f, "local", "ssh-proxy")
+            .current_dir(&spaced_dir)
             .env("SSHPOD", "1")
             .env("SSHPOD_WORKSPACE_ID", "bad value")
             .env_remove("SSHPOD_WORKSPACE_UID")
             .env("REMOTE_CONTAINERS", "true")
             .output()?,
     )?;
+    let expected_spaced = format!(
+        "SetEnv=SSHPOD=1 REMOTE_CONTAINERS=true \"SSHPOD_WORKSPACE_FOLDER={}\"",
+        spaced_dir.display()
+    );
     let args: Vec<_> = std::str::from_utf8(&hostile)?.split('\0').collect();
     assert!(
         args.windows(2)
-            .any(|pair| pair == ["-o", "SetEnv=SSHPOD=1 REMOTE_CONTAINERS=true"]),
+            .any(|pair| pair == ["-o", expected_spaced.as_str()]),
         "{args:?}"
     );
+    // Paths containing double quotes or backslashes are omitted for OpenSSH < 8.7 safety.
+    for tricky in ["has\"quote", "has\\slash"] {
+        let dir = f.0.join(tricky);
+        fs::create_dir_all(&dir)?;
+        let out = succeeded(
+            command(&f, "local", "ssh-proxy")
+                .current_dir(&dir)
+                .env("SSHPOD", "1")
+                .env("REMOTE_CONTAINERS", "true")
+                .output()?,
+        )?;
+        let args: Vec<_> = std::str::from_utf8(&out)?.split('\0').collect();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-o", "SetEnv=SSHPOD=1 REMOTE_CONTAINERS=true"]),
+            "{tricky}: {args:?}"
+        );
+    }
     Ok(())
 }

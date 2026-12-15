@@ -936,7 +936,7 @@ sshpod rebuild <workspace> [--provider <name>]
 sshpod delete <workspace> [--provider <name>] [--purge [--force]]
 sshpod status <workspace> [--secrets] [--provider <name>] [--output text|json]
 sshpod logs <workspace> [--provider <name>]
-sshpod pull <workspace> [--provider <name>]
+sshpod pull <workspace> [--provider <name>] [--forward-agent | --no-forward-agent]
 
 # Sessions
 sshpod secret map <workspace> <client-file> --to <container-file> [--provider <name>]

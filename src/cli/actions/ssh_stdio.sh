@@ -78,6 +78,23 @@ append_env SSHPOD "${SSHPOD:-}"
 append_env SSHPOD_WORKSPACE_ID "${SSHPOD_WORKSPACE_ID:-}"
 append_env SSHPOD_WORKSPACE_UID "${SSHPOD_WORKSPACE_UID:-}"
 append_env REMOTE_CONTAINERS "${REMOTE_CONTAINERS:-}"
+if [ -n "${SSHPOD:-}" ]; then
+    case ${PWD:-} in
+        /*)
+            # Omit paths with controls, double quotes, or backslashes so OpenSSH
+            # 7.8..8.6 and 8.7+ parse SetEnv identically without rejecting sshd -i.
+            case $PWD in
+                *[[:cntrl:]\"\\]*) ;;
+                *[[:space:]\'#\$%]*)
+                    set_env="${set_env:+$set_env }\"SSHPOD_WORKSPACE_FOLDER=$PWD\""
+                    ;;
+                *)
+                    set_env="${set_env:+$set_env }SSHPOD_WORKSPACE_FOLDER=$PWD"
+                    ;;
+            esac
+            ;;
+    esac
+fi
 
 set -- -i -f /dev/null \
     -o "HostKey=$key" \

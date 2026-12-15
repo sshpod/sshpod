@@ -2,10 +2,10 @@
 
 ## Client agent in workspace commands
 
-`sshpod ssh` and `sshpod exec` can use your client agent without an SSH server
+`sshpod ssh`, `sshpod exec`, and `sshpod pull` can use your client agent without an SSH server
 in the image. First create the workspace with `up --forward-agent`, or replace
 an existing container with `rebuild --forward-agent` (this discards its
-writable layer). Pass `--forward-agent` to a session or set `forwardAgent: true`
+writable layer). Pass `--forward-agent` to a session or `pull`, or set `forwardAgent: true`
 in the provider's user configuration. No repository key enables this feature.
 Use `--no-forward-agent` to override the provider default. A disabled session
 unsets `SSH_AUTH_SOCK` unless you supply it with `--env` or `--env-file`.

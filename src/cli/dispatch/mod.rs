@@ -99,6 +99,15 @@ pub enum Invocation {
         /// Use non-interactive provider SSH for a probe.
         check: bool,
     },
+    /// Fast-forward the managed Git checkout with an explicit SSH agent override.
+    PullWithAgent {
+        /// Logical workspace name.
+        workspace: String,
+        /// Optional provider target selection.
+        provider: Option<String>,
+        /// Explicit agent forwarding override.
+        forward_agent: Option<bool>,
+    },
 }
 
 /// Dispatch a command, including the OpenSSH stdio transport.
@@ -154,6 +163,11 @@ pub fn invocation(matches: &ArgMatches) -> Result<Invocation> {
             sshd_config: args.get_one::<String>("sshd-config").cloned(),
             check: args.get_flag("check"),
         }),
+        Some(("pull", args)) if agent_override(args).is_some() => Ok(Invocation::PullWithAgent {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            forward_agent: agent_override(args),
+        }),
         _ => handler(matches).map(Invocation::Action),
     }
 }
@@ -185,6 +199,9 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
         Some(("up", arguments)) => workspace_action(arguments, true),
         Some(("down", arguments)) => workspace_action(arguments, false),
         Some(("delete", args)) => delete_action(args),
+        Some(("pull", args)) if agent_override(args).is_some() => {
+            bail!("use invocation dispatch for pull agent forwarding overrides")
+        }
         Some(("pull", args)) => Ok(Action::Pull {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
@@ -642,6 +659,34 @@ mod tests {
                     .context("rebuild must reject invalid grants")?
                     .to_string(),
                 expected
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pull_agent_overrides_require_invocation_dispatch() -> anyhow::Result<()> {
+        let plain = commands::new().try_get_matches_from(["sshpod", "pull", "demo"])?;
+        assert_eq!(
+            handler(&plain)?,
+            Action::Pull {
+                workspace: "demo".to_owned(),
+                provider: None,
+            }
+        );
+        for (flag, expected) in [
+            ("--forward-agent", Some(true)),
+            ("--no-forward-agent", Some(false)),
+        ] {
+            let matches = commands::new().try_get_matches_from(["sshpod", "pull", "demo", flag])?;
+            assert!(handler(&matches).is_err(), "{flag}");
+            assert_eq!(
+                super::invocation(&matches)?,
+                super::Invocation::PullWithAgent {
+                    workspace: "demo".to_owned(),
+                    provider: None,
+                    forward_agent: expected,
+                }
             );
         }
         Ok(())
