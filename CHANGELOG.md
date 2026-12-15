@@ -4,7 +4,7 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
-## Unreleased
+## [0.6.0] - 2026-12-15
 
 - Default `sshpod ssh-config` and `sshpod ssh-proxy` to native OpenSSH `--stdio`
   (`sshd -i`) when `--port` is omitted (pre-1.0 CLI default change; pass
