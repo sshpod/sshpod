@@ -4,7 +4,7 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
-## Unreleased
+## [0.5.0] - 2026-12-15
 
 - Support native OpenSSH inetd (`sshd -i`) sessions via `--stdio` (and optional
   `--sshd-config <path>`) on `sshpod ssh-config` and `sshpod ssh-proxy`,
