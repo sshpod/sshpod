@@ -16,6 +16,53 @@ concurrency:
 jobs:
   test:
     uses: ./.github/workflows/test.yml
+  macos:
+    name: Test and build (macos-latest)
+    runs-on: macos-latest
+    # Combined macOS arm64 test + release build on one runner to avoid double
+    # macOS queue wait; Linux test and build workflows stay separate.
+    timeout-minutes: 35
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -D warnings
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and smoke-test the release binary
+        id: package
+        uses: ./.github/actions/build-binary
+        with:
+          target: aarch64-apple-darwin
+      - name: Install GNU utilities for the simulated Linux provider
+        run: |
+          brew install coreutils findutils gnu-sed gnu-tar
+          for formula in coreutils findutils gnu-sed gnu-tar; do
+            echo "$(brew --prefix "$formula")/libexec/gnubin" >> "$GITHUB_PATH"
+          done
+      - name: Run tests
+        run: cargo test --locked --all-features
+      - name: Archive binary
+        shell: bash
+        env:
+          PACKAGE_NAME: ${{ steps.package.outputs.name }}
+          PACKAGE_VERSION: ${{ steps.package.outputs.version }}
+          TARGET: aarch64-apple-darwin
+        run: |
+          set -euo pipefail
+          path="target/$TARGET/release/$PACKAGE_NAME"
+          mkdir -p dist
+          archive="$PACKAGE_NAME-$PACKAGE_VERSION-$TARGET"
+          mkdir "$archive"
+          cp "$path" README.md LICENSE "$archive/"
+          tar -czf "dist/$archive.tar.gz" "$archive"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.name }}-aarch64-apple-darwin
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
   security:
     uses: ./.github/workflows/security-audit.yml
   coverage:
@@ -27,7 +74,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [test, security, coverage, build]
+    needs: [test, macos, security, coverage, build]
     runs-on: ubuntu-latest
     steps:
       - name: Require successful tests, dependency checks, coverage, and builds

@@ -27,26 +27,14 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       - run: just release-tests
   test:
-    name: Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    # The integration suite alone takes over 12 minutes on hosted macOS runners.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 30 || 15 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    name: Test (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      - name: Install GNU utilities for the simulated Linux provider
-        if: runner.os == 'macOS'
-        run: |
-          brew install coreutils findutils gnu-sed gnu-tar
-          for formula in coreutils findutils gnu-sed gnu-tar; do
-            echo "$(brew --prefix "$formula")/libexec/gnubin" >> "$GITHUB_PATH"
-          done
       - run: cargo test --locked --all-features
   msrv:
     runs-on: ubuntu-latest
