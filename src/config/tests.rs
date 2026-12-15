@@ -992,3 +992,49 @@ fn rejects_hand_edited_workspace_subdirectories_before_provider_use() -> anyhow:
     parse_error("inline-subdir", &inline)?;
     Ok(())
 }
+
+#[test]
+fn managed_ssh_config_path_is_validated_and_round_trips() -> anyhow::Result<()> {
+    let temp = super::TempDir::new()?;
+    let path = temp.path().join("config.yaml");
+    Config::default().save_to(&path)?;
+    assert!(!std::fs::read_to_string(&path)?.contains("sshConfigPath"));
+    for valid in [
+        "/etc/sshpod/hosts",
+        "~/.ssh/config.d/workspaces",
+        "/path with spaces/hosts",
+    ] {
+        let config = Config {
+            ssh_config_path: Some(valid.to_owned()),
+            ..Config::default()
+        };
+        config.save_to(&path)?;
+        assert_eq!(
+            Config::load_from(&path)?.ssh_config_path.as_deref(),
+            Some(valid)
+        );
+    }
+    for invalid in [
+        "",
+        "relative",
+        "~user/hosts",
+        "~//",
+        "/path/",
+        "/path/.",
+        "/a/../hosts",
+        "~/../hosts",
+        "/bad\npath",
+        &format!("/{}", "é".repeat(512)),
+    ] {
+        let config = Config {
+            ssh_config_path: Some(invalid.to_owned()),
+            ..Config::default()
+        };
+        let error = config
+            .validate()
+            .err()
+            .context("accepted an invalid sshConfigPath")?;
+        assert!(error.to_string().contains("sshConfigPath"));
+    }
+    Ok(())
+}

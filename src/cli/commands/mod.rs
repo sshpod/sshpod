@@ -52,7 +52,15 @@ pub fn new() -> Command {
             .arg(recover())
             .arg(Arg::new("command").last(true).required(true).num_args(1..).value_name("COMMAND")
                 .help("Command and arguments to run inside the workspace, after --")))
-        .subcommand(openssh_transport(workspace_command("ssh-config", "Print an OpenSSH entry for an SSH server inside the workspace", false))
+        .subcommand(openssh_transport(workspace_command("ssh-config", "Manage an OpenSSH entry for an SSH server inside the workspace", false))
+            .arg(Arg::new("stdout").long("stdout").action(ArgAction::SetTrue).conflicts_with("file")
+                .help("Print the raw Host entry to stdout"))
+            .arg(Arg::new("file").long("file").value_name("PATH")
+                .value_parser(clap::value_parser!(std::path::PathBuf))
+                .help("Use this managed SSH config file (default: sshConfigPath or ~/.ssh/sshpod)"))
+            .arg(Arg::new("remove").long("remove").action(ArgAction::SetTrue)
+                .conflicts_with_all(["stdout", "check", "authorize-agent", "authorize-key", "port", "stdio", "sshd-config", "user", "forward-agent"])
+                .help("Remove this workspace and provider's Host entry"))
             .arg(Arg::new("check").long("check").action(ArgAction::SetTrue).help("Check for an SSH banner and detect the workspace login user if omitted"))
             .arg(Arg::new("forward-agent").long("forward-agent").action(ArgAction::SetTrue).help("Allow the workspace SSH session to use the client agent"))
             .arg(Arg::new("user").long("user").value_name("USER").help("OpenSSH login user inside the workspace"))
@@ -374,6 +382,40 @@ mod tests {
     #[test]
     fn command_definition_is_valid() {
         new().debug_assert();
+    }
+
+    #[test]
+    fn managed_ssh_config_modes_enforce_conflicts() -> anyhow::Result<()> {
+        let parse = |extra: &[&str]| {
+            new().try_get_matches_from(
+                ["sshpod", "ssh-config", "demo"]
+                    .into_iter()
+                    .chain(extra.iter().copied()),
+            )
+        };
+        parse(&["--remove", "--file", "relative", "--provider", "provider"])?;
+        for conflicts in [
+            &["--stdout", "--file", "hosts"][..],
+            &["--remove", "--stdout"],
+            &["--remove", "--check"],
+            &["--remove", "--authorize-agent"],
+            &["--remove", "--authorize-key", "key.pub"],
+            &["--remove", "--port", "22"],
+            &["--remove", "--stdio"],
+            &["--remove", "--sshd-config", "/etc/ssh/sshd_config"],
+            &["--remove", "--user", "developer"],
+            &["--remove", "--forward-agent"],
+        ] {
+            let error = parse(conflicts)
+                .err()
+                .context("accepted conflicting flags")?;
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{conflicts:?}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

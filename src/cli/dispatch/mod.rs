@@ -56,6 +56,38 @@ pub enum Invocation {
         /// Read public keys from these client files.
         authorize_keys: Vec<PathBuf>,
     },
+    /// Upsert an entry in the managed file.
+    SshConfigWrite {
+        /// Logical workspace name.
+        workspace: String,
+        /// Optional provider target selection.
+        provider: Option<String>,
+        /// Managed file override.
+        file: Option<PathBuf>,
+        /// Loopback port, or stdio when omitted.
+        port: Option<u16>,
+        /// Optional absolute container path to `sshd_config`.
+        sshd_config: Option<String>,
+        /// OpenSSH login user.
+        user: Option<String>,
+        /// Enable OpenSSH client agent forwarding.
+        forward_agent: bool,
+        /// Verify the relay before writing.
+        check: bool,
+        /// Read public keys from the client agent.
+        authorize_agent: bool,
+        /// Read public keys from these client files.
+        authorize_keys: Vec<PathBuf>,
+    },
+    /// Remove an entry from the managed file.
+    SshConfigRemove {
+        /// Logical workspace name.
+        workspace: String,
+        /// Optional provider target selection.
+        provider: Option<String>,
+        /// Managed file override.
+        file: Option<PathBuf>,
+    },
     /// Connect an OpenSSH client directly to an inetd-mode server.
     SshProxyStdio {
         /// Logical workspace name.
@@ -76,6 +108,25 @@ pub enum Invocation {
 /// Returns an error if the parsed arguments cannot be dispatched.
 pub fn invocation(matches: &ArgMatches) -> Result<Invocation> {
     match matches.subcommand() {
+        Some(("ssh-config", args)) if args.get_flag("remove") => Ok(Invocation::SshConfigRemove {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            file: args.get_one::<PathBuf>("file").cloned(),
+        }),
+        Some(("ssh-config", args)) if !args.get_flag("stdout") => Ok(Invocation::SshConfigWrite {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            file: args.get_one::<PathBuf>("file").cloned(),
+            port: args.get_one::<u16>("port").copied(),
+            sshd_config: args.get_one::<String>("sshd-config").cloned(),
+            user: args.get_one::<String>("user").cloned(),
+            forward_agent: args.get_flag("forward-agent"),
+            check: args.get_flag("check"),
+            authorize_agent: args.get_flag("authorize-agent"),
+            authorize_keys: args
+                .get_many::<PathBuf>("authorize-key")
+                .map_or_else(Vec::new, |paths| paths.cloned().collect()),
+        }),
         Some(("ssh-config", args)) if authorizes_keys(args) => Ok(Invocation::SshConfigAuthorize {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),

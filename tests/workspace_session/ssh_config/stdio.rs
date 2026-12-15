@@ -32,7 +32,14 @@ fn command(f: &Fixture, provider: &str, action: &str) -> Command {
     let mut command = f.command(provider);
     command
         .args([action, "demo", "--provider", provider])
-        .env_remove("XDG_STATE_HOME");
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("SSHPOD")
+        .env_remove("SSHPOD_WORKSPACE_ID")
+        .env_remove("SSHPOD_WORKSPACE_UID")
+        .env_remove("REMOTE_CONTAINERS");
+    if action == "ssh-config" {
+        command.arg("--stdout");
+    }
     command
 }
 
@@ -358,5 +365,48 @@ fn stdio_refuses_symlink_state_and_keys_without_touching_the_target() -> Result<
         }
         fs::remove_file(&key)?;
     }
+    Ok(())
+}
+
+#[test]
+fn stdio_forwards_safe_workspace_identity_markers_via_setenv() -> Result<()> {
+    let f = fixture()?;
+    script(&f.0.join("sshd"), "#!/bin/sh\nprintf '%s\\0' \"$@\"\n")?;
+    let state = f.0.join(".local/state/sshpod-sshd");
+    fs::create_dir_all(&state)?;
+    fs::write(state.join("ssh_host_ed25519_key"), b"placeholder-key")?;
+    let output = succeeded(
+        command(&f, "local", "ssh-proxy")
+            .env("SSHPOD", "1")
+            .env("SSHPOD_WORKSPACE_ID", "infra")
+            .env("SSHPOD_WORKSPACE_UID", "deadbeef")
+            .env("REMOTE_CONTAINERS", "true")
+            .output()?,
+    )?;
+    let args: Vec<_> = std::str::from_utf8(&output)?.split('\0').collect();
+    assert!(
+        args.windows(2).any(|pair| {
+            pair == [
+                "-o",
+                "SetEnv=SSHPOD=1 SSHPOD_WORKSPACE_ID=infra SSHPOD_WORKSPACE_UID=deadbeef REMOTE_CONTAINERS=true",
+            ]
+        }),
+        "{args:?}"
+    );
+    // Unsafe values with spaces/control chars must be dropped rather than injected.
+    let hostile = succeeded(
+        command(&f, "local", "ssh-proxy")
+            .env("SSHPOD", "1")
+            .env("SSHPOD_WORKSPACE_ID", "bad value")
+            .env_remove("SSHPOD_WORKSPACE_UID")
+            .env("REMOTE_CONTAINERS", "true")
+            .output()?,
+    )?;
+    let args: Vec<_> = std::str::from_utf8(&hostile)?.split('\0').collect();
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["-o", "SetEnv=SSHPOD=1 REMOTE_CONTAINERS=true"]),
+        "{args:?}"
+    );
     Ok(())
 }

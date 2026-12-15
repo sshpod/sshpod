@@ -330,7 +330,7 @@ fn compose_named_network_keeps_ssh_relay_access() -> Result<()> {
             &f,
             provider,
             "ssh-config",
-            &["--port", "22", "--check"],
+            &["--stdout", "--port", "22", "--check"],
         )?)?;
         assert!(output.contains("ProxyCommand"));
     }

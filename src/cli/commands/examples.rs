@@ -59,9 +59,11 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     examples!(
         "ssh-config",
-        "sshpod ssh-config myproject --provider vm --check >> ~/.ssh/config",
+        "sshpod ssh-config myproject --provider vm --check",
         "sshpod ssh-config myproject --provider vm --authorize-key ~/.ssh/id_ed25519.pub --check",
-        "sshpod ssh-config myproject --provider vm --port 2222 --user developer --forward-agent",
+        "sshpod ssh-config myproject --provider vm --port 2222 --user developer --forward-agent --stdout",
+        "sshpod ssh-config myproject --provider vm --file ~/.ssh/config.d/sshpod",
+        "sshpod ssh-config myproject --provider vm --remove",
     ),
     examples!(
         "delete",
@@ -175,9 +177,8 @@ mod tests {
                     continue;
                 }
                 assert!(line.starts_with(&format!("sshpod {name} ")), "{line}");
-                let command = line.strip_suffix(" >> ~/.ssh/config").unwrap_or(line);
                 new()
-                    .try_get_matches_from(shell_words(command))
+                    .try_get_matches_from(shell_words(line))
                     .with_context(|| format!("invalid example: {line}"))?;
             }
         }

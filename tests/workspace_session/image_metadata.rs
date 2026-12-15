@@ -297,7 +297,7 @@ fn relays_use_the_recorded_user_until_the_project_overrides_it() -> Result<()> {
             match action {
                 "forward" => connect_forward(&mut cmd)?,
                 "ssh-config" => {
-                    success(cmd.args(["--port", "22", "--check", "--user", user]))?;
+                    success(cmd.args(["--stdout", "--port", "22", "--check", "--user", user]))?;
                 }
                 _ => {
                     success(cmd.args(["--port", "22"]))?;

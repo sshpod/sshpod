@@ -25,6 +25,8 @@ pub(crate) struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) default_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ssh_config_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dotfiles: Option<Dotfiles>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) providers: BTreeMap<String, ProviderConfig>,
@@ -501,6 +503,17 @@ impl Config {
             provider.transport.validate(name)?;
         }
         self.default_provider()?;
+        if let Some(path) = &self.ssh_config_path {
+            ensure!(
+                path.len() <= 1024
+                    && (path.starts_with('/') || path.starts_with("~/"))
+                    && !path.chars().any(char::is_control)
+                    && !path.ends_with('/')
+                    && !path.ends_with("/.")
+                    && !path.split('/').any(|part| part == ".."),
+                "sshConfigPath must name an absolute or ~/ file path of at most 1024 bytes, without control characters or .. components"
+            );
+        }
         ensure!(
             self.retained_compose_projects
                 .iter()

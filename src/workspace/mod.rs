@@ -715,8 +715,16 @@ pub(crate) fn connection_provider(
     workspace: &str,
     provider: Option<&str>,
 ) -> Result<String> {
+    configured_connection_provider(&store.load()?, workspace, provider)
+}
+
+pub(crate) fn configured_connection_provider(
+    config: &Config,
+    workspace: &str,
+    provider: Option<&str>,
+) -> Result<String> {
     validate_name(workspace, "workspace")?;
-    Ok(resolve_configured_target(&store.load()?, workspace, provider)?.provider_name)
+    Ok(resolve_configured_target(config, workspace, provider)?.provider_name)
 }
 
 fn resolve_configured_target(

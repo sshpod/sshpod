@@ -67,7 +67,19 @@ case $key in
         key="\"$escaped\""
         ;;
 esac
-exec "$sshd" -i -f /dev/null \
+set_env=
+append_env() {
+    case $2 in
+        ''|*[!A-Za-z0-9._:/@-]*) return 0 ;;
+    esac
+    set_env="${set_env:+$set_env }$1=$2"
+}
+append_env SSHPOD "${SSHPOD:-}"
+append_env SSHPOD_WORKSPACE_ID "${SSHPOD_WORKSPACE_ID:-}"
+append_env SSHPOD_WORKSPACE_UID "${SSHPOD_WORKSPACE_UID:-}"
+append_env REMOTE_CONTAINERS "${REMOTE_CONTAINERS:-}"
+
+set -- -i -f /dev/null \
     -o "HostKey=$key" \
     -o AuthorizedKeysFile=.ssh/authorized_keys \
     -o PasswordAuthentication=no \
@@ -78,3 +90,7 @@ exec "$sshd" -i -f /dev/null \
     -o StrictModes=yes \
     -o AllowAgentForwarding=yes \
     -o 'Subsystem=sftp internal-sftp'
+if [ -n "$set_env" ]; then
+    set -- "$@" -o "SetEnv=$set_env"
+fi
+exec "$sshd" "$@"

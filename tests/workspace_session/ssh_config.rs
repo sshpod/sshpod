@@ -9,6 +9,9 @@ use super::{Fixture, script};
 #[path = "ssh_config/authorize.rs"]
 mod authorize;
 
+#[path = "ssh_config/managed.rs"]
+mod managed;
+
 #[path = "ssh_config/stdio.rs"]
 mod stdio;
 
@@ -37,6 +40,7 @@ fn stalling_inspection(provider: &str) -> Result<()> {
         .command(provider)
         .args([
             "ssh-config",
+            "--stdout",
             "demo",
             "--provider",
             provider,
@@ -73,6 +77,7 @@ fn prints_a_host_entry_and_relays_only_to_container_loopback() -> Result<()> {
         .command("remote")
         .args([
             "ssh-config",
+            "--stdout",
             "demo",
             "--provider",
             "remote",
@@ -109,6 +114,7 @@ fn prints_a_host_entry_and_relays_only_to_container_loopback() -> Result<()> {
         .command("remote")
         .args([
             "ssh-config",
+            "--stdout",
             "demo",
             "--provider",
             "remote",
@@ -140,7 +146,15 @@ fn prints_a_host_entry_and_relays_only_to_container_loopback() -> Result<()> {
     );
     assert!(
         !f.command("remote")
-            .args(["ssh-config", "demo", "--provider", "remote", "--port", "0"])
+            .args([
+                "ssh-config",
+                "--stdout",
+                "demo",
+                "--provider",
+                "remote",
+                "--port",
+                "0"
+            ])
             .output()?
             .status
             .success()
@@ -169,7 +183,7 @@ workspaces:
     let alias = |workspace, provider| -> Result<String> {
         let result = f
             .command("remote")
-            .args(["ssh-config", workspace, "--provider", provider])
+            .args(["ssh-config", "--stdout", workspace, "--provider", provider])
             .output()?;
         assert!(result.status.success());
         let text = String::from_utf8(result.stdout)?;
@@ -192,6 +206,7 @@ fn checks_the_relay_for_an_ssh_banner_before_printing_the_entry() -> Result<()> 
         f.command("remote")
             .args([
                 "ssh-config",
+                "--stdout",
                 "demo",
                 "--provider",
                 "remote",
@@ -227,7 +242,14 @@ fn check_reports_missing_containers_and_unreachable_providers() -> Result<()> {
         let missing = f
             .command(provider)
             .env("STATE", "missing")
-            .args(["ssh-config", "demo", "--provider", provider, "--check"])
+            .args([
+                "ssh-config",
+                "--stdout",
+                "demo",
+                "--provider",
+                provider,
+                "--check",
+            ])
             .output()?;
         assert!(!missing.status.success());
         assert_eq!(missing.stdout, [] as [u8; 0]);
@@ -240,7 +262,14 @@ fn check_reports_missing_containers_and_unreachable_providers() -> Result<()> {
     script(&f.0.join("ssh"), "#!/bin/sh\nexit 255\n")?;
     let unreachable = f
         .command("remote")
-        .args(["ssh-config", "demo", "--provider", "remote", "--check"])
+        .args([
+            "ssh-config",
+            "--stdout",
+            "demo",
+            "--provider",
+            "remote",
+            "--check",
+        ])
         .output()?;
     assert!(!unreachable.status.success());
     assert_eq!(unreachable.stdout, [] as [u8; 0]);
@@ -279,6 +308,7 @@ fn check_bounds_and_escapes_only_the_first_child_error_line() -> Result<()> {
             )
             .args([
                 "ssh-config",
+                "--stdout",
                 "demo",
                 "--provider",
                 "local",
@@ -364,7 +394,7 @@ fn observed_shared_network_blocks_every_ssh_relay_port_before_probe_or_exec() ->
         let configured = f
             .command(provider)
             .env("RUNTIME_RESULT", r#"{"NetworkMode":"host"}"#)
-            .args(["ssh-config", "demo", "--provider", provider])
+            .args(["ssh-config", "--stdout", "demo", "--provider", provider])
             .output()?;
         assert!(configured.status.success());
         // Exec sessions remain usable without opening any TCP relay.

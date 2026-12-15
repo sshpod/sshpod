@@ -114,6 +114,7 @@ fn isolated_and_named_networks_allow_relays_despite_changed_host_configuration()
                 .env("RUNTIME_RESULT", json!({"NetworkMode":mode}).to_string())
                 .args([
                     "ssh-config",
+                    "--stdout",
                     "demo",
                     "--provider",
                     provider,

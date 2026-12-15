@@ -24,6 +24,22 @@ may be combined or rewritten as the prototype evolves.
   restrictions, refusing symlinks, and keeping stdout restricted to the
   generated `Host` block.
 
+- Manage workspace OpenSSH entries in a dedicated file (`~/.ssh/sshpod` by
+  default, configurable via `sshConfigPath` in `config.yaml` or `--file <PATH>`,
+  e.g. `~/.ssh/config.d/sshpod`) using `# sshpod Start <alias>` /
+  `# sshpod End <alias>` blocks with directory-inode `flock`, symlink refusal,
+  atomic `0600` writes, and real OpenSSH host-key verification preserved.
+  Added `--stdout` (print raw `Host` entry without writing) and `--remove`
+  (delete one managed block), automatic best-effort block cleanup on
+  `sshpod delete` / `delete --purge`, and an advisory `Include` hint without
+  modifying `~/.ssh/config`.
+
+- Forward the four workspace identity variables (`SSHPOD`,
+  `SSHPOD_WORKSPACE_ID`, `SSHPOD_WORKSPACE_UID`, `REMOTE_CONTAINERS`) through
+  native OpenSSH `--stdio` (`sshd -i`) via `-o SetEnv=...` so shells, prompt
+  tools, `direnv`, and Herdr sessions see the same workspace identity as
+  `sshpod ssh`.
+
 ## [0.5.0] - 2026-12-15
 
 - Support native OpenSSH inetd (`sshd -i`) sessions via `--stdio` (and optional

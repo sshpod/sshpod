@@ -170,6 +170,7 @@ fn ssh_transport_never_probes_the_agent_or_starts_an_agent_lease() -> Result<()>
         &["ssh-proxy", "demo", "--provider", "local", "--port", "22"][..],
         &[
             "ssh-config",
+            "--stdout",
             "demo",
             "--provider",
             "local",

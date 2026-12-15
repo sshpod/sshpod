@@ -1,4 +1,6 @@
-//! Print a host entry and relay a standard OpenSSH session to a workspace.
+//! Manage a host entry and relay a standard OpenSSH session to a workspace.
+
+mod managed;
 
 use std::{
     fs,
@@ -89,14 +91,19 @@ pub fn execute_checked(
     forward_agent: bool,
     check: bool,
 ) -> Result<()> {
-    print_entry(
+    execute_entry(
         workspace,
         provider,
-        Transport::Loopback(port),
-        user,
-        forward_agent,
-        check,
-        None,
+        &AuthorizationOptions {
+            port: Some(port),
+            sshd_config: None,
+            user,
+            forward_agent,
+            check,
+            agent: false,
+            files: &[],
+        },
+        EntryDestination::Stdout,
     )
 }
 
@@ -114,18 +121,23 @@ pub fn execute_stdio_checked(
     forward_agent: bool,
     check: bool,
 ) -> Result<()> {
-    print_entry(
+    execute_entry(
         workspace,
         provider,
-        Transport::Stdio(sshd_config),
-        user,
-        forward_agent,
-        check,
-        None,
+        &AuthorizationOptions {
+            port: None,
+            sshd_config,
+            user,
+            forward_agent,
+            check,
+            agent: false,
+            files: &[],
+        },
+        EntryDestination::Stdout,
     )
 }
 
-/// Options for generating an OpenSSH entry and authorizing client keys.
+/// Options for generating an OpenSSH entry with optional client key authorization.
 pub struct AuthorizationOptions<'a> {
     /// Loopback port, or stdio when omitted.
     pub port: Option<u16>,
@@ -158,30 +170,99 @@ pub fn execute_authorized(
         options.port.is_none() || options.sshd_config.is_none(),
         "--sshd-config conflicts with --port"
     );
-    let transport = options
-        .port
-        .map_or(Transport::Stdio(options.sshd_config), Transport::Loopback);
-    let keys = super::ssh_authorize::collect(options.agent, options.files)?;
-    print_entry(
+    ensure!(
+        options.agent || !options.files.is_empty(),
+        "no public keys found; load a key into the local SSH agent or pass a populated --authorize-key file"
+    );
+    execute_entry(workspace, provider, options, EntryDestination::Stdout)
+}
+
+/// Upsert an OpenSSH entry in the selected managed file.
+///
+/// # Errors
+///
+/// Returns an error if the entry cannot be generated or the managed file cannot be updated safely.
+pub fn execute_managed(
+    workspace: &str,
+    provider: Option<&str>,
+    options: &AuthorizationOptions<'_>,
+    file: Option<&Path>,
+) -> Result<()> {
+    execute_entry(
         workspace,
         provider,
-        transport,
-        options.user,
-        options.forward_agent,
-        options.check,
-        Some(keys.as_bytes()),
+        options,
+        EntryDestination::Managed(file),
     )
 }
 
-fn print_entry(
+/// Remove the selected target's entry from the managed file, if present.
+///
+/// An explicit provider also permits cleanup after the workspace binding was deleted.
+///
+/// # Errors
+///
+/// Returns an error if the target cannot be selected or the managed file cannot be updated safely.
+pub fn remove_managed(workspace: &str, provider: Option<&str>, file: Option<&Path>) -> Result<()> {
+    validate_name(workspace, "workspace")?;
+    let config = Store::discover()?.load()?;
+    let provider = if let Some(provider) = provider {
+        validate_name(provider, "provider")?;
+        provider.to_owned()
+    } else {
+        workspace::configured_connection_provider(&config, workspace, None)?
+    };
+    let alias = host_alias(workspace, &provider);
+    let destination = managed::Destination::resolve(file, config.ssh_config_path.as_deref())?;
+    let report = if destination.update(&alias, None)? {
+        "Removed"
+    } else {
+        "No entry to remove for"
+    };
+    writeln!(
+        io::stdout().lock(),
+        "{report} OpenSSH host {alias:?} in {}",
+        destination.path().display()
+    )?;
+    Ok(())
+}
+
+pub(super) fn cleanup_managed(store: &Store, workspace: &str, provider: &str) {
+    let alias = host_alias(workspace, provider);
+    let cleanup = || -> Result<()> {
+        let config = store.load()?;
+        managed::Destination::resolve(None, config.ssh_config_path.as_deref())?
+            .update(&alias, None)?;
+        Ok(())
+    };
+    if let Err(error) = cleanup() {
+        // After a successful delete, even delivering the warning is best effort.
+        let _warning = writeln!(
+            io::stderr().lock(),
+            "Warning: could not remove OpenSSH host {alias:?}: {error:#}"
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+enum EntryDestination<'a> {
+    Stdout,
+    Managed(Option<&'a Path>),
+}
+
+fn execute_entry(
     workspace: &str,
     provider: Option<&str>,
-    transport: Transport<'_>,
-    user: Option<&str>,
-    forward_agent: bool,
-    check: bool,
-    keys: Option<&[u8]>,
+    options: &AuthorizationOptions<'_>,
+    destination: EntryDestination<'_>,
 ) -> Result<()> {
+    ensure!(
+        options.port.is_none() || options.sshd_config.is_none(),
+        "--sshd-config conflicts with --port"
+    );
+    let transport = options
+        .port
+        .map_or(Transport::Stdio(options.sshd_config), Transport::Loopback);
     match transport {
         Transport::Loopback(port) => {
             ensure!(port != 0, "SSH server port must be between 1 and 65535");
@@ -189,11 +270,30 @@ fn print_entry(
         Transport::Stdio(Some(path)) => validate_sshd_config(path)?,
         Transport::Stdio(None) => {}
     }
+    let AuthorizationOptions {
+        user,
+        forward_agent,
+        check,
+        ..
+    } = *options;
     if let Some(user) = user {
         validate_name(user, "SSH user")?;
     }
     let store = Store::discover()?;
-    let provider = workspace::connection_provider(&store, workspace, provider)?;
+    let config = store.load()?;
+    let provider = workspace::configured_connection_provider(&config, workspace, provider)?;
+    let destination = match destination {
+        EntryDestination::Stdout => None,
+        EntryDestination::Managed(file) => Some(managed::Destination::resolve(
+            file,
+            config.ssh_config_path.as_deref(),
+        )?),
+    };
+    let keys = if options.agent || !options.files.is_empty() {
+        Some(super::ssh_authorize::collect(options.agent, options.files)?)
+    } else {
+        None
+    };
     let executable = executable_path()?;
     let path = executable
         .to_str()
@@ -214,7 +314,7 @@ fn print_entry(
             OpenSshSetup {
                 check,
                 detect_user,
-                authorization: keys.map(|keys| (AUTHORIZE, keys)),
+                authorization: keys.as_ref().map(|keys| (AUTHORIZE, keys.as_bytes())),
             },
         );
         if keys.is_some() {
@@ -230,15 +330,42 @@ fn print_entry(
     } else {
         None
     };
-    let user = user.or(detected.as_deref());
-    let quoted = quote_proxy_argument(path);
-    let mut out = io::stdout().lock();
-    writeln!(
-        out,
-        "Host {}.{}.sshpod",
-        alias_component(workspace),
-        alias_component(&provider)
+    let alias = host_alias(workspace, &provider);
+    let entry = render_entry(
+        &alias,
+        path,
+        workspace,
+        &provider,
+        transport,
+        user.or(detected.as_deref()),
+        forward_agent,
     )?;
+    if let Some(destination) = destination {
+        destination.update(&alias, Some(&entry))?;
+        writeln!(
+            io::stdout().lock(),
+            "Wrote OpenSSH host {alias:?} to {}",
+            destination.path().display()
+        )?;
+        destination.hint(&alias);
+    } else {
+        io::stdout().lock().write_all(&entry)?;
+    }
+    Ok(())
+}
+
+fn render_entry(
+    alias: &str,
+    executable: &str,
+    workspace: &str,
+    provider: &str,
+    transport: Transport<'_>,
+    user: Option<&str>,
+    forward_agent: bool,
+) -> io::Result<Vec<u8>> {
+    let quoted = quote_proxy_argument(executable);
+    let mut out = Vec::new();
+    writeln!(out, "Host {alias}")?;
     writeln!(
         out,
         "  ForwardAgent {}",
@@ -262,7 +389,7 @@ fn print_entry(
         }
     }
     writeln!(out)?;
-    Ok(())
+    Ok(out)
 }
 
 fn check_banner(
@@ -371,6 +498,14 @@ fn executable_path() -> Result<PathBuf> {
 fn quote_proxy_argument(path: &str) -> String {
     // Protect the shell argument and OpenSSH's percent-token expansion independently.
     format!("'{}'", path.replace('%', "%%").replace('\'', "'\\''"))
+}
+
+fn host_alias(workspace: &str, provider: &str) -> String {
+    format!(
+        "{}.{}.sshpod",
+        alias_component(workspace),
+        alias_component(provider)
+    )
 }
 
 fn alias_component(name: &str) -> String {

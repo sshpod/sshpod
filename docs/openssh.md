@@ -123,12 +123,44 @@ sshpod ssh-config demo --provider vm --port 2222 --user developer --check
 
 ### Use the host entry
 
-Place the printed `Host` entry in the OpenSSH configuration used by your client.
+By default, `sshpod ssh-config` writes the workspace and provider's `Host`
+entry to `~/.ssh/sshpod`. Re-running it replaces that entry in place. Add
+this line near the top of `~/.ssh/config` once.
+
+```sshconfig
+Include ~/.ssh/sshpod
+```
+
+sshpod leaves `~/.ssh/config` untouched and prints an Include hint when it
+cannot find a matching active directive there. New directories use mode
+`0700`, and sshpod replaces the managed file atomically with mode `0600`.
+Keep the destination in a trusted directory. sshpod refuses symlinks at the
+file, its immediate parent, and within `~/.ssh`.
+
+If your client config already has `Include ~/.ssh/config.d/*`, set a
+top-level default in `~/.config/sshpod/config.yaml` (or
+`$XDG_CONFIG_HOME/sshpod/config.yaml`).
+
+```yaml
+sshConfigPath: ~/.ssh/config.d/sshpod
+```
+
+Use an absolute path or a path starting with `~/` in YAML. An explicit
+`--file PATH` takes precedence and also accepts paths relative to the current
+directory. Use `--stdout` to get a raw `Host` entry for scripts.
+
+Run `sshpod ssh-config demo --provider vm --remove` to remove the entry
+without deleting the workspace. Both `sshpod delete` and
+`sshpod delete --purge` also try to clean up the configured or default file.
+For entries written to a separate `--file` destination, pass that path with
+`--remove`. Specify the provider if the workspace binding has already been
+deleted.
+
 The entry uses the absolute binary path, so your editor can connect even when
 its PATH differs from your shell's. Regenerate the entry if you move the
 binary or an upgrade removes the referenced executable. The optional `--check`
 verifies that the running workspace's SSH connection receives an identification line
-before printing the entry. The banner probe allows 30 seconds and uses SSH
+before generating the entry. The banner probe allows 30 seconds and uses SSH
 BatchMode on remote providers. With `--check`, sshpod also tries to resolve
 the workspace session username when `--user` is omitted. If the lookup fails,
 the entry leaves `User` unset and OpenSSH uses its configured login name.
@@ -141,7 +173,7 @@ Use `--authorize-key PATH` for a local OpenSSH public-key file, or
 `--authorize-agent` for all public keys listed by the local SSH agent. You can
 repeat `--authorize-key` and combine the two flags. sshpod validates the keys
 on the client and installs them as the workspace session user in
-`$HOME/.ssh/authorized_keys`. An explicit `--user` sets the printed login
+`$HOME/.ssh/authorized_keys`. An explicit `--user` sets the login
 name. Configure that user's keys separately if it differs from the session user.
 If your server uses a custom `AuthorizedKeysFile`, configure that file in
 the workspace.
@@ -151,21 +183,21 @@ directory and file permissions to 0700 and 0600, and refuses symlinks at
 `~/.ssh` or `~/.ssh/authorized_keys`. Keep the home directory and its
 parents under trusted control. Authorization works on local and SSH
 providers. Add `--check` to verify the server before installation and use
-BatchMode for the provider. Only the Host entry is written to stdout.
+BatchMode for the provider.
 
 ```sh
-sshpod ssh-config demo --provider vm --authorize-agent --check >> ~/.ssh/config
+sshpod ssh-config demo --provider vm --authorize-agent --check
 ```
 
 ### Connect
 
-Connect using the printed host entry.
+Connect using the alias shown in the confirmation.
 
 ```sh
 ssh demo.vm.sshpod
 ```
 
-Use the alias exactly as printed in the `Host` line. Regenerate entries for
+Use the alias exactly as shown in the confirmation. Regenerate entries for
 targets with dots or underscores in their names. Use the same alias in your editor. OpenSSH performs authentication and host-key
 verification with your regular client settings. This connection requires a
 running workspace.

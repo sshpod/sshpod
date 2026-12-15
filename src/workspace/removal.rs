@@ -210,10 +210,11 @@ pub(crate) fn delete_with_purge(
     provider: Option<&str>,
     force: bool,
     confirm: impl Fn(&str, &str, &str) -> Result<()>,
-) -> Result<String> {
+) -> Result<(String, Option<String>)> {
     let Some((_guards, config, target)) = select(store, workspace, provider)? else {
-        return Ok(format!(
-            "workspace {workspace:?}: already absent (target not configured)"
+        return Ok((
+            format!("workspace {workspace:?}: already absent (target not configured)"),
+            provider.map(str::to_owned),
         ));
     };
     let provider = &target.provider_name;
@@ -303,7 +304,10 @@ pub(crate) fn delete_with_purge(
     commit_removal(store, workspace, provider, retention, Delete::Purge).with_context(|| {
         format!("{report}\nbinding removal failed; retry sshpod delete {workspace} --provider {provider} --purge")
     })?;
-    Ok(format!("{report}\nbinding: removed"))
+    Ok((
+        format!("{report}\nbinding: removed"),
+        Some(target.provider_name),
+    ))
 }
 
 /// Report the project teardown, whatever the state of the selected service.

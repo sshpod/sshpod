@@ -79,7 +79,7 @@ case "$1 $2" in"#,
 fn config(f: &Fixture, provider: &str) -> Command {
     let mut command = f.command(provider);
     command
-        .args(["ssh-config", "demo", "--provider", provider])
+        .args(["ssh-config", "--stdout", "demo", "--provider", provider])
         .env_remove("XDG_STATE_HOME");
     command
 }

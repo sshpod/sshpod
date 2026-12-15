@@ -12,9 +12,11 @@ use crate::{config::Store, progress, workspace};
 ///
 /// Returns an error if the target cannot be inspected, removed, or forgotten.
 pub fn execute(name: &str, provider: Option<&str>) -> Result<()> {
+    let store = Store::discover()?;
     let selected = progress::timed("Deleting", name, || {
-        workspace::delete(&Store::discover()?, name, provider)
+        workspace::delete(&store, name, provider)
     })?;
+    super::ssh_config::cleanup_managed(&store, name, &selected);
     print_result(format_args!(
         "Deleted workspace {name:?} on provider {selected:?}"
     ))
@@ -26,9 +28,13 @@ pub fn execute(name: &str, provider: Option<&str>) -> Result<()> {
 ///
 /// Returns an error when consent, provider verification, deletion or saving fails.
 pub fn purge(name: &str, provider: Option<&str>, force: bool) -> Result<()> {
-    let report = progress::timed("Deleting", name, || {
-        workspace::delete_with_purge(&Store::discover()?, name, provider, force, confirm)
+    let store = Store::discover()?;
+    let (report, selected) = progress::timed("Deleting", name, || {
+        workspace::delete_with_purge(&store, name, provider, force, confirm)
     })?;
+    if let Some(selected) = selected {
+        super::ssh_config::cleanup_managed(&store, name, &selected);
+    }
     print_result(report)
 }
 
