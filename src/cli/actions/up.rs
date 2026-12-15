@@ -29,7 +29,7 @@ pub fn execute(
     execute_with_ref(workspace_name, provider, devcontainer, repo, None)
 }
 
-/// Start a workspace, optionally selecting the initial SSH checkout ref.
+/// Start a workspace, optionally selecting the initial managed checkout ref.
 /// # Errors
 ///
 /// Returns an error if the ref, configuration, checkout, or runtime fails.
@@ -67,7 +67,7 @@ pub fn execute_with_allow(
     )
 }
 
-/// Start a workspace, optionally using a subdirectory of a new SSH Git
+/// Start a workspace, optionally using a subdirectory of a new managed Git
 /// checkout as the workspace root.
 ///
 /// # Errors
@@ -104,9 +104,9 @@ pub struct UpOptions<'a> {
     pub devcontainer: Option<&'a str>,
     /// Repository to clone instead of inferring the source.
     pub repo: Option<&'a str>,
-    /// Git ref for a new SSH checkout.
+    /// Git ref for a new managed Git checkout.
     pub git_ref: Option<&'a str>,
-    /// Subdirectory of a new SSH checkout to use as the workspace root.
+    /// Subdirectory of a new managed Git checkout to use as the workspace root.
     pub subdir: Option<&'a str>,
     /// Temporary runtime grants for an explicitly selected provider.
     pub allow: &'a [String],

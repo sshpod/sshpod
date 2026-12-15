@@ -140,6 +140,20 @@ available, an interactive terminal prompts for one. In scripts, select it with
 workspace and provider. If no configuration is found, `up` reports the checked
 locations and stops.
 
+To start from a repository URL, run this from any directory:
+
+```sh
+sshpod up https://github.com/your-org/myproject.git --provider local
+```
+
+sshpod clones into the physical directory for
+`$HOME/.local/share/sshpod/workspaces`. Use `--name`, `--ref`, or `--subdir`
+to select a workspace name, Git revision, or repository subdirectory. You can
+also use `sshpod up myproject --provider local --repo <git-url>`. Later starts
+reuse the checkout. Run `sshpod pull myproject --provider local` to bring a
+clean checkout up to date inside the running container. See
+[Git URLs and refs](docs/git-ref.md) for requirements and checkout behavior.
+
 [D2 source for the local workflow](docs/local-workflow.d2)
 
 ## Quick start with an SSH provider
@@ -773,8 +787,9 @@ preserved. If the managed container is already missing, delete clears the
 remaining target binding.
 
 Use `sshpod delete myproject --provider sandbox --purge` to irreversibly remove
-the entire standalone SSH checkout when sshpod has its creation receipt. Local
-sources, explicit remote paths, Compose and legacy checkouts, shared checkouts,
+a standalone managed Git checkout on either provider when sshpod has its
+creation receipt. User-supplied local directories, explicit remote paths,
+Compose and legacy checkouts, shared checkouts,
 and all volumes are kept. Dirty, unpublished or unverifiable work requires
 typing `yes` at the controlling terminal. With no terminal the operation aborts.
 `--purge --force` skips only that Git check and prompt. sshpod keeps trees with
@@ -1030,8 +1045,8 @@ also use a new workspace name to clone the repository with `up --repo`.
 
 ### Container and checkout names
 
-A new target's container is named `sshpod-<workspace>-<provider>.<hash>`. An
-SSH target cloned from Git uses the checkout
+A new target's container is named `sshpod-<workspace>-<provider>.<hash>`. A
+target cloned from Git uses the checkout
 `~/.local/share/sshpod/workspaces/<workspace>-<provider>.<hash>`. The readable
 part keeps the first 15 sanitized characters of each name, and the hash is the
 first 24 hexadecimal digits of a SHA-256 over the exact workspace and provider
@@ -1875,7 +1890,7 @@ workflows.
 ## Feature guides
 
 - [Provider readiness and compatibility](docs/preflight.md) for checking a host and checkout before startup.
-- [Git URLs and refs](docs/git-ref.md) for SSH checkouts.
+- [Git URLs and refs](docs/git-ref.md) for managed checkouts.
 - [Compose workspaces](docs/compose.md) for development services.
 - [JSON output](docs/json-output.md) for scripts and automation.
 - [Personal dotfiles](docs/dotfiles.md) for shell and editor setup.

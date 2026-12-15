@@ -23,6 +23,7 @@ fn namespace_project(document: &serde_json::Value, resolved: Option<&str>) -> Re
     }
     Ok(Project::Local {
         root: "/src".into(),
+        subdir_root: None,
         config_directory: "/src".into(),
         config_path: "devcontainer.json".into(),
         config,
@@ -312,6 +313,7 @@ fn readonly_bind_changes_v1_fingerprint_while_false_equals_omission() -> Result<
         .validate()?;
         let project = Project::Local {
             root: "/src".into(),
+            subdir_root: None,
             config_directory: "/src".into(),
             config_path: "devcontainer.json".into(),
             runtime: super::super::project::RuntimeState::normalize(&config),
@@ -352,6 +354,7 @@ fn default_relabel_changes_fingerprint() -> Result<()> {
         .validate()?;
         Ok(Project::Local {
             root: root.clone(),
+            subdir_root: None,
             config_directory: root.clone(),
             config_path: "devcontainer.json".into(),
             runtime: super::super::project::RuntimeState::normalize(&config),

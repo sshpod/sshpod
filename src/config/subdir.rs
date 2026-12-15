@@ -1,4 +1,4 @@
-//! The checkout-relative workspace directory of an SSH Git target.
+//! The checkout-relative workspace directory of a managed Git target.
 //!
 //! The selector is literal POSIX text with exactly one stored form, so a
 //! saved binding can be compared byte for byte. It never names Git metadata
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 /// Generous for nested monorepo paths while bounding provider arguments.
 const MAX_BYTES: usize = 1024;
 
-/// A relative directory below an SSH Git checkout used as the workspace root.
+/// A relative directory below a managed Git checkout used as the workspace root.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub(crate) struct WorkspaceSubdir(String);

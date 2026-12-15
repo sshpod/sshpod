@@ -50,7 +50,7 @@ impl Outcome {
     }
 }
 
-const SSH_TOOLS: [(&str, &str, &str); 5] = [
+const CHECKOUT_TOOLS: [(&str, &str, &str); 4] = [
     ("git", "Git", "install Git to clone workspaces"),
     (
         "flock",
@@ -58,11 +58,6 @@ const SSH_TOOLS: [(&str, &str, &str); 5] = [
         "install flock to serialize provider checkouts",
     ),
     ("mktemp", "mktemp", "install mktemp for atomic checkouts"),
-    (
-        "realpath",
-        "realpath -m",
-        "install realpath with -m support",
-    ),
     ("mv", "mv -nT", "install mv with -n and -T support"),
 ];
 
@@ -316,12 +311,16 @@ fn report(
     let ready = engine.status == Outcome::Pass;
     checks.push(engine);
     checks.extend(runtime.checks(ready));
+    checks.extend(CHECKOUT_TOOLS.into_iter().map(|(key, check, detail)| {
+        let inspected = connected && (finished || has(&format!("{key}-failed")));
+        row(has(key), inspected, !remote, check, detail)
+    }));
     if remote {
-        checks.extend(
-            SSH_TOOLS
-                .into_iter()
-                .map(|(key, check, detail)| required(key, check, detail)),
-        );
+        checks.push(required(
+            "realpath",
+            "realpath -m",
+            "install realpath with -m support",
+        ));
         if has("linger") || has("linger-disabled") {
             let enabled = has("linger");
             checks.push(CheckResult {

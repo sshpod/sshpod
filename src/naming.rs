@@ -48,7 +48,7 @@ pub(crate) fn hashed_container_name(workspace: &str, provider: &str) -> Result<S
     ))
 }
 
-/// The SSH checkout directory name for a target created by this release.
+/// The managed Git checkout directory name for a target created by this release.
 pub(crate) fn hashed_checkout_leaf(workspace: &str, provider: &str) -> Result<String> {
     Ok(format!(
         "{}-{}.{}",

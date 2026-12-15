@@ -1,6 +1,6 @@
 //! Execute the simulated Linux provider with macOS utilities and descriptors.
 
-use std::{fs, os::unix::fs::symlink};
+use std::{fs, os::unix::fs::symlink, path::PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -38,6 +38,15 @@ fn simulated_path(f: &Fixture) -> String {
         f.0.display(),
         f.0.join("provider-bin").display()
     )
+}
+
+/// Resolve a client-side utility before a fixture replaces PATH.
+pub(super) fn host_tool(name: &str) -> Result<PathBuf> {
+    let search = std::env::var_os("PATH").context("missing PATH")?;
+    std::env::split_paths(&search)
+        .map(|directory| directory.join(name))
+        .find(|program| program.is_absolute() && program.is_file())
+        .with_context(|| format!("the test needs {name} on PATH"))
 }
 
 pub(super) fn install(f: &Fixture) -> Result<()> {

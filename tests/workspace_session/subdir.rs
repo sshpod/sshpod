@@ -278,7 +278,7 @@ fn rejects_directories_outside_the_workspace_before_saving_anything() -> Result<
         &["up", "demo", "--provider", "local", "--subdir", "current"],
     )?)?;
     assert!(
-        local.contains("--subdir requires an SSH provider"),
+        local.contains("--subdir requires a managed Git checkout"),
         "{local}"
     );
     for (value, message) in [

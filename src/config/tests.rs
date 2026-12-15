@@ -951,19 +951,23 @@ fn rejects_hand_edited_workspace_subdirectories_before_provider_use() -> anyhow:
             "subdir-on-absolute-ssh-source",
             "source: git@example.invalid:org/monorepo.git",
             "source: /srv/monorepo",
-            "only targets cloned from a Git URL on an SSH provider",
+            "only targets cloned from a Git URL",
         ),
         (
             "subdir-on-local-target",
             "api:\n    targets:\n      remote:\n",
             "api:\n    targets:\n      local:\n",
-            "only targets cloned from a Git URL on an SSH provider",
+            "only targets cloned from a Git URL",
         ),
     ] {
         let yaml = if name == "subdir-on-local-target" {
             SUBDIR
                 .replace(from, to)
                 .replace("    remote:\n      checkout: api-remote\n", "    local:\n")
+                .replace(
+                    "source: git@example.invalid:org/monorepo.git",
+                    "source: /srv/monorepo",
+                )
         } else {
             SUBDIR.replace(from, to)
         };

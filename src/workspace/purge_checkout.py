@@ -1,4 +1,4 @@
-# Fixed Linux provider operation. Start in the physical login directory.
+# Fixed Linux provider operation, anchored at the provider account home.
 # Keep all authority-bearing descriptors until this short-lived process exits.
 # The receipt arrives on stdin, never in an argument vector, and the private
 # names derived from it carry only its digest.
@@ -265,7 +265,7 @@ def git_check(location, tags, guard):
 
 def operation():
     global place
-    mode, leaf, pending, consent, own_id, runtime, guard, length = sys.argv[1:]
+    mode, leaf, pending, consent, own_id, runtime, guard, length, local_home = sys.argv[1:]
     # stdin: the receipt, then explicit paths of other bindings on this
     # destination, each NUL terminated.
     payload = sys.stdin.buffer.read(65537)
@@ -283,7 +283,8 @@ def operation():
     tool("stat")
     if shutil.which(runtime, path=SEARCH) is None:
         raise Missing("podman")
-    parent_path = os.path.join(os.getcwd(), ".local/share/sshpod/workspaces")
+    home = local_home or os.getcwd()
+    parent_path = os.path.join(home, ".local/share/sshpod/workspaces")
     original = os.path.join(parent_path, leaf)
     key = hashlib.sha256(os.fsencode(original)).hexdigest()
     receipt = key + "." + hashlib.sha256(token.encode()).hexdigest()
@@ -303,7 +304,11 @@ def operation():
             name.startswith(key + ".") and name.endswith(".tree") for name in os.listdir(owners))
         return "pending:" + reason if quarantined else reason
 
-    parent = os.open(".", DIR)
+    parent = os.open(local_home or ".", DIR)
+    # O_NOFOLLOW protects the final component. Also reject an ancestor
+    # redirected between Rust's physical resolution and this descriptor open.
+    if local_home and os.readlink("/proc/self/fd/%d" % parent) != local_home:
+        return "unsafe"
     mount = mount_id(parent)
     trusted(parent, mount)
     for part in (".local", "share", "sshpod", "workspaces"):

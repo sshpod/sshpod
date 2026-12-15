@@ -1,6 +1,6 @@
 # Git URLs and refs
 
-Pass a Git URL directly to `sshpod up` to clone on the SSH provider. The
+Pass a Git URL directly to `sshpod up` to clone on a local or SSH provider. The
 repository basename supplies the workspace name. The older `up NAME --repo URL`
 form uses the same clone path. Use `--name` when the same repository needs
 multiple targets on one provider.
@@ -52,12 +52,12 @@ A failed first clone or fetch, for example of a ref the remote does not
 publish yet, leaves neither a checkout nor a saved ref, so the next attempt
 may choose any ref. Once a checkout has completed or the target has saved its
 ref, retry a failed setup with that same ref. Git credentials are resolved on the provider.
-SSH checkouts use `flock`, `mktemp`, and `mv -nT` on the provider to serialize
+Managed checkouts use `flock`, `mktemp`, and `mv -nT` on the provider to serialize
 clones, publish completed checkouts, and clean up interrupted staging on retry.
 
 ## Refresh an existing checkout
 
-Use `sshpod pull` from the client when the SSH target is running:
+Use `sshpod pull` from the client when the managed Git target is running:
 
 ```sh
 sshpod pull demo --provider vm
@@ -107,14 +107,15 @@ relative to it, `${localWorkspaceFolder}` and
 `${localWorkspaceFolderBasename}` name it, `initializeCommand` runs in it, and
 the default workspace mount binds it. Every later command, including `ssh`,
 `exec`, `forward`, `rebuild`, `status`, and `customizations`, reads the
-project from the same directory. Run `sshpod check --provider <name>` with an
-SSH provider from the subdirectory of a local clone to see the `--subdir`
-value its target needs; `check` reports a directory that no value can name,
-such as one more than 1024 bytes below the checkout root, as unsupported.
+project from the same directory. Run `sshpod check --provider <name>` from
+the subdirectory of an existing clone to see the `--subdir` value for a
+managed checkout. For an SSH provider, `check` reports a directory that no
+value can name, such as one more than 1024 bytes below the checkout root, as
+unsupported.
 
-`--subdir` applies only to targets that sshpod clones from a Git URL on an SSH
-provider; local providers and absolute remote paths reject it, because those
-already use the directory you name. The value is literal: it must be relative,
+`--subdir` applies only to targets that sshpod clones from a Git URL.
+Directory-bound targets already use the directory you name. The selector is
+literal and must be relative,
 non-empty, and free of control characters, and no component may be empty,
 `.`, `..`, or `.git`. One trailing slash is dropped, so `services/api/` and
 `services/api` are the same subdirectory. Compose configurations are not
@@ -180,7 +181,7 @@ downgrading.
 
 ## Submodules
 
-A new SSH checkout initializes its Git submodules, recursively, before it is
+A new managed checkout initializes its Git submodules, recursively, before it is
 published, so code, Dockerfiles, and Dev Container configuration kept in a
 submodule are available, and `devcontainer.json` is discovered inside one.
 Each submodule is checked out at the commit the repository records, for every
@@ -238,13 +239,15 @@ retry.
 Reopening a workspace never initializes or updates submodules, so nested edits
 stay in place. A checkout created by an earlier sshpod stays without
 submodules; run `git submodule update --init --recursive` in the workspace or
-recreate the workspace. Local providers use your own checkout as it is.
+recreate the workspace. A directory-bound local target uses your own checkout
+as it is. To bind the current directory, run `sshpod up demo --provider local`
+without a Git URL.
 
-Locally, run `sshpod up demo --provider local` from the checkout you want to
-mount. To verify remote ref selection, submodule initialization, and checkout
-reuse with isolated Git repositories, run:
+To verify ref selection, submodule initialization, and checkout reuse with
+isolated Git repositories, run:
 
 ```sh
+cargo test --locked --test workspace_session local_git::
 cargo test --locked --test workspace_session source::
 cargo test --locked --test workspace_session submodules::
 cargo test --locked --test workspace_session subdir::

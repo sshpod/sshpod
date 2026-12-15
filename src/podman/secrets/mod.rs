@@ -315,7 +315,7 @@ impl<'a> Session<'a> {
     pub(crate) fn change(
         &self,
         destination: Destination<'_>,
-        nonce: &str,
+        generation: &str,
         files: Option<&[Payload]>,
         recorded: &[String],
         deadline: Deadline<'_>,
@@ -340,7 +340,7 @@ impl<'a> Session<'a> {
             error
         })?;
         let mut request = format!(
-            "{} {} {nonce} {}",
+            "{} {} {generation} {}",
             mount.path,
             mount.id,
             jiff::Timestamp::now().as_second()
@@ -360,7 +360,7 @@ impl<'a> Session<'a> {
         if response != "ready" {
             return Err(failure(&response));
         }
-        let directory = format!("{}/.sshpod-secret-v1-{nonce}/files", mount.path);
+        let directory = format!("{}/.sshpod-secret-v1-{generation}/files", mount.path);
         for file in files {
             let mut args = self.args(Mode::File);
             args.extend([directory.clone(), file.name.clone(), mount.id.to_string()]);

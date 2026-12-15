@@ -4,6 +4,24 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
+## Unreleased
+
+- Support managed Git checkouts on `local` providers (`sshpod up <git-url> --provider local`,
+  `--repo`, `--name`, `--ref`, `--subdir`, `sshpod pull`, and receipt-verified
+  `sshpod delete --purge`), cloning into the physical `$HOME/.local/share/sshpod/workspaces/`
+  directory independent of the caller's working directory while keeping
+  directory-bound local workspaces unchanged (`up <name> --provider local`
+  still binds the current directory and `delete --purge` retains it).
+
+- Allow Podman's `{"Type": "bind", "Source": "devpts", "Destination": "/dev/pts"}`
+  container inspect entries (such as those created by `toolbox` and `distrobox`)
+  during `sshpod delete --purge` runtime observation instead of failing with
+  `podman returned unexpected container data`.
+
+- Rename internal secret-session generation identifiers and read `/dev/urandom`
+  without a zero-initialized array literal so CodeQL does not raise
+  false-positive hard-coded nonce findings.
+
 ## [0.4.1] - 2026-12-14
 
 - Report a safe diagnostic summary in command errors and `sshpod logs` when a

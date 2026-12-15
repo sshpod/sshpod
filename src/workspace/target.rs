@@ -37,22 +37,10 @@ pub(super) fn resolve_up_target(
         .provider(provider_name)
         .with_context(|| format!("provider {provider_name:?} does not exist"))?
         .clone();
-    ensure!(
-        subdir.is_none() || matches!(provider, Provider::Ssh { .. }),
-        "--subdir requires an SSH provider; a local workspace already uses the directory sshpod runs from"
-    );
     if let Some(reference) = git_ref {
-        ensure!(
-            matches!(provider, Provider::Ssh { .. }),
-            "--ref requires an SSH provider"
-        );
         validate_git_ref(reference)?;
     }
     if let Some(repo) = requested_repo {
-        ensure!(
-            matches!(provider, Provider::Ssh { .. }),
-            "--repo requires an SSH provider"
-        );
         validate_network_git_source(repo)?;
     }
     if let Some(target) = config
@@ -65,6 +53,9 @@ pub(super) fn resolve_up_target(
             requested_repo.is_none_or(|repo| repo == target.source),
             "workspace {workspace_name:?} already has a different source on provider {provider_name:?}; choose a different workspace name"
         );
+        if matches!(provider, Provider::Local { .. }) {
+            validate_selectors(&provider, &target.source, request)?;
+        }
         ensure!(
             git_ref.is_none_or(|reference| target.git_ref.as_deref() == Some(reference)),
             "workspace {workspace_name:?} already has a different Git ref; choose a new workspace name"
@@ -93,10 +84,7 @@ pub(super) fn resolve_up_target(
         Some(repo) => repo.to_owned(),
         None => infer_source(&provider, current_directory)?,
     };
-    ensure!(
-        subdir.is_none() || source::uses_checkout(&provider, &source),
-        "--subdir requires a Git repository that sshpod clones on the SSH provider; pass a Git URL, use --repo, or run sshpod up from a checkout with a Git origin"
-    );
+    validate_selectors(&provider, &source, request)?;
     let target = new_target(
         config,
         workspace_name,
@@ -119,6 +107,20 @@ pub(super) fn resolve_up_target(
         .targets
         .insert(resolved.provider_name.clone(), target);
     Ok((resolved, TargetWrite::Insert))
+}
+
+fn validate_selectors(provider: &Provider, source: &str, request: SourceRequest<'_>) -> Result<()> {
+    if !source::uses_checkout(provider, source) {
+        ensure!(
+            request.subdir.is_none(),
+            "--subdir requires a managed Git checkout; pass a Git URL or use --repo"
+        );
+        ensure!(
+            request.git_ref.is_none() || matches!(provider, Provider::Ssh { .. }),
+            "--ref requires a Git URL on a local provider; pass a Git URL or use --repo"
+        );
+    }
+    Ok(())
 }
 
 /// A new binding records the unambiguous names it will use from the start.

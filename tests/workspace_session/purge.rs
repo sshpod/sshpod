@@ -91,7 +91,7 @@ fn purging_a_missing_workspace_fails_like_plain_delete() -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-mod linux {
+pub(super) mod linux {
     use super::{Fixture, Result, fs, success};
     use crate::{DEMO_REMOTE_CHECKOUT, fixture_git, script, source};
     use anyhow::{Context, ensure};
@@ -128,7 +128,7 @@ mod linux {
     }
 
     /// A provider with no containers and no named volumes.
-    pub(super) fn absent_podman(f: &Fixture) -> Result<()> {
+    pub(crate) fn absent_podman(f: &Fixture) -> Result<()> {
         script(
             &f.0.join("custom podman"),
             r#"#!/bin/sh

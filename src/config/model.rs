@@ -269,16 +269,16 @@ impl WorkspaceTarget {
         Ok(())
     }
 
-    /// A subdirectory selects part of an SSH Git checkout and is saved
+    /// A subdirectory selects part of a managed Git checkout and is saved
     /// together with its physical resolution. Compose under a subdirectory
     /// is not supported yet.
-    fn validate_subdir(&self, name: &str, provider_name: &str, provider: &Provider) -> Result<()> {
+    fn validate_subdir(&self, name: &str, provider_name: &str) -> Result<()> {
         match (&self.subdir, &self.physical_subdir) {
             (None, None) => Ok(()),
             (Some(_), Some(_)) => {
                 ensure!(
-                    matches!(provider, Provider::Ssh { .. }) && is_git_source(&self.source),
-                    "workspace {name:?} on provider {provider_name:?} records a workspace subdirectory, but only targets cloned from a Git URL on an SSH provider support one; remove it from the configuration"
+                    is_git_source(&self.source),
+                    "workspace {name:?} on provider {provider_name:?} records a workspace subdirectory, but only targets cloned from a Git URL support one; remove it from the configuration"
                 );
                 // `up` accepts only network sources for a subdirectory target;
                 // a hand-edited file:// or credential-bearing URL is refused
@@ -517,10 +517,10 @@ impl Config {
                 "workspace {name:?} has no provider targets"
             );
             for (provider, target) in &workspace.targets {
-                let transport = self.provider(provider).with_context(|| {
+                self.provider(provider).with_context(|| {
                     format!("workspace {name:?} references unknown provider {provider:?}")
                 })?;
-                target.validate_subdir(name, provider, transport)?;
+                target.validate_subdir(name, provider)?;
                 ensure!(
                     !target.source.trim().is_empty(),
                     "workspace {name:?} has an empty source for provider {provider:?}"

@@ -12,7 +12,7 @@ pub(crate) fn validate_network_git_source(source: &str) -> Result<()> {
                 || matches!(scheme_or_host, "http" | "https" | "ssh" | "git"))
             && !source.chars().any(char::is_control)
             && git_repository_path(source).is_some_and(|path| !path.trim_matches('/').is_empty()),
-        "SSH workspace bootstrap requires a network Git URL"
+        "Workspace bootstrap requires a network Git URL"
     );
     if let Some(authority) = source
         .strip_prefix("https://")

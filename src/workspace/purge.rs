@@ -250,11 +250,11 @@ impl<'a> Record<'a> {
         if self.target.is_compose {
             return Some(Reason::Compose);
         }
-        if matches!(self.target.provider, Provider::Local { .. }) {
-            return Some(Reason::Local);
-        }
         if !source::uses_checkout(&self.target.provider, &self.target.source) {
-            return Some(Reason::ExplicitPath);
+            return Some(match self.target.provider {
+                Provider::Local { .. } => Reason::Local,
+                Provider::Ssh { .. } => Reason::ExplicitPath,
+            });
         }
         if self.binding.checkout.as_ref() != Some(&self.expected)
             || self.binding.checkout_token.is_none()
@@ -345,6 +345,11 @@ impl<'a> Record<'a> {
         }
         // Isolated Python ignores user packages and checkout-local imports.
         // The provider deadline also bounds subprocesses after an SSH disconnect.
+        let local_home = if matches!(executor.provider(), Provider::Local { .. }) {
+            source::local_checkout_home()?
+        } else {
+            String::new()
+        };
         let args = vec![
             "-c".into(),
             "for tool in python3 timeout; do command -v \"$tool\" >/dev/null || { echo \"missing:$tool\"; exit; }; done; exec timeout -k 2 90 python3 -I -S -c \"$@\"".into(),
@@ -356,6 +361,7 @@ impl<'a> Record<'a> {
             executor.provider().podman().into_owned(),
             include_str!("purge_git.sh").into(),
             input.len().to_string(),
+            local_home,
         ];
         let response = match executor.bounded_probe_with_input(
             "/bin/sh",
@@ -381,9 +387,8 @@ impl<'a> Record<'a> {
         Ok(response)
     }
 
-    /// Explicit paths of other bindings on this SSH destination. Paths for a
-    /// different host or a local provider name unrelated files, so they are
-    /// neither compared nor sent.
+    /// Explicit paths on this SSH destination or under any local provider
+    /// name. Local providers all run under the same host account.
     fn aliases(&self) -> impl Iterator<Item = &str> {
         let host = self.target.provider.host();
         self.config
@@ -398,8 +403,10 @@ impl<'a> Record<'a> {
             .filter(move |(name, provider, other)| {
                 (*name != self.workspace || *provider != &self.target.provider_name)
                     && other.source.starts_with('/')
-                    && host.is_some()
-                    && self.config.provider(provider).and_then(Provider::host) == host
+                    && self
+                        .config
+                        .provider(provider)
+                        .is_some_and(|other| other.host() == host)
             })
             .map(|(_, _, other)| other.source.as_str())
     }

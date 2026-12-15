@@ -47,7 +47,7 @@ pub fn execute_with_provider(config: Option<&str>, provider: Option<&str>) -> Re
                     .map(|allow| (name, allow))
             })
             .transpose()?;
-        report_ssh_subdir(
+        report_subdir(
             &mut report,
             provider
                 .zip(settings.as_ref())
@@ -66,23 +66,28 @@ pub fn execute_with_provider(config: Option<&str>, provider: Option<&str>) -> Re
     compatibility.and(readiness)
 }
 
-/// The checkout subdirectory matters only to an SSH target cloned from this
-/// repository, so it is reported only when an SSH provider is selected.
-fn report_ssh_subdir(
+/// An SSH target normally clones the current Git origin. A local target
+/// can also clone a Git URL, so show the selector when it can be used.
+fn report_subdir(
     report: &mut crate::workspace::Compatibility,
     provider: Option<&crate::provider::Provider>,
 ) {
     if !matches!(provider, Some(crate::provider::Provider::Ssh { .. })) {
-        report.subdir = None;
+        if provider.is_none()
+            || report.needs_compose
+            || report.subdir.as_ref().is_some_and(Result::is_err)
+        {
+            report.subdir = None;
+        }
         return;
     }
     match &report.subdir {
         Some(Err(error)) => report.unsupported.push(format!(
             "this directory cannot be the --subdir of an SSH target: {error}"
         )),
-        Some(Ok(_)) if report.needs_compose => report.unsupported.push(
-            "Compose in a cloned workspace subdirectory is not supported on SSH providers".into(),
-        ),
+        Some(Ok(_)) if report.needs_compose => report
+            .unsupported
+            .push("Compose in a cloned workspace subdirectory is not supported".into()),
         _ => {}
     }
 }
@@ -108,7 +113,7 @@ fn write_compatibility(
         let hint = crate::provider::shell_quote(subdir.as_str());
         writeln!(
             out,
-            "Workspace subdirectory: {} (an SSH target cloned from this repository needs --subdir={hint})",
+            "Workspace subdirectory: {} (a target cloned from this repository needs --subdir={hint})",
             crate::diagnostics::bounded_quote(subdir.as_str())
         )?;
     }
@@ -303,10 +308,10 @@ mod tests {
             podman: "unused".into(),
         };
         let nested = || crate::config::WorkspaceSubdir::from_argument("services/api/");
-        let line = "Workspace subdirectory: \"services/api\" (an SSH target cloned from this repository needs --subdir=services/api)\n";
-        for (provider, expected) in [(None, false), (Some(&local), false), (Some(&ssh), true)] {
+        let line = "Workspace subdirectory: \"services/api\" (a target cloned from this repository needs --subdir=services/api)\n";
+        for (provider, expected) in [(None, false), (Some(&local), true), (Some(&ssh), true)] {
             report.subdir = Some(nested());
-            report_ssh_subdir(&mut report, provider);
+            report_subdir(&mut report, provider);
             let mut out = Vec::new();
             write_compatibility(&mut out, &report, None)?;
             let text = String::from_utf8(out)?;
@@ -339,16 +344,18 @@ mod tests {
         // Compose in a subdirectory is one unsupported line, on SSH only.
         report.needs_compose = true;
         report.subdir = Some(nested());
-        report_ssh_subdir(&mut report, Some(&local));
+        report_subdir(&mut report, Some(&local));
         assert_eq!(report.unsupported, [] as [String; 0]);
         report.subdir = Some(nested());
-        report_ssh_subdir(&mut report, Some(&ssh));
+        report_subdir(&mut report, Some(&ssh));
         let mut out = Vec::new();
         assert!(write_compatibility(&mut out, &report, None).is_err());
         let text = String::from_utf8(out)?;
         assert_eq!(text.matches("subdirectory").count(), 2, "{text}");
         assert!(
-            text.contains("Unsupported: Compose in a cloned workspace subdirectory is not supported on SSH providers\n"),
+            text.contains(
+                "Unsupported: Compose in a cloned workspace subdirectory is not supported\n"
+            ),
             "{text}"
         );
         assert!(!text.contains("Static compatibility checks passed."));
@@ -358,10 +365,10 @@ mod tests {
         report.unsupported.clear();
         let invalid = || Some(Err(crate::config::InvalidSubdir::TooLong));
         report.subdir = invalid();
-        report_ssh_subdir(&mut report, Some(&local));
+        report_subdir(&mut report, Some(&local));
         assert_eq!(report.unsupported, [] as [String; 0]);
         report.subdir = invalid();
-        report_ssh_subdir(&mut report, Some(&ssh));
+        report_subdir(&mut report, Some(&ssh));
         let mut out = Vec::new();
         assert!(write_compatibility(&mut out, &report, None).is_err());
         let text = String::from_utf8(out)?;

@@ -39,10 +39,10 @@ pub fn new() -> Command {
         .subcommand(workspace_command("up", "Create or start a workspace", true)
             .arg(allow_setting())
             .arg(Arg::new("repo").long("repo").value_name("URL")
-                .help("Git repository to clone on the SSH provider (defaults to the current checkout's origin)"))
+                .help("Git repository to clone on the provider (SSH defaults to the current checkout's origin)"))
             .arg(Arg::new("name").long("name").value_name("WORKSPACE").help("Workspace name when the positional argument is a Git URL"))
-            .arg(Arg::new("git-ref").long("ref").value_name("REF").help("Branch, tag, full commit ID, or refs/ name such as refs/pull/1/head for a new SSH checkout"))
-            .arg(Arg::new("subdir").long("subdir").value_name("PATH").help("Checkout-relative directory to use as the workspace root of a new SSH Git checkout, such as services/api")))
+            .arg(Arg::new("git-ref").long("ref").value_name("REF").help("Branch, tag, full commit ID, or refs/ name such as refs/pull/1/head for a new managed Git checkout"))
+            .arg(Arg::new("subdir").long("subdir").value_name("PATH").help("Checkout-relative directory to use as the workspace root of a new managed Git checkout, such as services/api")))
         .subcommand(workspace_command(
             "down",
             "Stop a workspace without deleting it",
@@ -63,13 +63,13 @@ pub fn new() -> Command {
             .arg(Arg::new("start").long("start").action(ArgAction::SetTrue).help("Start or resume the configured target before attaching"))
             .arg(recover().conflicts_with("start")))
         .subcommand(workspace_command("logs", "Read the latest local workspace provisioning log", false))
-        .subcommand(workspace_command("pull", "Fast-forward a running SSH workspace checkout", false))
+        .subcommand(workspace_command("pull", "Fast-forward the managed Git checkout of a running workspace", false))
         .subcommand(secret_command())
         .subcommand(workspace_command("status", "Inspect a workspace target", false).arg(output_format())
             .arg(Arg::new("secrets").long("secrets").action(ArgAction::SetTrue)
                 .help("Inspect session secret names and age without reading contents")))
         .subcommand(workspace_command("delete", "Remove the workspace container and target binding; keep the checkout and volumes by default", false)
-            .arg(Arg::new("purge").long("purge").action(ArgAction::SetTrue).help("Also remove an exclusively owned SSH checkout"))
+            .arg(Arg::new("purge").long("purge").action(ArgAction::SetTrue).help("Also remove an exclusively owned managed Git checkout"))
             .arg(Arg::new("force").long("force").requires("purge").action(ArgAction::SetTrue).help("Skip the Git data-loss check and confirmation")))
         .subcommand(workspace_command("customizations", "Print project tool customizations as JSON", false)
             .arg(Arg::new("tool").long("tool").value_name("NAME")
@@ -204,7 +204,7 @@ fn workspace_command(name: &'static str, about: &'static str, accepts_config: bo
     let workspace = if name == "up" {
         Arg::new("workspace")
             .value_name("WORKSPACE_OR_URL")
-            .help("Workspace name or a Git URL to clone on the SSH provider")
+            .help("Workspace name or a Git URL to clone on the provider")
     } else {
         Arg::new("workspace")
             .value_name("WORKSPACE")

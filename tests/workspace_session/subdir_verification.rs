@@ -324,7 +324,7 @@ fn a_backslash_in_the_physical_path_does_not_break_the_dockerfile_checksum() -> 
 
 #[test]
 #[cfg(target_os = "linux")] // macOS rejects paths this long before sshpod can validate them.
-fn check_reports_the_subdirectory_only_for_ssh_and_refuses_unnameable_ones() -> Result<()> {
+fn check_reports_git_subdirectories_and_refuses_unnameable_ssh_selectors() -> Result<()> {
     let f = monorepo(&[], &[])?;
     let project = f.0.join("project");
     let deep = (0..6).fold(project.clone(), |path, _| path.join("a".repeat(200)));
@@ -341,7 +341,7 @@ fn check_reports_the_subdirectory_only_for_ssh_and_refuses_unnameable_ones() -> 
     assert!(!root.contains("subdir"), "{root}");
     let api = project.join("services/api");
     let (_, local) = check(&api, "local")?;
-    assert!(!local.contains("Workspace subdirectory"), "{local}");
+    assert!(local.contains("--subdir=services/api"), "{local}");
     let (_, remote) = check(&api, "remote")?;
     assert_eq!(
         remote
@@ -349,7 +349,7 @@ fn check_reports_the_subdirectory_only_for_ssh_and_refuses_unnameable_ones() -> 
             .filter(|line| line.contains("subdirectory"))
             .collect::<Vec<_>>(),
         [
-            "Workspace subdirectory: \"services/api\" (an SSH target cloned from this repository needs --subdir=services/api)"
+            "Workspace subdirectory: \"services/api\" (a target cloned from this repository needs --subdir=services/api)"
         ],
         "{remote}"
     );

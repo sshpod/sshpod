@@ -751,8 +751,11 @@ fn resolve_configured_target(
 }
 
 fn new_token() -> Result<String> {
-    let mut bytes = [0; 16];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    let mut bytes = Vec::with_capacity(16);
+    File::open("/dev/urandom")?
+        .take(16)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() == 16, "short read from /dev/urandom");
     let mut token = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         write!(token, "{byte:02x}")?;

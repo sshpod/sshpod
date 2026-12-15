@@ -96,6 +96,7 @@ fn dockerfile_command(override_command: Option<bool>) -> Result<podman::Containe
         let runtime = super::super::super::project::RuntimeState::normalize(&config);
         let project = Project::Local {
             root: root.clone().into(),
+            subdir_root: None,
             config_directory: root.clone().into(),
             config_path: "devcontainer.json".into(),
             config,

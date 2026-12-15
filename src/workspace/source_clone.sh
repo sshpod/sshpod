@@ -34,7 +34,7 @@ for quarantine in .sshpod-owners/"$key".*.tree; do
     fi
 done
 if [ -e "$destination" ] || [ -L "$destination" ]; then
-    printf '%s\n' 'Remote checkout destination became occupied; retry sshpod up' >&2
+    printf '%s\n' 'Checkout destination became occupied; retry sshpod up' >&2
     exit 1
 fi
 for abandoned in "$prefix".stage.*; do
@@ -288,7 +288,7 @@ if [ "$record_ownership" = record ] &&
 fi
 mv -nT -- "$staging" "$destination"
 if [ -e "$staging" ]; then
-    printf '%s\n' 'Remote checkout destination became occupied; retry sshpod up' >&2
+    printf '%s\n' 'Checkout destination became occupied; retry sshpod up' >&2
     exit 1
 fi
 

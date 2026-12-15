@@ -17,7 +17,7 @@ use crate::{
 
 use super::{
     join_path, logs,
-    root::{UnverifiedSubdir, WorkspaceRoot},
+    root::{CheckoutRoot, UnverifiedSubdir, WorkspaceRoot},
     selection, substitution,
 };
 
@@ -88,6 +88,7 @@ impl RuntimeState {
 pub(super) enum Project {
     Local {
         root: PathBuf,
+        subdir_root: Option<WorkspaceRoot>,
         config_directory: PathBuf,
         config_path: String,
         config: NormalizedDevContainer,
@@ -112,10 +113,7 @@ impl Project {
 
     /// Where the workspace subdirectory physically leads in the checkout.
     pub(super) fn physical_subdir(&self) -> Option<&WorkspaceSubdir> {
-        match self {
-            Self::Local { .. } => None,
-            Self::Remote { root, .. } => root.physical_subdir(),
-        }
+        self.subdir_root().and_then(WorkspaceRoot::physical_subdir)
     }
 
     /// Keep physical location and configuration selection separate from the
@@ -129,9 +127,16 @@ impl Project {
     /// Confirm, after host commands ran, that the workspace subdirectory
     /// still leads to the directory this project was read from.
     pub(super) fn reverify_root(&self, executor: &Executor) -> Result<()> {
+        if let Some(root) = self.subdir_root() {
+            root.reverify(executor)?;
+        }
+        Ok(())
+    }
+
+    fn subdir_root(&self) -> Option<&WorkspaceRoot> {
         match self {
-            Self::Local { .. } => Ok(()),
-            Self::Remote { root, .. } => root.reverify(executor),
+            Self::Local { subdir_root, .. } => subdir_root.as_ref(),
+            Self::Remote { root, .. } => root.is_subdir().then_some(root),
         }
     }
 
@@ -234,7 +239,7 @@ fn load_classified(
     prompt: selection::Prompt,
 ) -> Result<Project> {
     let project = match executor.provider() {
-        Provider::Local { .. } => load_local(root.path(), requested, persisted, prompt),
+        Provider::Local { .. } => load_local(root, requested, persisted, prompt),
         Provider::Ssh { .. } => load_remote(executor, root, requested, persisted, prompt),
     };
     resolve_project(executor, project, workspace)
@@ -254,9 +259,8 @@ fn resolve_project(
             None => "Could not locate or read the Dev Container configuration",
         });
     })?;
-    if let Project::Remote { root, config, .. } = &project
-        && root.is_subdir()
-        && matches!(config.source, ContainerSource::Compose(_))
+    if project.subdir_root().is_some()
+        && matches!(project.config().source, ContainerSource::Compose(_))
     {
         logs::record_failure("Compose is not supported in a workspace subdirectory");
         bail!(
@@ -294,15 +298,17 @@ pub(super) fn load_local_project(
     persisted: Option<&str>,
     prompt: selection::Prompt,
 ) -> Result<Project> {
-    load_local(source, requested, persisted, prompt).map_err(InvalidConfiguration::into_ordinary)
+    let root = WorkspaceRoot::checkout(CheckoutRoot::new(source.to_owned()));
+    load_local(root, requested, persisted, prompt).map_err(InvalidConfiguration::into_ordinary)
 }
 
 fn load_local(
-    source: &str,
+    root: WorkspaceRoot,
     requested: Option<&str>,
     persisted: Option<&str>,
     prompt: selection::Prompt,
 ) -> Result<Project> {
+    let source = root.path();
     let candidates = devcontainer::discover(Path::new(source))?;
     let paths = candidates
         .iter()
@@ -321,8 +327,18 @@ fn load_local(
     );
     let config_directory = origin.config_dir.clone();
     let config = load_config(origin, &choice.path, &contents)?;
+    let subdir_root = if root.is_subdir() {
+        ensure!(
+            candidate.workspace_root == Path::new(root.path()),
+            "the physical workspace root changed during configuration discovery"
+        );
+        Some(root)
+    } else {
+        None
+    };
     Ok(Project::Local {
         root: candidate.workspace_root.clone(),
+        subdir_root,
         config_directory,
         config_path: choice.path,
         runtime: RuntimeState::normalize(&config),

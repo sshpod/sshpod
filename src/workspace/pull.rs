@@ -10,15 +10,15 @@ use super::{
 use crate::{
     config::{AllowList, Store},
     podman,
-    provider::{Executor, Provider, validate_name, validate_network_git_source},
+    provider::{Executor, validate_name, validate_network_git_source},
 };
 
 pub(crate) fn pull(store: &Store, workspace: &str, provider: Option<&str>) -> Result<()> {
     validate_name(workspace, "workspace")?;
     let (_guards, settings, target) = super::guard_configured_target(store, workspace, provider)?;
     ensure!(
-        matches!(target.provider, Provider::Ssh { .. }),
-        "sshpod pull requires an SSH workspace; run Git directly in a local checkout"
+        super::source::uses_checkout(&target.provider, &target.source),
+        "sshpod pull requires a workspace cloned from a Git URL; run Git directly in the source checkout"
     );
     validate_network_git_source(&target.source)
         .context("sshpod pull requires a workspace cloned from a Git URL")?;

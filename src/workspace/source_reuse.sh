@@ -38,7 +38,7 @@ current=$(find "$owners" -maxdepth 1 -name "$key.current" -print) || unverified
 # The client checked this checkout before the lock. Check again under it, so
 # only a client that will use the checkout revokes the publisher's exclusivity.
 changed() {
-    echo "Remote checkout changed while it was checked; retry sshpod up" >&2
+    echo "Checkout changed while it was checked; retry sshpod up" >&2
     exit 1
 }
 git_checkout() {

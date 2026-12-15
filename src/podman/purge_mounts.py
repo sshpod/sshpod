@@ -40,6 +40,11 @@ def runtime_dependents(runtime, own_id, overlaps):
             if (kind not in ("bind", "volume", "tmpfs", "image", "overlay", "devpts", "glob")
                     or not isinstance(source, str)):
                 raise TypeError()
+            # Podman reports OCI devpts mounts (e.g. toolbox/distrobox) with
+            # Type "bind", Source "devpts", and Destination "/dev/pts".
+            if (kind == "bind" and source == "devpts"
+                    and mount.get("Destination") == "/dev/pts"):
+                continue
             # A bind mount always names a host path; without one the record
             # is incomplete, never evidence of no dependency.
             if kind == "bind" and not os.path.isabs(source):

@@ -26,17 +26,17 @@ if [ "$2" = ssh ]; then
             no) printf 'linger-disabled\n' ;;
         esac
     fi
-    for tool in git flock mktemp; do
-        if available "$tool"; then printf '%s\n' "$tool"; else printf '%s-failed\n' "$tool"; fi
-    done
     if realpath -m -- / >/dev/null 2>&1; then printf 'realpath\n'; else printf 'realpath-failed\n'; fi
-    help=$(mv --help 2>&1)
-    if printf '%s\n' "$help" | grep -Eq '^[[:space:]]*-n([ ,[:space:]]|$)' &&
-       printf '%s\n' "$help" | grep -Eq '^[[:space:]]*-T([ ,[:space:]]|$)'; then
-        printf 'mv\n'
-    else
-        printf 'mv-failed\n'
-    fi
+fi
+for tool in git flock mktemp; do
+    if available "$tool"; then printf '%s\n' "$tool"; else printf '%s-failed\n' "$tool"; fi
+done
+help=$(mv --help 2>&1)
+if printf '%s\n' "$help" | grep -Eq '^[[:space:]]*-n([ ,[:space:]]|$)' &&
+   printf '%s\n' "$help" | grep -Eq '^[[:space:]]*-T([ ,[:space:]]|$)'; then
+    printf 'mv\n'
+else
+    printf 'mv-failed\n'
 fi
 if available devcontainer; then printf 'devcontainer\n'; else printf 'devcontainer-failed\n'; fi
 sshpod_runtime=unknown

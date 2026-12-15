@@ -109,7 +109,7 @@ fn status_never_prompts_for_an_ambiguous_configuration() -> Result<()> {
         "#!/bin/sh\n[ -t 0 ] || exit 90\nexec \"$SSHPOD_BIN\" status demo --provider local --output json > \"$HOME/status.json\"\n",
     )?;
     let template = f.command("local");
-    let mut terminal = Command::new("script");
+    let mut terminal = Command::new(crate::provider_fixture::host_tool("script")?);
     for (key, value) in template.get_envs() {
         match value {
             Some(value) => terminal.env(key, value),

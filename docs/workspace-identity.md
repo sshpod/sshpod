@@ -25,7 +25,7 @@ Verify marker values on both provider paths with
 
 ## Checkout ownership and recovery
 
-A fresh standalone SSH clone can be removed with `delete --purge` when the
+A fresh standalone managed Git clone can be removed with `delete --purge` when the
 client binding matches a private provider receipt for that directory instance.
 A reused clone never grants a new binding ownership, even at the expected
 hashed name with the expected origin. Reuse by a second client that lacks
@@ -33,7 +33,7 @@ the receipt disqualifies the checkout. That client registers its use only
 after its origin, ref and checkout root are checked again under the provider
 lock, and only once the marker is synced to disk; a rejected client leaves the
 owner's authority intact. Plain deletion forfeits the receipt.
-Legacy checkouts, explicit paths, local sources, Compose checkouts and all
+Legacy checkouts, explicit paths, user-supplied local directories, Compose checkouts and all
 volumes are retained. Purge uses the saved target and runs no repository hooks.
 
 The client keeps receipts in `checkout-receipts.yaml`, a `0600` file beside
@@ -81,12 +81,12 @@ Even with `--force`, sshpod keeps the checkout and reports why in these cases:
   anywhere, even in `.git/hooks`, also prevents removal, except for stores
   under `.git/modules`. A submodule's `.git` file must name a directory
   inside that store without traversing symlinks.
-- Another client binding for the same SSH host uses the checkout, or another
+- Another binding on the same SSH destination or local account uses the checkout, or another
   running or stopped Podman container mounts it, an ancestor or a descendant.
   sshpod compares recorded paths both lexically and by their final real path
   on the provider. It also checks external container root filesystems and
-  named volume storage, including bind devices. Explicit paths for other
-  hosts and local providers are neither compared nor sent to the provider.
+  named volume storage, including bind devices. Explicit paths are compared
+  only for bindings on the same SSH destination or for local bindings.
 
 **Purge deletes the checkout directory like `rm -r`; do not point other tools
 into it.** sshpod cannot discover hand-made host bind mounts or symlinks from

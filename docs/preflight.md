@@ -12,9 +12,10 @@ sshpod check --config .devcontainer/rust/devcontainer.json
 ```
 
 `doctor --provider` checks the configured Podman executable and runtime.
-For SSH providers it also checks authentication, Git, and utilities used for
-remote checkouts. It uses an existing trusted host key and non-interactive
-authentication. The report includes each check and returns a nonzero exit
+It checks Git and utilities for managed checkouts on both provider types.
+Missing checkout tools are optional on a local provider, which can bind a
+directory directly. The SSH connection check uses an existing trusted host key
+and non-interactive authentication. The report includes each check and returns a nonzero exit
 status if a required check fails. A `warn` result is advisory and never
 changes the exit status. Unavailable prerequisites and optional tools such as
 the Dev Container CLI appear as skipped. Plain `doctor` retains the local

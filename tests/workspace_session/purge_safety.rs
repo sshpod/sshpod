@@ -616,7 +616,10 @@ fn provider_paths_with_spaces_quotes_and_newlines_cross_the_transport() -> Resul
             write!(hex, "{byte:02x}").map(|()| hex)
         })?;
     let clone = f
-        .command_with("remote", Command::new("dash"))
+        .command_with(
+            "remote",
+            Command::new(crate::provider_fixture::host_tool("dash")?),
+        )
         .current_dir(&parent)
         .env("GIT_CONFIG_COUNT", "1")
         .env(

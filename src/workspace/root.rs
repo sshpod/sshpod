@@ -184,10 +184,10 @@ fn interpret(checkout: &str, output: &[u8]) -> Result<(String, WorkspaceSubdir)>
     let records = records(output)?;
     match records.as_slice() {
         ["link"] => bail!(
-            "the remote checkout {checkout} is a symbolic link; restore the original checkout directory at this path on the provider, removing the replacement link after preserving any work"
+            "the managed checkout {checkout} is a symbolic link; restore the original checkout directory at this path on the provider, removing the replacement link after preserving any work"
         ),
         ["absent"] => bail!(
-            "the remote checkout {checkout} is missing or not a directory; restore the checkout directory on the provider"
+            "the managed checkout {checkout} is missing or not a directory; restore the checkout directory on the provider"
         ),
         ["missing", prefix] => bail!(
             "{prefix:?} is not a directory in the checkout; select an existing directory with --subdir"

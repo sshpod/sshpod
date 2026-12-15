@@ -66,7 +66,7 @@ const EXAMPLES: &[(&str, &str)] = &[
         "delete",
         "# Remove the container and its binding; the checkout and volumes are kept",
         "sshpod delete myproject --provider vm",
-        "# Also remove an exclusively owned SSH checkout; keep all volumes",
+        "# Also remove an exclusively owned managed Git checkout; keep all volumes",
         "sshpod delete myproject --provider vm --purge",
     ),
     examples!(

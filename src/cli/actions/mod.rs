@@ -54,7 +54,7 @@ pub enum Action {
         repo: Option<String>,
         /// Branch, tag, commit, or `refs/` name to check out when creating an SSH target.
         git_ref: Option<String>,
-        /// Checkout-relative directory used as the workspace root of a new SSH Git target.
+        /// Checkout-relative directory used as the workspace root of a new managed Git target.
         subdir: Option<String>,
         /// Temporary runtime grants for the explicitly selected provider.
         allow: Vec<String>,

@@ -7,8 +7,8 @@ use anyhow::{Context, Result, ensure};
 use std::path::{Path, PathBuf};
 
 /// This returns the same classified errors as recovery's ordinary loader.
-/// Only a recorded checkout with no subdirectory can skip discovery; every
-/// legacy or subdirectory target retains the full verification path.
+/// Only a recorded SSH checkout with no subdirectory can skip discovery.
+/// Local sessions read directly from the resolved absolute workspace root.
 pub(in crate::workspace) fn load_session_project(
     executor: &Executor,
     target: &ResolvedTarget,

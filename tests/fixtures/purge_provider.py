@@ -68,13 +68,14 @@ class Checkout(unittest.TestCase):
         self.origin = origin
 
     def probe(self, *, mode="observe", leaf=LEAF, token=None, pending="initial", consent="force",
-              guard=GUARD, aliases=(), prefix="", runtime=None, env=None, transmitted=None):
+              guard=GUARD, aliases=(), prefix="", runtime=None, env=None, transmitted=None,
+              local_home="", cwd=None):
         # Prefixes inject fixture-only failures at precise syscall boundaries.
         payload = b"".join(os.fsencode(value) + b"\0" for value in
                             (self.token if token is None else token, *aliases))
         result = subprocess.run([sys.executable, "-I", "-S", "-c", prefix + PROBE, mode, leaf,
-                                 pending, consent, "", runtime or self.runtime, guard, str(len(payload))],
-                                cwd=self.home, input=payload if transmitted is None else transmitted, capture_output=True,
+                                 pending, consent, "", runtime or self.runtime, guard, str(len(payload)),
+                                 local_home], cwd=self.home if cwd is None else cwd, input=payload if transmitted is None else transmitted, capture_output=True,
                                 check=True, timeout=60, env=env)
         self.assertEqual(result.stderr, b"")
         return result.stdout.decode().strip()
@@ -381,6 +382,9 @@ class Provider(Checkout):
                                 "malformed-containers"),
                                ({"mounts": [{"Type": "bind", "Source": "rel"}]},
                                 "malformed-containers"),
+                               ({"mounts": [{"Type": "bind", "Source": "devpts",
+                                             "Destination": "/other"}]},
+                                "malformed-containers"),
                                ({"volume_list": '[{"Mountpoint": "/v", "Options": []}]'},
                                 "malformed-volumes"),
                                ({"volume_list": '[{"Mountpoint": "/v", "Options": {"o": 1}}]'},
@@ -404,6 +408,10 @@ class Provider(Checkout):
             self.assertEqual(self.probe(), "failed:malformed-containers")
         self.runtime_answers(listed=first + "\n" + second,
                              inspected="\n".join(json.dumps([i, [], ""]) for i in (second, first)))
+        self.assertEqual(self.probe(), "ready")
+        # Podman inspects OCI devpts mounts (e.g. toolbox/distrobox) as bind/devpts.
+        self.runtime_answers(mounts=[{"Type": "bind", "Source": "devpts",
+                                      "Destination": "/dev/pts"}])
         self.assertEqual(self.probe(), "ready")
 
     def test_duplicate_inventory_fields_cannot_hide_dependencies(self):
@@ -561,6 +569,15 @@ class Provider(Checkout):
         self.root.symlink_to(self.home / "absent")
         self.assertEqual(self.probe(), "unsafe:checkout")
         self.assertTrue((relocated / "tracked").is_file())
+
+    def test_local_home_is_independent_of_cwd_and_refuses_linked_checkout_parent(self):
+        self.assertEqual(self.probe(local_home=self.home, cwd=self.origin), "ready")
+        relocated = self.home / "relocated"
+        self.parent.rename(relocated)
+        self.parent.symlink_to(relocated)
+        self.assertEqual(self.probe(mode="remove", local_home=self.home,
+                                    cwd=self.origin), "unsafe")
+        self.assertTrue((relocated / LEAF / "tracked").is_file())
 
     def test_alias_payload_requires_exact_length_before_observation(self):
         aliases = ("/unrelated", self.root / "tracked")

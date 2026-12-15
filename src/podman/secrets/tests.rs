@@ -10,11 +10,11 @@ use super::SESSION;
 use crate::config::TempDir;
 use anyhow::{Context, Result};
 
-const NONCE: &str = "deadbeefdeadbeefdeadbeefdeadbeef";
+const GENERATION: &str = "deadbeefdeadbeefdeadbeefdeadbeef";
 
 /// Keep the mutation and deletion logic intact, including its fd checks,
 /// but simulate the container's procfs in the private test directory.
-fn start(root: &Path, op: &str, nonce: &str) -> Result<std::process::Child> {
+fn start(root: &Path, op: &str, generation: &str) -> Result<std::process::Child> {
     fs::write(root.join("fdinfo"), "mnt_id: 9\n")?;
     let script = SESSION
         .replace("/proc/self/mountinfo", "/dev/null")
@@ -29,14 +29,14 @@ fn start(root: &Path, op: &str, nonce: &str) -> Result<std::process::Child> {
         .spawn()?;
     writeln!(
         child.stdin.as_mut().context("stdin")?,
-        "{} 9 {nonce} 123 input:3",
+        "{} 9 {generation} 123 input:3",
         root.display()
     )?;
     Ok(child)
 }
 
 fn run(root: &Path, op: &str, decision: &str) -> Result<Output> {
-    let mut child = start(root, op, NONCE)?;
+    let mut child = start(root, op, GENERATION)?;
     let mut input = child.stdin.take().context("stdin")?;
     if !decision.is_empty() {
         writeln!(input, "{decision}")?;
@@ -49,7 +49,7 @@ fn run(root: &Path, op: &str, decision: &str) -> Result<Output> {
 fn retirement_never_follows_links_or_removes_unlisted_entries() -> Result<()> {
     let tmp = TempDir::new()?;
     let root = tmp.path().canonicalize()?;
-    let generation = root.join(format!(".sshpod-secret-v1-{NONCE}"));
+    let generation = root.join(format!(".sshpod-secret-v1-{GENERATION}"));
     let files = generation.join("files");
     fs::create_dir_all(&files)?;
     let outside = root.join("outside");
@@ -66,14 +66,17 @@ fn retirement_never_follows_links_or_removes_unlisted_entries() -> Result<()> {
     ] {
         fs::write(
             &marker,
-            format!("v1 {}/target {NONCE} 123 dev {bad}\n", root.display()),
+            format!("v1 {}/target {GENERATION} 123 dev {bad}\n", root.display()),
         )?;
         assert!(!run(&root, "rm", "")?.status.success());
         assert!(link.is_symlink());
     }
     fs::write(
         &marker,
-        format!("v1 {}/target {NONCE} 123 dev input:1\n", root.display()),
+        format!(
+            "v1 {}/target {GENERATION} 123 dev input:1\n",
+            root.display()
+        ),
     )?;
     symlink(&outside, files.join("input"))?;
     assert!(!run(&root, "rm", "")?.status.success());
@@ -93,12 +96,12 @@ fn retirement_never_follows_links_or_removes_unlisted_entries() -> Result<()> {
 fn removal_preserves_other_targets_and_refuses_directories_and_dangling_links() -> Result<()> {
     let tmp = TempDir::new()?;
     let root = tmp.path().canonicalize()?;
-    let generation = root.join(format!(".sshpod-secret-v1-{NONCE}"));
+    let generation = root.join(format!(".sshpod-secret-v1-{GENERATION}"));
     fs::create_dir_all(generation.join("files"))?;
     let marker = generation.join("meta");
     fs::write(
         &marker,
-        format!("v1 {}/other {NONCE} 123 dev foo:0\n", root.display()),
+        format!("v1 {}/other {GENERATION} 123 dev foo:0\n", root.display()),
     )?;
     let link = root.join("target");
     for destination in [generation.join("files"), root.join("missing")] {
@@ -218,11 +221,11 @@ fn simultaneous_coordinators_contend_then_retry_after_publication() -> Result<()
             assert!(run(&root, op, "")?.status.success());
             assert!(!root.join("target").is_symlink());
         } else {
-            let mut retry = start(&root, op, NONCE)?;
+            let mut retry = start(&root, op, GENERATION)?;
             let mut responses = BufReader::new(retry.stdout.take().context("stdout")?).lines();
             assert_eq!(responses.nth(2).transpose()?.as_deref(), Some("ready"));
             fs::write(
-                root.join(format!(".sshpod-secret-v1-{NONCE}/files/input")),
+                root.join(format!(".sshpod-secret-v1-{GENERATION}/files/input")),
                 "two",
             )?;
             writeln!(retry.stdin.take().context("stdin")?, "publish")?;

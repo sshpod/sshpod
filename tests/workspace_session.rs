@@ -1,3 +1,6 @@
+#[path = "workspace_session/local_git.rs"]
+mod local_git;
+
 #[path = "workspace_session/secrets.rs"]
 mod secrets;
 
@@ -465,7 +468,6 @@ fn bootstraps_ssh_workspace_from_an_explicit_git_url() -> Result<()> {
         command
     };
     for (provider, repo, message) in [
-        ("local", url, "--repo requires an SSH provider"),
         ("remote", "file:///project", "requires a network Git URL"),
         ("remote", "File:///project", "requires a network Git URL"),
         ("remote", "/tmp/project:local", "requires a network Git URL"),
