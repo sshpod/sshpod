@@ -1,0 +1,90 @@
+//! Non-interactive commands used to prepare an OpenSSH client entry.
+
+use std::{collections::BTreeMap, time::Duration};
+
+use anyhow::{Context, Result, bail};
+
+use super::{commands::exec_args, environment_file::Delivery, time_limit};
+use crate::provider::{Bounded, Deadline, Executor, validate_name};
+
+/// A missing passwd entry, a provider failure, or malformed output leaves
+/// the client free to supply a login name. The SSH banner check is separate.
+pub(crate) fn ssh_login_user(
+    executor: &Executor,
+    container: &str,
+    user: Option<&str>,
+) -> Option<String> {
+    let args = command(container, user, "id", &["-un".into()]);
+    let Bounded::Completed(output) = executor
+        .bounded_probe(
+            &executor.provider().podman(),
+            &args,
+            "resolve workspace SSH login user",
+            256,
+            time_limit(Duration::from_secs(5)),
+        )
+        .ok()?
+    else {
+        return None;
+    };
+    let name = output.stdout.strip_suffix('\n').unwrap_or(&output.stdout);
+    (output.status.success() && validate_name(name, "SSH user").is_ok()).then(|| name.to_owned())
+}
+
+pub(crate) fn install_ssh_keys(
+    executor: &Executor,
+    container: &str,
+    user: Option<&str>,
+    script: &str,
+    keys: &[u8],
+) -> Result<()> {
+    let mut args = command(
+        container,
+        user,
+        "/bin/sh",
+        &["-c".into(), script.into(), "sshpod-ssh-authorize".into()],
+    );
+    args.insert(1, "-i".into());
+    let deadline = Deadline::from(time_limit(Duration::from_secs(15)));
+    let mut transfer = executor.private_conversation(&executor.provider().podman(), &args)?;
+    let sent = transfer.write(keys, deadline);
+    let completed = transfer.complete(deadline);
+    if completed.is_err() {
+        transfer.terminate();
+    }
+    let status = completed.context("install workspace authorized_keys")?;
+    if let Some(error) = executor.connection_lost(status, "install workspace authorized_keys") {
+        return Err(error.into());
+    }
+    if status.success() {
+        return sent.context("send SSH public keys to the workspace");
+    }
+    let detail = match status.code() {
+        Some(20) => "the session HOME must be absolute and contain no control characters",
+        Some(21) => "the installer refuses a symlink at ~/.ssh",
+        Some(22) => "the installer refuses a symlink at ~/.ssh/authorized_keys",
+        Some(23) => "~/.ssh/authorized_keys must be a regular file",
+        Some(24) => {
+            "could not lock ~/.ssh; check its permissions and retry when other installers finish"
+        }
+        _ => {
+            "check the session user's home permissions and container utilities (including ln -T and mv -T)"
+        }
+    };
+    bail!("could not install workspace authorized_keys ({status}): {detail}")
+}
+
+fn command(container: &str, user: Option<&str>, program: &str, args: &[String]) -> Vec<String> {
+    // Both commands use the session identity and the container's own HOME.
+    // A workspace directory and remoteEnv overrides are unnecessary here.
+    exec_args(
+        container,
+        "/",
+        user,
+        &BTreeMap::new(),
+        program,
+        args,
+        Delivery::Arguments,
+    )
+    .args
+}

@@ -54,8 +54,8 @@ use root::{CheckoutRoot, WorkspaceRoot};
 use runtime::ensure_runtime_supported;
 use runtime_policy::{ApprovalCommand, RuntimeApproval};
 pub(crate) use session::{
-    OpenSshTransport, SessionOptions, Started, enter, enter_openssh, enter_recoverable,
-    enter_with_environment,
+    OpenSshSetup, OpenSshTransport, SessionOptions, Started, enter, enter_openssh,
+    enter_recoverable, enter_with_environment, setup_openssh,
 };
 pub(crate) use source::{CHECKOUT_PARENT, source_input};
 use source::{CheckoutRival, checkout_path, prepare_source};

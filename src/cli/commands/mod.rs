@@ -53,9 +53,14 @@ pub fn new() -> Command {
             .arg(Arg::new("command").last(true).required(true).num_args(1..).value_name("COMMAND")
                 .help("Command and arguments to run inside the workspace, after --")))
         .subcommand(openssh_transport(workspace_command("ssh-config", "Print an OpenSSH entry for an SSH server inside the workspace", false))
-            .arg(Arg::new("check").long("check").action(ArgAction::SetTrue).help("Check for an SSH identification line before printing the entry"))
+            .arg(Arg::new("check").long("check").action(ArgAction::SetTrue).help("Check for an SSH banner and detect the workspace login user if omitted"))
             .arg(Arg::new("forward-agent").long("forward-agent").action(ArgAction::SetTrue).help("Allow the workspace SSH session to use the client agent"))
-            .arg(Arg::new("user").long("user").value_name("USER").help("OpenSSH login user inside the workspace")))
+            .arg(Arg::new("user").long("user").value_name("USER").help("OpenSSH login user inside the workspace"))
+            .arg(Arg::new("authorize-agent").long("authorize-agent").action(ArgAction::SetTrue)
+                .help("Authorize public keys from the local SSH agent for the workspace session user"))
+            .arg(Arg::new("authorize-key").long("authorize-key").value_name("PATH").action(ArgAction::Append)
+                .value_parser(clap::value_parser!(std::path::PathBuf))
+                .help("Authorize keys from a local OpenSSH public key file (repeatable)")))
         .subcommand(openssh_transport(workspace_command("ssh-proxy", "Carry an OpenSSH connection to the workspace", false))
             .hide(true).arg(Arg::new("check").long("check").action(ArgAction::SetTrue).help("Use non-interactive SSH to reach the provider for a probe")))
         .subcommand(session_environment(workspace_command("ssh", "Open a shell in a running workspace", false))
@@ -190,7 +195,6 @@ fn openssh_transport(command: Command) -> Command {
                 .long("port")
                 .value_name("PORT")
                 .value_parser(clap::value_parser!(u16).range(1..))
-                .default_value("22")
                 .help("Relay to this SSH server port on container loopback"),
         )
         .arg(
@@ -198,17 +202,17 @@ fn openssh_transport(command: Command) -> Command {
                 .long("stdio")
                 .action(ArgAction::SetTrue)
                 .conflicts_with("port")
-                .help("Run OpenSSH sshd -i directly over container standard input and output"),
+                .help("Run OpenSSH sshd -i directly over container standard input and output (default)"),
         )
         .arg(
             Arg::new("sshd-config")
                 .long("sshd-config")
                 .value_name("PATH")
-                .requires("stdio")
+                .conflicts_with("port")
                 .value_parser(clap::builder::ValueParser::new(|path: &str| {
                     super::actions::ssh_config::validate_sshd_config(path).map(|()| path.to_owned())
                 }))
-                .help("Use this absolute container path to sshd_config with --stdio"),
+                .help("Use this absolute container path to sshd_config in stdio mode"),
         )
 }
 
@@ -373,6 +377,25 @@ mod tests {
     }
 
     #[test]
+    fn only_ssh_config_accepts_authorization_flags() -> anyhow::Result<()> {
+        for flags in [
+            &["--authorize-agent"][..],
+            &["--authorize-key", "one.pub", "--authorize-key", "two.pub"],
+        ] {
+            let parse = |subcommand| {
+                new().try_get_matches_from(
+                    ["sshpod", subcommand, "demo"]
+                        .into_iter()
+                        .chain(flags.iter().copied()),
+                )
+            };
+            parse("ssh-config")?;
+            assert!(parse("ssh-proxy").is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn openssh_stdio_requires_an_absolute_config_path_and_conflicts_with_port() -> anyhow::Result<()>
     {
         use clap::error::ErrorKind;
@@ -389,7 +412,8 @@ mod tests {
             let (_, default) = default
                 .subcommand()
                 .ok_or_else(|| anyhow::anyhow!("missing subcommand"))?;
-            assert_eq!(default.get_one::<u16>("port"), Some(&22));
+            assert_eq!(default.get_one::<u16>("port"), None);
+            assert!(parse(&["--sshd-config", "/etc/ssh/custom"]).is_ok());
             assert!(parse(&["--stdio"]).is_ok());
             assert!(parse(&["--stdio", "--sshd-config", "/etc/ssh/custom", "--check"]).is_ok());
             assert!(parse(&["--stdio", "--sshd-config", &format!("/{}", "é".repeat(511))]).is_ok());
@@ -399,8 +423,8 @@ mod tests {
                     ErrorKind::ArgumentConflict,
                 ),
                 (
-                    &["--sshd-config", "/etc/ssh/custom"][..],
-                    ErrorKind::MissingRequiredArgument,
+                    &["--sshd-config", "/etc/ssh/custom", "--port", "22"][..],
+                    ErrorKind::ArgumentConflict,
                 ),
             ] {
                 assert_eq!(

@@ -15,6 +15,7 @@ pub mod pull;
 pub mod rebuild;
 pub mod secret;
 pub mod session;
+mod ssh_authorize;
 pub mod ssh_config;
 pub mod status;
 mod table;

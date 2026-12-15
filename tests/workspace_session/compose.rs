@@ -326,7 +326,12 @@ fn compose_named_network_keeps_ssh_relay_access() -> Result<()> {
             &f.0.join("socat"),
             "#!/bin/sh\nprintf 'SSH-2.0-Fixture\\r\\n'\n",
         )?;
-        let output = succeeded(workspace_command(&f, provider, "ssh-config", &["--check"])?)?;
+        let output = succeeded(workspace_command(
+            &f,
+            provider,
+            "ssh-config",
+            &["--port", "22", "--check"],
+        )?)?;
         assert!(output.contains("ProxyCommand"));
     }
     Ok(())
@@ -374,7 +379,7 @@ fn compose_observed_host_network_blocks_forward_and_checked_ssh_configuration() 
         )?;
         for (action, args) in [
             ("forward", &["8080:8080"][..]),
-            ("ssh-config", &["--check"][..]),
+            ("ssh-config", &["--port", "22", "--check"][..]),
         ] {
             let output = workspace_command(&f, provider, action, args)?;
             assert!(!output.status.success());

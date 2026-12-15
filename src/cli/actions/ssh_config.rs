@@ -14,7 +14,7 @@ use crate::{
     config::Store,
     podman::RelayNetworkError,
     provider::{probe, validate_name},
-    workspace::{self, OpenSshTransport},
+    workspace::{self, OpenSshSetup, OpenSshTransport},
 };
 
 // The client speaks SSH through this connection. The project supplies the
@@ -32,6 +32,7 @@ exit 1
 
 // Only the optional config path is passed to this fixed script.
 const CONNECT_STDIO: &str = include_str!("ssh_stdio.sh");
+const AUTHORIZE: &str = include_str!("ssh_authorize.sh");
 
 #[derive(Clone, Copy)]
 enum Transport<'a> {
@@ -95,6 +96,7 @@ pub fn execute_checked(
         user,
         forward_agent,
         check,
+        None,
     )
 }
 
@@ -119,6 +121,55 @@ pub fn execute_stdio_checked(
         user,
         forward_agent,
         check,
+        None,
+    )
+}
+
+/// Options for generating an OpenSSH entry and authorizing client keys.
+pub struct AuthorizationOptions<'a> {
+    /// Loopback port, or stdio when omitted.
+    pub port: Option<u16>,
+    /// Optional absolute container path to `sshd_config` in stdio mode.
+    pub sshd_config: Option<&'a str>,
+    /// OpenSSH login user to print in the entry.
+    pub user: Option<&'a str>,
+    /// Allow agent forwarding in the generated entry.
+    pub forward_agent: bool,
+    /// Verify the banner, detect an omitted login user, and use `BatchMode`.
+    pub check: bool,
+    /// Read public keys from the local SSH agent.
+    pub agent: bool,
+    /// Read public keys from these local files.
+    pub files: &'a [PathBuf],
+}
+
+/// Install validated public keys for the workspace session user and print its Host entry.
+///
+/// # Errors
+///
+/// Returns an error if the options or public keys are invalid, the requested
+/// check or installation fails, or the configuration cannot be written.
+pub fn execute_authorized(
+    workspace: &str,
+    provider: Option<&str>,
+    options: &AuthorizationOptions<'_>,
+) -> Result<()> {
+    ensure!(
+        options.port.is_none() || options.sshd_config.is_none(),
+        "--sshd-config conflicts with --port"
+    );
+    let transport = options
+        .port
+        .map_or(Transport::Stdio(options.sshd_config), Transport::Loopback);
+    let keys = super::ssh_authorize::collect(options.agent, options.files)?;
+    print_entry(
+        workspace,
+        provider,
+        transport,
+        options.user,
+        options.forward_agent,
+        options.check,
+        Some(keys.as_bytes()),
     )
 }
 
@@ -129,6 +180,7 @@ fn print_entry(
     user: Option<&str>,
     forward_agent: bool,
     check: bool,
+    keys: Option<&[u8]>,
 ) -> Result<()> {
     match transport {
         Transport::Loopback(port) => {
@@ -140,7 +192,8 @@ fn print_entry(
     if let Some(user) = user {
         validate_name(user, "SSH user")?;
     }
-    let provider = workspace::connection_provider(&Store::discover()?, workspace, provider)?;
+    let store = Store::discover()?;
+    let provider = workspace::connection_provider(&store, workspace, provider)?;
     let executable = executable_path()?;
     let path = executable
         .to_str()
@@ -152,6 +205,32 @@ fn print_entry(
     if check {
         check_banner(&executable, workspace, &provider, transport)?;
     }
+    let detect_user = check && user.is_none();
+    let detected = if detect_user || keys.is_some() {
+        let setup = workspace::setup_openssh(
+            &store,
+            workspace,
+            &provider,
+            OpenSshSetup {
+                check,
+                detect_user,
+                authorization: keys.map(|keys| (AUTHORIZE, keys)),
+            },
+        );
+        if keys.is_some() {
+            setup.with_context(|| {
+                format!(
+                    "authorize SSH public keys for workspace {workspace:?} on provider {provider:?}"
+                )
+            })?
+        } else {
+            // Login discovery is best effort after a successful banner check.
+            setup.ok().flatten()
+        }
+    } else {
+        None
+    };
+    let user = user.or(detected.as_deref());
     let quoted = quote_proxy_argument(path);
     let mut out = io::stdout().lock();
     writeln!(

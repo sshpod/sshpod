@@ -1,0 +1,251 @@
+//! Validate and collect client public keys before opening a workspace session.
+
+use std::{
+    collections::HashSet,
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use rustix::fs::{Mode, OFlags, open};
+
+use crate::provider::probe::{self, ProbeOutput};
+
+const PAYLOAD_LIMIT: usize = 64 * 1024;
+const LINE_LIMIT: usize = 16 * 1024;
+const KEY_LIMIT: usize = 64;
+
+pub(super) fn collect(agent: bool, files: &[PathBuf]) -> Result<String> {
+    ensure!(
+        files.len() <= KEY_LIMIT,
+        "pass at most {KEY_LIMIT} --authorize-key files"
+    );
+    let mut keys = Keys::default();
+    for path in files {
+        let source = || {
+            format!(
+                "read public keys from --authorize-key {}",
+                crate::diagnostics::bounded_quote(&path.to_string_lossy())
+            )
+        };
+        let bytes = read_file(path).with_context(source)?;
+        keys.add(&bytes).with_context(source)?;
+    }
+    if agent {
+        keys.add(&agent_keys()?)
+            .context("validate public keys from the local SSH agent")?;
+    }
+    ensure!(
+        !keys.payload.is_empty(),
+        "no public keys found; load a key into the local SSH agent or pass a populated --authorize-key file"
+    );
+    // The installer commits only after this empty terminator arrives.
+    keys.payload.push('\n');
+    Ok(keys.payload)
+}
+
+fn read_file(path: &Path) -> Result<Vec<u8>> {
+    // Inspect the opened descriptor. NONBLOCK keeps a FIFO from blocking open.
+    let fd = open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )
+    .context("open a public key file without following symlinks")?;
+    let file = File::from(fd);
+    ensure!(
+        file.metadata()?.is_file(),
+        "select a regular public key file"
+    );
+    let mut bytes = Vec::new();
+    file.take(PAYLOAD_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= PAYLOAD_LIMIT,
+        "public key file exceeds 64 KiB"
+    );
+    Ok(bytes)
+}
+
+fn agent_keys() -> Result<Vec<u8>> {
+    let mut command = Command::new("ssh-add");
+    command
+        .args(["-L"])
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("LC_ALL", "C");
+    match probe::client_read(command, PAYLOAD_LIMIT, "read local SSH agent public keys")? {
+        ProbeOutput::Completed(status, stdout, _) if status.success() => Ok(stdout),
+        // OpenSSH reports an empty agent on stdout with status 1.
+        ProbeOutput::Completed(status, stdout, _)
+            if status.code() == Some(1) && stdout == b"The agent has no identities.\n" =>
+        {
+            Ok(Vec::new())
+        }
+        ProbeOutput::Completed(..) => {
+            bail!("ssh-add -L failed; check SSH_AUTH_SOCK and load a key into the local SSH agent")
+        }
+        ProbeOutput::TimedOut(..) => bail!("ssh-add -L timed out; check the local SSH agent"),
+        ProbeOutput::Exceeded(_) => bail!("ssh-add -L returned more than 64 KiB"),
+        ProbeOutput::Matched => bail!("local SSH agent read ended early"),
+    }
+}
+
+#[derive(Default)]
+struct Keys {
+    identities: HashSet<(String, String)>,
+    count: usize,
+    payload: String,
+}
+
+impl Keys {
+    fn add(&mut self, bytes: &[u8]) -> Result<()> {
+        let text = std::str::from_utf8(bytes).context("public keys must be UTF-8")?;
+        ensure!(
+            !text.contains("PRIVATE KEY"),
+            "private key material rejected; select the corresponding .pub file"
+        );
+        for (index, line) in text.split_terminator('\n').enumerate() {
+            self.add_line(line)
+                .with_context(|| format!("invalid public key input on line {}", index + 1))?;
+        }
+        Ok(())
+    }
+
+    fn add_line(&mut self, line: &str) -> Result<()> {
+        ensure!(
+            !line.chars().any(char::is_control),
+            "control character in public key input"
+        );
+        ensure!(line.len() <= LINE_LIMIT, "public key line exceeds 16 KiB");
+        let line = line.trim_matches(' ');
+        if line.is_empty() || line.starts_with('#') {
+            return Ok(());
+        }
+        let mut fields = line.splitn(2, ' ');
+        let kind = fields.next().unwrap_or_default();
+        ensure!(
+            matches!(
+                kind,
+                "ssh-ed25519"
+                    | "sk-ssh-ed25519@openssh.com"
+                    | "ecdsa-sha2-nistp256"
+                    | "ecdsa-sha2-nistp384"
+                    | "ecdsa-sha2-nistp521"
+                    | "sk-ecdsa-sha2-nistp256@openssh.com"
+                    | "ssh-rsa"
+            ),
+            "use a supported OpenSSH public key type without authorized_keys options"
+        );
+        let rest = fields.next().unwrap_or_default().trim_start_matches(' ');
+        let encoded = rest.split(' ').next().unwrap_or_default();
+        ensure!(valid_base64(encoded), "invalid public key base64");
+        self.count += 1;
+        ensure!(
+            self.count <= KEY_LIMIT,
+            "select at most {KEY_LIMIT} public keys"
+        );
+        if self
+            .identities
+            .insert((kind.to_owned(), encoded.to_owned()))
+        {
+            ensure!(
+                self.payload.len() + line.len() + 1 < PAYLOAD_LIMIT,
+                "public key payload exceeds 64 KiB"
+            );
+            self.payload.push_str(line);
+            self.payload.push('\n');
+        }
+        Ok(())
+    }
+}
+
+fn sextet(byte: u8) -> Option<u8> {
+    match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+fn valid_base64(encoded: &str) -> bool {
+    if !(16..=8192).contains(&encoded.len()) || !encoded.len().is_multiple_of(4) {
+        return false;
+    }
+    let data = encoded.trim_end_matches('=');
+    let padding = encoded.len() - data.len();
+    let mask = match padding {
+        0 => 0,
+        1 => 0b11,
+        2 => 0b1111,
+        _ => return false,
+    };
+    data.bytes().all(|byte| sextet(byte).is_some())
+        && data
+            .bytes()
+            .last()
+            .and_then(sextet)
+            .is_some_and(|last| last & mask == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+
+    use super::*;
+
+    #[test]
+    fn rejects_options_private_keys_controls_and_invalid_base64() {
+        for line in [
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "ssh-ed25519 AAAAAAAAAAAAAAAA PRIVATE KEY",
+            "command=\"true\" ssh-ed25519 AAAAAAAAAAAAAAAA",
+            "ssh-dss AAAAAAAAAAAAAAAA",
+            "ssh-ed25519 AAAAAAAAAAAAAAAA\tcomment",
+            "ssh-ed25519 AAAAAAAAAAAAAAAA\r",
+            "ssh-ed25519 AAAAAAAAAAAAAAAA\u{85}",
+            "ssh-ed25519 AAAAAAAAAAAAAAAA\ninjected directive",
+            "ssh-ed25519 AAAAAAAAAAAAAAA!",
+            "ssh-ed25519 AAAAAAAAAAAAAB==",
+            "ssh-ed25519 AAAAAAAAAAAAA===",
+            "ssh-ed25519 AAAAAAAAAA=AAAAA",
+            "ssh-ed25519",
+        ] {
+            assert!(Keys::default().add(line.as_bytes()).is_err(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn preserves_order_and_first_comment() -> Result<()> {
+        let mut keys = Keys::default();
+        keys.add(
+            b"# ignored\n  \n ssh-ed25519 AAAAAAAAAAAAAAAA first\nssh-rsa AAAAAAAAAAAAAAA= second",
+        )?;
+        keys.add(b"ssh-ed25519 AAAAAAAAAAAAAAAA different\n")?;
+        assert_eq!(
+            keys.payload,
+            "ssh-ed25519 AAAAAAAAAAAAAAAA first\nssh-rsa AAAAAAAAAAAAAAA= second\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn bounds_key_count_line_and_payload() -> Result<()> {
+        let repeated = "ssh-ed25519 AAAAAAAAAAAAAAAA\n".repeat(KEY_LIMIT + 1);
+        assert!(Keys::default().add(repeated.as_bytes()).is_err());
+        let oversized = format!("ssh-ed25519 AAAAAAAAAAAAAAAA {}", "x".repeat(LINE_LIMIT));
+        assert!(Keys::default().add(oversized.as_bytes()).is_err());
+        let mut payload = String::new();
+        let comment = "x".repeat(15000);
+        for byte in b'A'..=b'E' {
+            let encoded = char::from(byte).to_string().repeat(16);
+            writeln!(payload, "ssh-ed25519 {encoded} {comment}")?;
+        }
+        assert!(Keys::default().add(payload.as_bytes()).is_err());
+        Ok(())
+    }
+}

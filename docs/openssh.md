@@ -48,13 +48,13 @@ a working provider, and access to build the test image.
 ## Connecting to an in-container SSH server
 
 Use `sshpod ssh` for a shell in any running workspace. For an OpenSSH client
-or an editor with Remote SSH support, choose between starting OpenSSH over
-stdio and relaying to an SSH server already listening inside the container.
+or an editor with Remote SSH support, sshpod starts OpenSSH over stdio by default. Use `--port` to relay to an SSH
+server already listening inside the container.
 
 ### Start OpenSSH over stdio
 
 Install `openssh-server` in the workspace image and add your client public key
-to the login user's `~/.ssh/authorized_keys`. With `--stdio`, each connection
+to the login user's `~/.ssh/authorized_keys`. By default, each connection
 starts `sshd -i` as the workspace session user and carries SSH directly over
 the container's standard input and output. This mode needs no background
 daemon, `socat`, BusyBox `nc`, or listening TCP port. It works with
@@ -64,7 +64,7 @@ generated host entry. [OpenSSH server manual](https://man.openbsd.org/sshd.8)
 
 ```sh
 sshpod up demo --provider vm
-sshpod ssh-config demo --provider vm --stdio --user developer --check
+sshpod ssh-config demo --provider vm --authorize-key ~/.ssh/id_ed25519.pub --check
 ```
 
 By default sshpod uses public-key authentication and generates an Ed25519 host
@@ -86,15 +86,15 @@ Keep its parent directories under trusted control. If the image uses a
 different home directory or sets `XDG_STATE_HOME`, adjust the mount target
 accordingly.
 
-Use `--stdio --sshd-config /etc/ssh/workspace_sshd_config` to supply a custom
+Use `--sshd-config /etc/ssh/workspace_sshd_config` to supply a custom
 configuration at an absolute path inside the container. In that mode the
 configuration and its host keys must be readable by the workspace session user,
-and the project manages their persistence. Keep the generated entry's
-`--stdio` option when using `--sshd-config`. [OpenSSH server configuration manual](https://man.openbsd.org/sshd_config.5)
+and the project manages their persistence. The generated proxy command always
+includes `--stdio` for this transport. [OpenSSH server configuration manual](https://man.openbsd.org/sshd_config.5)
 
 ### Relay to a running SSH server
 
-Without `--stdio`, sshpod relays to port 22 on container loopback by default.
+Pass `--port 22` to relay to port 22 on container loopback.
 Configure the listening daemon, login user, authorized keys, and persistent
 host keys in your image or project setup. The container also needs `socat`
 or BusyBox `nc`.
@@ -112,8 +112,8 @@ Named Compose networks and other isolated networks remain usable.
 
 `--port` changes only the relay destination; it neither configures an SSH
 daemon nor publishes a port. Provider `sshArgs` port settings are independent.
-Choose one of `--port` and `--stdio`. Unchecked `ssh-config` still prints configuration, but the generated loopback entry
-cannot relay to a host-network workspace. Ordinary `sshpod ssh` and
+`--port` conflicts with `--stdio` and `--sshd-config`. The loopback transport
+requires an isolated network even when you generate the entry offline. Ordinary `sshpod ssh` and
 `sshpod exec` use Podman exec and remain available.
 
 ```sh
@@ -128,8 +128,38 @@ The entry uses the absolute binary path, so your editor can connect even when
 its PATH differs from your shell's. Regenerate the entry if you move the
 binary or an upgrade removes the referenced executable. The optional `--check`
 verifies that the running workspace's SSH connection receives an identification line
-before printing the entry. It uses non-interactive SSH on providers and stops
-after 30 seconds. It does not authenticate as the container user. Connect using the printed host entry.
+before printing the entry. The banner probe allows 30 seconds and uses SSH
+BatchMode on remote providers. With `--check`, sshpod also tries to resolve
+the workspace session username when `--user` is omitted. If the lookup fails,
+the entry leaves `User` unset and OpenSSH uses its configured login name.
+Supply `--user` to set it explicitly and skip the lookup. With neither
+`--check` nor an authorization flag, `ssh-config` operates offline.
+
+### Authorize client public keys
+
+Use `--authorize-key PATH` for a local OpenSSH public-key file, or
+`--authorize-agent` for all public keys listed by the local SSH agent. You can
+repeat `--authorize-key` and combine the two flags. sshpod validates the keys
+on the client and installs them as the workspace session user in
+`$HOME/.ssh/authorized_keys`. An explicit `--user` sets the printed login
+name. Configure that user's keys separately if it differs from the session user.
+If your server uses a custom `AuthorizedKeysFile`, configure that file in
+the workspace.
+
+The installer merges keys with existing entries, preserves their options, sets
+directory and file permissions to 0700 and 0600, and refuses symlinks at
+`~/.ssh` or `~/.ssh/authorized_keys`. Keep the home directory and its
+parents under trusted control. Authorization works on local and SSH
+providers. Add `--check` to verify the server before installation and use
+BatchMode for the provider. Only the Host entry is written to stdout.
+
+```sh
+sshpod ssh-config demo --provider vm --authorize-agent --check >> ~/.ssh/config
+```
+
+### Connect
+
+Connect using the printed host entry.
 
 ```sh
 ssh demo.vm.sshpod

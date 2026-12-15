@@ -11,7 +11,7 @@ use anyhow::{Result, ensure};
 
 use super::super::{Fixture, provider_fixture, script};
 
-fn fixture() -> Result<Fixture> {
+pub(super) fn fixture() -> Result<Fixture> {
     let f = Fixture::new()?;
     let podman = f.0.join("custom podman");
     // Model the container's absolute executable paths independently of the test host.
@@ -31,7 +31,7 @@ fn fixture() -> Result<Fixture> {
 fn command(f: &Fixture, provider: &str, action: &str) -> Command {
     let mut command = f.command(provider);
     command
-        .args([action, "demo", "--provider", provider, "--stdio"])
+        .args([action, "demo", "--provider", provider])
         .env_remove("XDG_STATE_HOME");
     command
 }
@@ -281,7 +281,7 @@ exec "$REAL_SSH_KEYGEN" "$@"
     );
 
     script(&f.0.join("ssh-keygen"), "#!/bin/sh\nexit 98\n")?;
-    let next = succeeded(command(&f, "remote", "ssh-proxy").output()?)?;
+    let next = succeeded(command(&f, "remote", "ssh-proxy").arg("--stdio").output()?)?;
     assert_hardened_options(&next, &key)?;
     assert_eq!(original.ino(), fs::metadata(&key)?.ino());
     assert_eq!(

@@ -219,7 +219,9 @@ fn shell_attach_and_relay_use_the_recorded_ids() -> Result<()> {
         assert_eq!(success(ssh.env("SHELL", &shell))?.stdout, b"123:456");
     }
     let relay = success(
-        command(&f, "remote", "ssh-proxy").env("RUNTIME_RESULT", r#"{"NetworkMode":"bridge"}"#),
+        command(&f, "remote", "ssh-proxy")
+            .env("RUNTIME_RESULT", r#"{"NetworkMode":"bridge"}"#)
+            .args(["--port", "22"]),
     )?;
     assert_eq!(relay.stdout, b"123:456");
     assert_eq!(

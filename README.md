@@ -196,7 +196,7 @@ A running workspace stays up when a client disconnects. You can set
 `sshpod down` when you want to stop the workspace and its processes.
 
 For persistent agent sessions inside the container, install `openssh-server`
-and add the alias printed by [`sshpod ssh-config --stdio`](docs/openssh.md) to Herdr:
+and add the alias printed by [`sshpod ssh-config`](docs/openssh.md) to Herdr:
 
 ```sh
 herdr machine add myproject.sandbox.sshpod
@@ -758,7 +758,10 @@ and never include parser text or configuration values; the recorded workspace
 folder is used as is, bidirectional controls included, but never printed; run the command without `--recover` to see the full
 error. For an OpenSSH client or an editor with Remote SSH support,
 install `openssh-server` in the container and print a host entry with
-`sshpod ssh-config demo --provider vm --stdio --check`. For an existing daemon
+`sshpod ssh-config demo --provider vm --check`. This uses native OpenSSH over stdio and detects the
+workspace login user when possible. Use `--authorize-agent` or
+`--authorize-key ~/.ssh/id_ed25519.pub` to install client public keys for the
+workspace session user. For an existing daemon
 listening inside the container, use `--port`; see
 [OpenSSH and editor access](docs/openssh.md) and
 [agent forwarding](docs/agent-forwarding.md).
@@ -939,7 +942,7 @@ sshpod secret rm <workspace> --to <container-dir> [--provider <name>]
 sshpod ssh <workspace> [--provider <name>] [--start | --recover] [--env <NAME[=VALUE]>]... [--env-file <path>]...
 sshpod exec <workspace> [--provider <name>] [--recover] [--env <NAME[=VALUE]>]... [--env-file <path>]... -- <command> [args...]
 sshpod forward <workspace> [--provider <name>] [--close-wait <seconds>] [[LOCAL:]REMOTE]
-sshpod ssh-config <workspace> [--provider <name>] [--port <port> | --stdio [--sshd-config <path>]] [--user <user>] [--check] [--forward-agent]
+sshpod ssh-config <workspace> [--provider <name>] [--port <port> | [--stdio] [--sshd-config <path>]] [--user <user>] [--check] [--forward-agent] [--authorize-agent] [--authorize-key <path>]...
 sshpod customizations <workspace> [--provider <name>] [--tool <name>]
 
 # Providers and diagnostics

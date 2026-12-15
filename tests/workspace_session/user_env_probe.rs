@@ -934,7 +934,9 @@ fn none_and_diagnostic_commands_never_probe() -> Result<()> {
         .args(["doctor", "--provider", "local"])
         .output()?;
     let relay = success(
-        command(&f, "local", "ssh-proxy").env("RUNTIME_RESULT", r#"{"NetworkMode":"bridge"}"#),
+        command(&f, "local", "ssh-proxy")
+            .env("RUNTIME_RESULT", r#"{"NetworkMode":"bridge"}"#)
+            .args(["--port", "22"]),
     )?;
     assert_eq!(relay.stdout, b"relayed");
     success(&mut command(&f, "local", "delete"))?;

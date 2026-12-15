@@ -6,6 +6,9 @@ use anyhow::{Result, ensure};
 
 use super::{Fixture, script};
 
+#[path = "ssh_config/authorize.rs"]
+mod authorize;
+
 #[path = "ssh_config/stdio.rs"]
 mod stdio;
 
@@ -32,7 +35,15 @@ fn stalling_inspection(provider: &str) -> Result<()> {
     let started = std::time::Instant::now();
     let output = f
         .command(provider)
-        .args(["ssh-config", "demo", "--provider", provider, "--check"])
+        .args([
+            "ssh-config",
+            "demo",
+            "--provider",
+            provider,
+            "--port",
+            "22",
+            "--check",
+        ])
         .output()?;
     assert!(!output.status.success());
     assert_eq!(output.stdout, [] as [u8; 0]);
@@ -266,7 +277,15 @@ fn check_bounds_and_escapes_only_the_first_child_error_line() -> Result<()> {
                     "diagnostic output\n".repeat(4096)
                 ),
             )
-            .args(["ssh-config", "demo", "--provider", "local", "--check"])
+            .args([
+                "ssh-config",
+                "demo",
+                "--provider",
+                "local",
+                "--port",
+                "22",
+                "--check",
+            ])
             .output()?;
         assert!(!output.status.success());
         assert_eq!(output.stdout, [] as [u8; 0]);

@@ -4,6 +4,26 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
+## Unreleased
+
+- Default `sshpod ssh-config` and `sshpod ssh-proxy` to native OpenSSH `--stdio`
+  (`sshd -i`) when `--port` is omitted (pre-1.0 CLI default change; pass
+  `--port <PORT>` explicitly to use the legacy loopback relay). `--sshd-config`
+  now works without passing `--stdio` explicitly, and generated stdio
+  `ProxyCommand` entries continue to emit `--stdio` explicitly.
+
+- Auto-detect the workspace session login user (`id -un`) in
+  `sshpod ssh-config --check` when `--user` is omitted, validating container
+  output before emitting `User <name>` while keeping unchecked `ssh-config`
+  offline.
+
+- Add opt-in `--authorize-agent` and repeatable `--authorize-key <PATH>` flags
+  to `sshpod ssh-config` to strictly validate client OpenSSH public keys and
+  atomically merge them into the workspace session user's
+  `~/.ssh/authorized_keys` (`0700`/`0600`), preserving existing entries and
+  restrictions, refusing symlinks, and keeping stdout restricted to the
+  generated `Host` block.
+
 ## [0.5.0] - 2026-12-15
 
 - Support native OpenSSH inetd (`sshd -i`) sessions via `--stdio` (and optional

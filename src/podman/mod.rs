@@ -15,6 +15,7 @@ mod environment_file;
 mod image;
 mod liveness;
 mod mapping_info;
+mod openssh;
 mod ports;
 mod removal;
 mod runtime_info;
@@ -36,6 +37,7 @@ pub(crate) use image::{
 };
 pub(crate) use liveness::{Liveness, Logs, Outcome, Sample, StartupError, logs_hint};
 pub(crate) use mapping_info::mapping_facts;
+pub(crate) use openssh::{install_ssh_keys, ssh_login_user};
 pub(crate) use ports::{
     BindScope, EngineLocation, PortBinding, PublishedPort, engine_location, published_ports,
     publishes_ports,

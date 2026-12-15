@@ -59,7 +59,8 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     examples!(
         "ssh-config",
-        "sshpod ssh-config myproject --provider vm --stdio --check >> ~/.ssh/config",
+        "sshpod ssh-config myproject --provider vm --check >> ~/.ssh/config",
+        "sshpod ssh-config myproject --provider vm --authorize-key ~/.ssh/id_ed25519.pub --check",
         "sshpod ssh-config myproject --provider vm --port 2222 --user developer --forward-agent",
     ),
     examples!(

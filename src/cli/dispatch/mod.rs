@@ -1,5 +1,7 @@
 //! Convert parsed command arguments into explicit operations for the binary.
 
+use std::path::PathBuf;
+
 use anyhow::{Context, Result, bail, ensure};
 use clap::ArgMatches;
 
@@ -33,6 +35,27 @@ pub enum Invocation {
         /// Check for an SSH banner before printing the entry.
         check: bool,
     },
+    /// Print an OpenSSH entry and install client public keys for the workspace session user.
+    SshConfigAuthorize {
+        /// Logical workspace name.
+        workspace: String,
+        /// Optional provider target selection.
+        provider: Option<String>,
+        /// Loopback port, or stdio when omitted.
+        port: Option<u16>,
+        /// Optional absolute container path to `sshd_config`.
+        sshd_config: Option<String>,
+        /// OpenSSH login user.
+        user: Option<String>,
+        /// Enable OpenSSH client agent forwarding.
+        forward_agent: bool,
+        /// Check for an SSH banner before authorizing keys.
+        check: bool,
+        /// Read public keys from the client agent.
+        authorize_agent: bool,
+        /// Read public keys from these client files.
+        authorize_keys: Vec<PathBuf>,
+    },
     /// Connect an OpenSSH client directly to an inetd-mode server.
     SshProxyStdio {
         /// Logical workspace name.
@@ -53,6 +76,19 @@ pub enum Invocation {
 /// Returns an error if the parsed arguments cannot be dispatched.
 pub fn invocation(matches: &ArgMatches) -> Result<Invocation> {
     match matches.subcommand() {
+        Some(("ssh-config", args)) if authorizes_keys(args) => Ok(Invocation::SshConfigAuthorize {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            port: args.get_one::<u16>("port").copied(),
+            sshd_config: args.get_one::<String>("sshd-config").cloned(),
+            user: args.get_one::<String>("user").cloned(),
+            forward_agent: args.get_flag("forward-agent"),
+            check: args.get_flag("check"),
+            authorize_agent: args.get_flag("authorize-agent"),
+            authorize_keys: args
+                .get_many::<PathBuf>("authorize-key")
+                .map_or_else(Vec::new, |paths| paths.cloned().collect()),
+        }),
         Some(("ssh-config", args)) if uses_stdio(args) => Ok(Invocation::SshConfigStdio {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
@@ -72,7 +108,11 @@ pub fn invocation(matches: &ArgMatches) -> Result<Invocation> {
 }
 
 fn uses_stdio(args: &ArgMatches) -> bool {
-    args.try_get_one::<bool>("stdio").ok().flatten() == Some(&true)
+    args.get_one::<u16>("port").is_none()
+}
+
+fn authorizes_keys(args: &ArgMatches) -> bool {
+    args.get_flag("authorize-agent") || args.contains_id("authorize-key")
 }
 
 /// Convert parsed command-line arguments into an action.
@@ -80,7 +120,7 @@ fn uses_stdio(args: &ArgMatches) -> bool {
 /// # Errors
 ///
 /// Returns an error if the parsed arguments contain no supported subcommand.
-/// Use [`invocation`] to dispatch OpenSSH stdio commands.
+/// Use [`invocation`] to dispatch OpenSSH stdio and key authorization commands.
 pub fn handler(matches: &ArgMatches) -> Result<Action> {
     match matches.subcommand() {
         Some(("agent-lifetime", args)) => agent_lifetime(args),
@@ -138,6 +178,9 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
         }),
+        Some(("ssh-config", args)) if authorizes_keys(args) => {
+            bail!("use invocation dispatch for OpenSSH key authorization")
+        }
         Some(("ssh-config" | "ssh-proxy", args)) if uses_stdio(args) => {
             bail!("use invocation dispatch for OpenSSH --stdio")
         }

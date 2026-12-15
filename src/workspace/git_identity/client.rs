@@ -164,7 +164,8 @@ fn config_path(key: &'static str) -> Result<Option<PathBuf>> {
 
 fn read_git(git: Command) -> Result<Option<ClientIdentity>> {
     // Include room for overridden records while bounding the entire read.
-    let output = probe::client_read(git, 64 * 1024).context(setup("could not be read with git"))?;
+    let output = probe::client_read(git, 64 * 1024, "client Git identity read")
+        .context(setup("could not be read with git"))?;
     match output {
         ProbeOutput::Completed(status, bytes, stderr) => {
             Ok(interpret(status.code(), &bytes, !stderr.is_empty())?)

@@ -26,6 +26,8 @@ fn ssh_relays_reject_unavailable_malformed_and_oversized_network_observations() 
                     "demo",
                     "--provider",
                     provider,
+                    "--port",
+                    "22",
                 ]);
                 if check {
                     command.arg("--check");
@@ -110,7 +112,15 @@ fn isolated_and_named_networks_allow_relays_despite_changed_host_configuration()
             let output = f
                 .command(provider)
                 .env("RUNTIME_RESULT", json!({"NetworkMode":mode}).to_string())
-                .args(["ssh-config", "demo", "--provider", provider, "--check"])
+                .args([
+                    "ssh-config",
+                    "demo",
+                    "--provider",
+                    provider,
+                    "--port",
+                    "22",
+                    "--check",
+                ])
                 .output()?;
             ensure!(
                 output.status.success(),

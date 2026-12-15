@@ -167,8 +167,16 @@ fn ssh_transport_never_probes_the_agent_or_starts_an_agent_lease() -> Result<()>
     let listener = UnixListener::bind(&socket)?;
     listener.set_nonblocking(true)?;
     for args in [
-        &["ssh-proxy", "demo", "--provider", "local"][..],
-        &["ssh-config", "demo", "--provider", "local", "--check"],
+        &["ssh-proxy", "demo", "--provider", "local", "--port", "22"][..],
+        &[
+            "ssh-config",
+            "demo",
+            "--provider",
+            "local",
+            "--port",
+            "22",
+            "--check",
+        ],
     ] {
         let out = f
             .command("local")
