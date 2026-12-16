@@ -28,8 +28,15 @@ may be combined or rewritten as the prototype evolves.
   (`<workspace>.<provider>.sshpod`), `~/.local/state/sshpod-sshd/ssh_host_ed25519_key`,
   and `~/.ssh/authorized_keys` contract so switching between native `--stdio`
   and `--sshpod-agent` preserves `known_hosts` and Herdr reconnects. Validates
-  keys for companion compatibility (Ed25519, RSA, and NIST ECDSA; rejects `sk-*`
-  security keys before writing) and installs keys before checking the banner.
+  keys for companion compatibility (Ed25519, RSA, and NIST ECDSA within
+  `sshpod-agent`'s 8 KiB line limit; rejects `sk-*` security keys and oversized
+  lines before writing) and installs keys before checking the banner.
+
+- Remove the `awk` dependency from workspace SSH key authorization
+  (`--authorize-key` and `--authorize-agent`) so key installation and merges
+  work on minimal images such as `ubi9/ubi-micro` that ship POSIX `sh` and
+  coreutils without `awk`, and report missing container utilities clearly on
+  exit status `127`.
 
 - Add independently selectable workspace health and monitoring commands that
   work alongside native OpenSSH, `--sshpod-agent`, or plain `sshpod ssh`:

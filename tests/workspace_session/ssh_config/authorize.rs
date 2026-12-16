@@ -427,11 +427,11 @@ fn authorizes_and_merges_without_awk_and_reports_missing_utilities() -> Result<(
     let f = fixture()?;
     let minimal_bin = f.0.join("minimal-bin");
     fs::create_dir(&minimal_bin)?;
+    let path_var = std::env::var_os("PATH").ok_or_else(|| anyhow::anyhow!("expected PATH"))?;
     for tool in ["mkdir", "chmod", "mktemp", "ln", "mv", "rm", "rmdir"] {
-        let source = ["/usr/bin", "/bin"]
-            .into_iter()
-            .map(|dir| Path::new(dir).join(tool))
-            .find(|path| path.exists())
+        let source = std::env::split_paths(&path_var)
+            .map(|dir| dir.join(tool))
+            .find(|path| path.is_file())
             .ok_or_else(|| anyhow::anyhow!("expected {tool} on host PATH"))?;
         symlink(source, minimal_bin.join(tool))?;
     }
