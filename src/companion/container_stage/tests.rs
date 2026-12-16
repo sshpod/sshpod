@@ -28,6 +28,7 @@ use crate::{
 use super::*;
 
 const FIXTURE_WORKER: &str = "companion::container_stage::tests::fixture_worker";
+const ARCHITECTURE_TIMEOUT_CASE: &str = "architecture-timeout";
 const CONTAINER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const IMAGE: &str = "fixture:image";
 const IMAGE_ID: &str = "123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0";
@@ -88,6 +89,11 @@ fn fixture(case: &str) -> Result<()> {
     let search = env::var_os("PATH").context("test runner needs PATH")?;
     let path = env::join_paths(std::iter::once(bin).chain(env::split_paths(&search)))?;
     let user = session_user();
+    let short_timeout = if case == ARCHITECTURE_TIMEOUT_CASE {
+        "1"
+    } else {
+        "0"
+    };
     let output = Command::new(env::current_exe()?)
         .args(["--exact", FIXTURE_WORKER, "--nocapture"])
         .env("PATH", path)
@@ -96,7 +102,7 @@ fn fixture(case: &str) -> Result<()> {
         .env("COMPANION_UID", user.uid.to_string())
         .env("COMPANION_GID", user.gid.to_string())
         .env("COMPANION_IMAGE_ID", IMAGE_ID)
-        .env("SSHPOD_TEST_SHORT_PODMAN_TIMEOUT", "1")
+        .env("SSHPOD_TEST_SHORT_PODMAN_TIMEOUT", short_timeout)
         .output()?;
     ensure!(
         output.status.success(),
@@ -116,6 +122,11 @@ fn executable(path: &Path, content: &[u8]) -> Result<()> {
 #[test]
 fn container_arch_detection_and_image_fallback() -> Result<()> {
     fixture("architecture")
+}
+
+#[test]
+fn stalled_container_arch_probe_times_out() -> Result<()> {
+    fixture(ARCHITECTURE_TIMEOUT_CASE)
 }
 
 #[test]
@@ -212,14 +223,12 @@ fn fixture_worker() -> Result<()> {
             podman: root.join("bin/podman"),
         },
     );
-    if case == "architecture" {
-        return architecture(&root, &executor);
+    match case.as_str() {
+        "architecture" => architecture(&root, &executor),
+        ARCHITECTURE_TIMEOUT_CASE => architecture_timeout(&root, &executor),
+        "https" => https(&root),
+        _ => dispatch(&case, &root, &executor, Some(&session_user().to_string())),
     }
-    if case == "https" {
-        return https(&root);
-    }
-
-    dispatch(&case, &root, &executor, Some(&session_user().to_string()))
 }
 
 fn session_user() -> Ids {
@@ -333,7 +342,10 @@ fn architecture(root: &Path, executor: &Executor) -> Result<()> {
     assert_eq!(fs::read_to_string(root.join("podman.log"))?, "uname\n");
     set(&"x".repeat(257), 0, "amd64")?;
     assert!(detect_arch(executor, CONTAINER, IMAGE).is_err());
-    set("", 0, "amd64")?;
+    Ok(())
+}
+
+fn architecture_timeout(root: &Path, executor: &Executor) -> Result<()> {
     fs::write(root.join("slow-uname"), "")?;
     let error = detect_arch(executor, CONTAINER, IMAGE)
         .err()

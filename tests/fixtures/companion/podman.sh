@@ -11,7 +11,8 @@ fi
 shift
 if [ "$2" = uname ] && [ "$3" = -m ]; then
     printf '%s\n' uname >>"$FIXTURE/podman.log"
-    [ ! -f "$FIXTURE/slow-uname" ] || exec sleep 15
+    # Longer than the shortened test deadline, shorter than the normal probe deadline.
+    [ ! -f "$FIXTURE/slow-uname" ] || exec sleep 5
     cat "$FIXTURE/uname-arch"
     exit "$(cat "$FIXTURE/uname-status")"
 fi
