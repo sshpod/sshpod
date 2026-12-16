@@ -1,5 +1,6 @@
 # Run as the workspace session user. Stdin ends with an empty commit marker.
 set -eu
+set -f
 umask 077
 
 case "${HOME:-}" in
@@ -31,6 +32,108 @@ check_destination() {
     fi
 }
 
+tab=$(printf '\t')
+nl='
+'
+default_ifs=" ${tab}${nl}"
+seen=$nl
+
+trim_blanks() {
+    trimmed=$1
+    while :; do
+        case $trimmed in
+            '        '*) trimmed=${trimmed#'        '} ;;
+            ' '*) trimmed=${trimmed#' '} ;;
+            "$tab"*) trimmed=${trimmed#"$tab"} ;;
+            *) break ;;
+        esac
+    done
+}
+
+# Skip an optional leading authorized_keys options field (which may contain
+# double-quoted spaces and backslash escapes) and extract "type base64".
+key_pair() {
+    trim_blanks "$1"
+    line=$trimmed
+    pair=''
+    case $line in
+        ''|'#'*) return 0 ;;
+        ssh-*|sk-*|ecdsa-*) ;;
+        *)
+            scan=$line
+            in_quote=0
+            matched_opt=0
+            while [ -n "$scan" ]; do
+                if [ "$in_quote" -eq 0 ]; then
+                    case $scan in
+                        ' '*|"$tab"*)
+                            if [ "$matched_opt" -eq 1 ]; then
+                                trim_blanks "$scan"
+                                line=$trimmed
+                            fi
+                            break
+                            ;;
+                        '"'*)
+                            in_quote=1
+                            matched_opt=1
+                            scan=${scan#'"'}
+                            ;;
+                        '\'*)
+                            scan=${scan#'\'}
+                            [ -n "$scan" ] || break
+                            matched_opt=1
+                            scan=${scan#?}
+                            ;;
+                        *)
+                            matched_opt=1
+                            scan=${scan#?}
+                            ;;
+                    esac
+                else
+                    case $scan in
+                        '"'*)
+                            in_quote=0
+                            scan=${scan#'"'}
+                            ;;
+                        '\'*)
+                            scan=${scan#'\'}
+                            [ -n "$scan" ] || break
+                            scan=${scan#?}
+                            ;;
+                        *)
+                            scan=${scan#?}
+                            ;;
+                    esac
+                fi
+            done
+            ;;
+    esac
+    IFS=" $tab"
+    set -- $line
+    IFS=$default_ifs
+    if [ "$#" -ge 2 ]; then
+        pair="$1 $2"
+    fi
+}
+
+seen_has() {
+    case $1 in
+        *'*'*|*'?'*|*'['*|*']'*|*'\'*)
+            remaining=$seen
+            while [ -n "$remaining" ]; do
+                entry=${remaining%%"$nl"*}
+                remaining=${remaining#*"$nl"}
+                [ "$entry" = "$1" ] && return 0
+            done
+            return 1
+            ;;
+    esac
+    case $seen in
+        *"$nl$1$nl"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # Serialize sshpod writers so two merges cannot lose each other's updates.
 lock=./.sshpod-authorize.lock
 mkdir -- "$lock" 2>/dev/null || exit 24
@@ -48,28 +151,32 @@ if [ -f "$destination" ]; then
     [ -f "$existing" ] || exit 23
 fi
 # Preserve existing lines and restrictions. Options may have quoted spaces.
-awk '
-function pair(line, fields) {
-    split(line, fields, /[[:blank:]]+/)
-    return fields[1] " " fields[2]
-}
-FILENAME != "-" {
-    print
-    line = $0
-    sub(/^[[:blank:]]+/, "", line)
-    if (line == "" || line ~ /^#/) next
-    if (line !~ /^(ssh-|sk-|ecdsa-)/ &&
-        match(line, /^([^[:blank:]"\\]|\\.|"([^"\\]|\\.)*")+[[:blank:]]+/)) {
-        line = substr(line, RLENGTH + 1)
-    }
-    seen[pair(line)] = 1
-    next
-}
-$0 == "" { complete = 1; next }
-complete { exit 1 }
-!seen[pair($0)]++ { print }
-END { if (!complete) exit 1 }
-' "$existing" - > "$tmp"
+{
+    while IFS= read -r raw || [ -n "$raw" ]; do
+        printf '%s\n' "$raw"
+        key_pair "$raw"
+        if [ -n "$pair" ] && ! seen_has "$pair"; then
+            seen="${seen}${pair}${nl}"
+        fi
+    done < "$existing"
+    complete=0
+    while IFS= read -r raw || [ -n "$raw" ]; do
+        if [ "$complete" -eq 1 ]; then
+            exit 1
+        fi
+        if [ -z "$raw" ]; then
+            complete=1
+            continue
+        fi
+        key_pair "$raw"
+        [ -n "$pair" ] || exit 1
+        if ! seen_has "$pair"; then
+            seen="${seen}${pair}${nl}"
+            printf '%s\n' "$raw"
+        fi
+    done
+    [ "$complete" -eq 1 ] || exit 1
+} > "$tmp"
 chmod 600 "$tmp"
 check_destination
 # Linux container mv must replace the file itself even if the name races to a directory.

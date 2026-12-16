@@ -67,6 +67,9 @@ pub(crate) fn install_ssh_keys(
         Some(24) => {
             "could not lock ~/.ssh; check its permissions and retry when other installers finish"
         }
+        Some(127) => {
+            "a required container utility was not found (ensure mkdir, chmod, mktemp, ln, mv, rm, and rmdir are available on PATH)"
+        }
         _ => {
             "check the session user's home permissions and container utilities (including ln -T and mv -T)"
         }

@@ -51,6 +51,7 @@ case "$*" in
                 [ "$2" = -c ] && [ "$4" = sshpod-ssh-authorize ] && [ "$#" = 4 ] || exit 93
                 printf '%s\n' "$@" > "$HOME/authorize-argv"
                 if [ "${INSTALL_HOME+x}" = x ]; then export HOME=$INSTALL_HOME; fi
+                if [ "${INSTALL_PATH+x}" = x ]; then export PATH=$INSTALL_PATH; fi
                 exec "$@" ;;
         esac
         exit 93 ;;
@@ -418,5 +419,64 @@ fn agent_read_rejects_oversized_output_and_times_out() -> Result<()> {
     fails(command().output()?, "ssh-add -L timed out")?;
     assert!(start.elapsed() < std::time::Duration::from_secs(15));
     assert!(!f.0.join("authorize-argv").exists());
+    Ok(())
+}
+
+#[test]
+fn authorizes_and_merges_without_awk_and_reports_missing_utilities() -> Result<()> {
+    let f = fixture()?;
+    let minimal_bin = f.0.join("minimal-bin");
+    fs::create_dir(&minimal_bin)?;
+    for tool in ["mkdir", "chmod", "mktemp", "ln", "mv", "rm", "rmdir"] {
+        let source = ["/usr/bin", "/bin"]
+            .into_iter()
+            .map(|dir| Path::new(dir).join(tool))
+            .find(|path| path.exists())
+            .ok_or_else(|| anyhow::anyhow!("expected {tool} on host PATH"))?;
+        symlink(source, minimal_bin.join(tool))?;
+    }
+    let first = f.0.join("first.pub");
+    let combined = f.0.join("combined.pub");
+    fs::write(&first, format!("{FIRST} first\n"))?;
+    fs::write(
+        &combined,
+        format!("{FIRST} dup\n{SECOND} dup\n{THIRD} added\n"),
+    )?;
+    let keys = f.0.join(".ssh/authorized_keys");
+    let run = |file: &Path, path_env: &Path| {
+        config(&f, "local")
+            .env("INSTALL_PATH", path_env)
+            .arg("--authorize-key")
+            .arg(file)
+            .output()
+    };
+
+    // Fresh install with no awk or sed on PATH.
+    entry(run(&first, &minimal_bin)?, "local", None)?;
+    assert_eq!(fs::read_to_string(&keys)?, format!("{FIRST} first\n"));
+    assert_eq!(mode(&keys)?, 0o600);
+
+    // Merge against existing lines with quoted-space options, tabs, glob chars, and no trailing LF.
+    let existing = format!(
+        "# existing *[glob]?\nrestrict,command=\"echo \\\"with spaces\\\"\" {FIRST} restricted\nfrom=\"10.0.0.1\"\t{SECOND}\tprevious"
+    );
+    fs::write(&keys, &existing)?;
+    for _ in 0..2 {
+        entry(run(&combined, &minimal_bin)?, "local", None)?;
+        assert_eq!(
+            fs::read_to_string(&keys)?,
+            format!("{existing}\n{THIRD} added\n")
+        );
+        assert_eq!(mode(&keys)?, 0o600);
+        assert_eq!(fs::read_dir(f.0.join(".ssh"))?.count(), 1);
+    }
+
+    // Missing core utilities produce an actionable exit-127 diagnostic.
+    let empty_bin = f.0.join("empty-bin");
+    fs::create_dir(&empty_bin)?;
+    fails(
+        run(&first, &empty_bin)?,
+        "a required container utility was not found",
+    )?;
     Ok(())
 }
