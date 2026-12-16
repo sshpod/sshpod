@@ -15,6 +15,7 @@ use crate::provider::probe::{self, ProbeOutput};
 
 const PAYLOAD_LIMIT: usize = 64 * 1024;
 const LINE_LIMIT: usize = 16 * 1024;
+const COMPANION_LINE_LIMIT: usize = 8 * 1024;
 const KEY_LIMIT: usize = 64;
 
 #[derive(Clone, Copy, Default)]
@@ -129,7 +130,14 @@ impl Keys {
             !line.chars().any(char::is_control),
             "control character in public key input"
         );
-        ensure!(line.len() <= LINE_LIMIT, "public key line exceeds 16 KiB");
+        let (limit, message) = match self.policy {
+            KeyPolicy::OpenSsh => (LINE_LIMIT, "public key line exceeds 16 KiB"),
+            KeyPolicy::Companion => (
+                COMPANION_LINE_LIMIT,
+                "public key line exceeds sshpod-agent's 8 KiB limit",
+            ),
+        };
+        ensure!(line.len() <= limit, "{message}");
         let line = line.trim_matches(' ');
         if line.is_empty() || line.starts_with('#') {
             return Ok(());
@@ -301,6 +309,31 @@ mod tests {
             writeln!(payload, "ssh-ed25519 {encoded} {comment}")?;
         }
         assert!(Keys::default().add(payload.as_bytes()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn companion_enforces_8_kib_line_limit() -> Result<()> {
+        let prefix = "ssh-ed25519 AAAAAAAAAAAAAAAA ";
+        let exact = format!(
+            "{prefix}{}",
+            "x".repeat(COMPANION_LINE_LIMIT - prefix.len())
+        );
+        assert_eq!(exact.len(), COMPANION_LINE_LIMIT);
+        let over = format!("{exact}x");
+        assert_eq!(over.len(), COMPANION_LINE_LIMIT + 1);
+
+        let mut companion = Keys {
+            policy: KeyPolicy::Companion,
+            ..Keys::default()
+        };
+        companion.add(exact.as_bytes())?;
+        let error = companion
+            .add(over.as_bytes())
+            .err()
+            .context("companion accepted an 8193-byte key line")?;
+        assert!(format!("{error:#}").contains("8 KiB"));
+        assert!(Keys::default().add(over.as_bytes()).is_ok());
         Ok(())
     }
 }

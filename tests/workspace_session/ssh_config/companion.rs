@@ -89,6 +89,49 @@ fn companion_refuses_a_security_key_before_authorization_or_banner_check() -> Re
 }
 
 #[test]
+fn companion_refuses_an_oversized_key_line_without_modifying_authorized_keys() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let key = fixture.0.join("oversized.pub");
+    let prefix = "ssh-ed25519 AAAAAAAAAAAAAAAA ";
+    let line = format!("{prefix}{}\n", "x".repeat(8193 - prefix.len()));
+    assert_eq!(line.trim_end_matches('\n').len(), 8193);
+    fs::write(&key, line)?;
+    let directory = fixture.0.join(".ssh");
+    fs::create_dir(&directory)?;
+    let authorized = directory.join("authorized_keys");
+    let original = "ssh-ed25519 AAAAAAAAAAAAAAAA working\n";
+    fs::write(&authorized, original)?;
+    script(
+        &fixture.0.join("custom podman"),
+        "#!/bin/sh\ntouch \"$HOME/companion-accessed-provider\"\nexit 90\n",
+    )?;
+    let output = fixture
+        .command("local")
+        .args([
+            "ssh-config",
+            "demo",
+            "--provider",
+            "local",
+            "--sshpod-agent",
+            "--check",
+            "--stdout",
+            "--authorize-key",
+        ])
+        .arg(key)
+        .output()?;
+    assert!(!output.status.success());
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    let error = String::from_utf8(output.stderr)?;
+    assert!(
+        error.contains("public key line exceeds sshpod-agent's 8 KiB limit"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(authorized)?, original);
+    assert!(!fixture.0.join("companion-accessed-provider").exists());
+    Ok(())
+}
+
+#[test]
 fn production_proxy_rejects_a_modified_local_release_manifest() -> Result<()> {
     let fixture = Fixture::new()?;
     let path = fixture.0.join("sshpod/config.yaml");
