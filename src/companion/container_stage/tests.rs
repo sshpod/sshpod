@@ -119,6 +119,38 @@ fn container_arch_detection_and_image_fallback() -> Result<()> {
 }
 
 #[test]
+fn bsd_stat_preserves_sticky_and_setgid_bits() -> Result<()> {
+    let output = Command::new("/bin/sh")
+        .args([
+            "-ec",
+            concat!(
+                r#"
+stat() {
+    case "$1:$2:$3" in
+        -f:%u:%p:/shared) printf '0:41777\n' ;;
+        -f:%u:%p:/private) printf '123:40700\n' ;;
+        -f:%u:%p:/setgid) printf '123:42700\n' ;;
+        -f:%u:%Lp:/shared) printf '0:777\n' ;;
+        -f:%u:%Lp:/private|-f:%u:%Lp:/setgid) printf '123:700\n' ;;
+        *) return 1 ;;
+    esac
+}
+"#,
+                include_str!("../staging_common.sh"),
+                r#"
+metadata /shared
+metadata /private
+metadata /setgid
+"#,
+            ),
+        ])
+        .output()?;
+    ensure!(output.status.success(), "BSD stat mode check: {output:?}");
+    assert_eq!(output.stdout, b"0:1777\n123:700\n123:2700\n");
+    Ok(())
+}
+
+#[test]
 fn downloads_pinned_urls_and_enforces_an_independent_stdout_bound() -> Result<()> {
     fixture("https")
 }

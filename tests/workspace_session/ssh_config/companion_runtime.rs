@@ -5,7 +5,10 @@
 use std::{
     env, fs,
     io::{self, Write},
-    os::{fd::OwnedFd, unix::fs::PermissionsExt},
+    os::{
+        fd::OwnedFd,
+        unix::fs::{PermissionsExt, symlink},
+    },
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
@@ -60,6 +63,24 @@ impl Fixture {
         }
         // Model Linux utilities when the simulated provider runs on macOS.
         if cfg!(target_os = "macos") {
+            // The production reader resets PATH. Use the simulated provider's
+            // trusted directory so the reader sees GNU tools, ahead of shims.
+            let bin = root.join("provider-bin");
+            fs::create_dir_all(bin.join("transport"))?;
+            script(
+                &bin.join("transport/ssh"),
+                include_str!("../../fixtures/provider-ssh.py"),
+            )?;
+            let search = env::var_os("PATH").context("missing fixture PATH")?;
+            for name in ["timeout", "head"] {
+                let program = env::split_paths(&search)
+                    .map(|directory| directory.join(name))
+                    .find(|program| program.is_absolute() && program.is_file())
+                    .with_context(|| {
+                        format!("the simulated Linux provider needs {name} on PATH")
+                    })?;
+                symlink(program, bin.join(name))?;
+            }
             script(
                 &root.join("mv"),
                 "#!/bin/sh\nif [ \"$1\" = -fT ]; then shift; set -- -f \"$@\"; fi\nexec /bin/mv \"$@\"\n",
@@ -88,8 +109,13 @@ impl Fixture {
     fn command(&self, provider: &str, action: &str) -> Result<Command> {
         let executable = env::current_exe()?;
         let search = env::var_os("PATH").context("missing fixture PATH")?;
-        let path =
-            env::join_paths(std::iter::once(self.root.clone()).chain(env::split_paths(&search)))?;
+        let transport = cfg!(target_os = "macos").then(|| self.root.join("provider-bin/transport"));
+        let path = env::join_paths(
+            transport
+                .into_iter()
+                .chain(std::iter::once(self.root.clone()))
+                .chain(env::split_paths(&search)),
+        )?;
         let mut command = Command::new(&executable);
         command
             .args(["--exact", WORKER, "--nocapture", "--quiet"])

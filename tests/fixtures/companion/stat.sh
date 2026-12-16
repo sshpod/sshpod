@@ -1,6 +1,6 @@
 #!/bin/sh
 case $2 in
-    %u:%a|%u:%Lp)
+    %u:%a|%u:%p)
         path=$3
         case $path in "$FIXTURE"|"$FIXTURE"/*) ;; *) exec /usr/bin/stat "$@" ;; esac
         result=$(/usr/bin/stat "$@") || exit

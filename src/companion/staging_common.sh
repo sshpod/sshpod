@@ -26,7 +26,12 @@ safe_path_text() {
 }
 
 metadata() {
-    stat -c '%u:%a' "$1" 2>/dev/null || stat -f '%u:%Lp' "$1" 2>/dev/null
+    stat -c '%u:%a' "$1" 2>/dev/null && return 0
+    # BSD's low mode field omits the sticky, setuid, and setgid bits.
+    stat_record=$(stat -f '%u:%p' "$1" 2>/dev/null) || return 1
+    stat_mode=${stat_record#*:}
+    case $stat_mode in ''|*[!0-7]*) return 1 ;; esac
+    printf '%s:%o\n' "${stat_record%:*}" "$((0$stat_mode & 07777))"
 }
 
 group_owner() {
