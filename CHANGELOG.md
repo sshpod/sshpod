@@ -4,7 +4,7 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
-## Unreleased
+## [0.7.0] - 2026-12-16
 
 - Add optional, strictly opt-in integration with the companion static Linux musl
   binary [`sshpod-agent`](https://github.com/sshpod/agent) (`0.1.2`, `x86_64`
