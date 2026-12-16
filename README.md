@@ -766,14 +766,22 @@ entry, or `--remove` to remove a managed entry. The default transport uses
 native OpenSSH over stdio and detects the
 workspace login user when possible. Use `--authorize-agent` or
 `--authorize-key ~/.ssh/id_ed25519.pub` to install client public keys for the
-workspace session user. For an existing daemon
+workspace session user. For minimal images without `openssh-server`, opt into
+`--sshpod-agent` to stage the pinned, SHA-256-verified static
+[`sshpod-agent`](https://github.com/sshpod/agent) binary on demand while
+reusing the same Host alias, `~/.local/state/sshpod-sshd/ssh_host_ed25519_key`,
+and `~/.ssh/authorized_keys` contract. For an existing daemon
 listening inside the container, use `--port`; see
 [OpenSSH and editor access](docs/openssh.md) and
 [agent forwarding](docs/agent-forwarding.md).
 
 `status` shows the provider, container, Podman state, checkout path, saved
 configuration, observed security options, observed capability additions, and any
-incomplete setup. These observations come from the verified container, independently of repository edits and
+incomplete setup. Pass `--health` to opt into a validated v1 cgroup v2 and
+workspace disk/inode snapshot via `sshpod-agent` (plain `status` remains
+zero-agent), or run `sshpod monitor` for continuous sampling and optional
+[Herdr](https://herdr.dev) `sshpod:health` notifications alongside either
+native OpenSSH or `--sshpod-agent`. These observations come from the verified container, independently of repository edits and
 current grants. Failed or unavailable inspection is shown as `unavailable`
 (`null` in JSON); an observed empty set is `none` (`[]` in JSON).
 Unrecognized entries are shown only as `unexpected security option`.
@@ -934,7 +942,8 @@ sshpod up <git-url> [--provider <name>] [--config <path>] [--name <workspace>] [
 sshpod down <workspace> [--provider <name>]
 sshpod rebuild <workspace> [--provider <name>]
 sshpod delete <workspace> [--provider <name>] [--purge [--force]]
-sshpod status <workspace> [--secrets] [--provider <name>] [--output text|json]
+sshpod status <workspace> [--health] [--secrets] [--provider <name>] [--output text|json]
+sshpod monitor <workspace> [--provider <name>] [--once] [--output text|json] [--interval <seconds>] [--memory-threshold <pct>] [--cpu-threshold <pct>] [--disk-threshold <pct>] [--inode-threshold <pct>] [--herdr-machine <id-or-label>] [--herdr-workspace <id>]
 sshpod logs <workspace> [--provider <name>]
 sshpod pull <workspace> [--provider <name>] [--forward-agent | --no-forward-agent]
 
@@ -947,7 +956,7 @@ sshpod secret rm <workspace> --to <container-dir> [--provider <name>]
 sshpod ssh <workspace> [--provider <name>] [--start | --recover] [--env <NAME[=VALUE]>]... [--env-file <path>]...
 sshpod exec <workspace> [--provider <name>] [--recover] [--env <NAME[=VALUE]>]... [--env-file <path>]... -- <command> [args...]
 sshpod forward <workspace> [--provider <name>] [--close-wait <seconds>] [[LOCAL:]REMOTE]
-sshpod ssh-config <workspace> [--provider <name>] [--port <port> | [--stdio] [--sshd-config <path>]] [--user <user>] [--check] [--forward-agent] [--authorize-agent] [--authorize-key <path>]... [--stdout | --file <path>]
+sshpod ssh-config <workspace> [--provider <name>] [--port <port> | --sshpod-agent | [--stdio] [--sshd-config <path>]] [--user <user>] [--check] [--forward-agent] [--authorize-agent] [--authorize-key <path>]... [--stdout | --file <path>]
 sshpod ssh-config <workspace> [--provider <name>] --remove [--file <path>]
 sshpod customizations <workspace> [--provider <name>] [--tool <name>]
 

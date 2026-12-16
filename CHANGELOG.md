@@ -4,6 +4,43 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
+## Unreleased
+
+- Add optional, strictly opt-in integration with the companion static Linux musl
+  binary [`sshpod-agent`](https://github.com/sshpod/agent) (`0.1.2`, `x86_64`
+  and `aarch64`), while keeping native OpenSSH (`sshd -i` / `--stdio`) as the
+  default, zero-agent path. `sshpod` pins the release version, `SHA256SUMS`,
+  tarball digests, and extracted ELF binary digests, verifies downloads in pure
+  Rust (`sha2` + `flate2` + `tar`), caches verified binaries on the client and
+  SSH provider host, detects container architecture (`uname -m` with
+  `podman image inspect` fallback), and stages on demand into a session-user
+  `0700` directory (`XDG_STATE_HOME` / `~/.local/state`, private
+  `XDG_RUNTIME_DIR`, or an unpredictable ephemeral tmpfs cleaned up on exit and
+  signals). Optional `sshpodAgent.releaseDir` and `sshpodAgent.releaseBaseUrl`
+  settings in `config.yaml` support offline directories and HTTPS mirrors while
+  enforcing the same pinned SHA-256 verification.
+
+- Add opt-in `--sshpod-agent` to `sshpod ssh-config` and `sshpod ssh-proxy` as
+  an embedded SSH fallback for minimal images without `openssh-server` (supports
+  exec, PTY shells starting natively in `workspaceFolder`, SFTP, agent
+  forwarding, and `-L` port forwarding, including on `--network=host`
+  containers). Reuses the exact same managed Host alias
+  (`<workspace>.<provider>.sshpod`), `~/.local/state/sshpod-sshd/ssh_host_ed25519_key`,
+  and `~/.ssh/authorized_keys` contract so switching between native `--stdio`
+  and `--sshpod-agent` preserves `known_hosts` and Herdr reconnects. Validates
+  keys for companion compatibility (Ed25519, RSA, and NIST ECDSA; rejects `sk-*`
+  security keys before writing) and installs keys before checking the banner.
+
+- Add independently selectable workspace health and monitoring commands that
+  work alongside native OpenSSH, `--sshpod-agent`, or plain `sshpod ssh`:
+  - `sshpod status <workspace> --health [--output text|json]` collects and
+    validates a v1 cgroup v2 memory/CPU and workspace disk/inode snapshot (plain
+    `status` remains zero-agent).
+  - `sshpod monitor <workspace>` streams health samples (`--once`,
+    `--output text|json`, `--interval`, `--memory-threshold`, `--cpu-threshold`,
+    `--disk-threshold`, `--inode-threshold`, `--herdr-machine`, and
+    `--herdr-workspace`).
+
 ## [0.6.0] - 2026-12-15
 
 - Default `sshpod ssh-config` and `sshpod ssh-proxy` to native OpenSSH `--stdio`

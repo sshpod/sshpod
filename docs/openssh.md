@@ -92,6 +92,43 @@ configuration and its host keys must be readable by the workspace session user,
 and the project manages their persistence. The generated proxy command always
 includes `--stdio` for this transport. [OpenSSH server configuration manual](https://man.openbsd.org/sshd_config.5)
 
+### Optional embedded SSH fallback (`--sshpod-agent`)
+
+Native OpenSSH `--stdio` remains the default, zero-agent path. For minimal
+Linux images that do not install `openssh-server`, pass `--sshpod-agent` to
+`sshpod ssh-config`:
+
+```sh
+sshpod up demo --provider vm
+sshpod ssh-config demo --provider vm --sshpod-agent --authorize-key ~/.ssh/id_ed25519.pub --check
+```
+
+`sshpod` pins the [`sshpod-agent`](https://github.com/sshpod/agent) release
+(`0.1.2`, static Linux musl `x86_64` and `aarch64`), verifies `SHA256SUMS`,
+the archive digest, and the extracted ELF binary digest on the client, caches
+the verified binary on the client and provider host, detects the container
+architecture (`uname -m`, falling back to `podman image inspect`), and stages
+it on demand into a session-user `0700` directory inside the container
+(`${XDG_STATE_HOME:-$HOME/.local/state}/sshpod-agent`, private
+`XDG_RUNTIME_DIR`, or an unpredictable ephemeral tmpfs cleaned up on exit and
+signals). Unverified binaries are never downloaded from inside the container.
+For air-gapped environments or internal mirrors, configure
+`sshpodAgent.releaseDir` or `sshpodAgent.releaseBaseUrl` in `config.yaml`;
+both still enforce the pinned SHA-256 verification.
+
+`--sshpod-agent` uses the exact same Host alias (`<workspace>.<provider>.sshpod`),
+`~/.local/state/sshpod-sshd/ssh_host_ed25519_key`, and `~/.ssh/authorized_keys`
+contract as native `--stdio`, so switching a workspace between `--stdio` and
+`--sshpod-agent` preserves `known_hosts` verification and Herdr reconnects.
+Interactive shells and `exec` start natively in `SSHPOD_WORKSPACE_FOLDER`, and
+SFTP, agent forwarding (`--forward-agent`), local `-L` forwarding, and
+`--network=host` work without a listening port or background daemon.
+`sshpod-agent` accepts Ed25519, RSA, and NIST ECDSA public keys (`sk-*`
+security keys are rejected before writing `authorized_keys`).
+
+To run the optional live Podman companion test locally:
+`python3 tests/live/companion.py /absolute/path/to/sshpod`.
+
 ### Relay to a running SSH server
 
 Pass `--port 22` to relay to port 22 on container loopback.
