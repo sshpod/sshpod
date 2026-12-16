@@ -125,6 +125,7 @@ impl Stderr {
 pub(super) struct Streams {
     overflow: Overflow,
     stderr: Stderr,
+    input_shutdown_grace: Option<Duration>,
 }
 
 impl Streams {
@@ -132,6 +133,7 @@ impl Streams {
         Self {
             overflow,
             stderr: Stderr::Collect,
+            input_shutdown_grace: None,
         }
     }
 
@@ -221,11 +223,33 @@ pub(crate) fn run(
     timeout: Duration,
     accept: impl Fn(&[u8]) -> bool,
 ) -> Result<ProbeOutput> {
+    run_with_streams(command, timeout, Streams::new(Overflow::Stop), accept)
+}
+
+/// Close the probe's input after matching and give the server time to clean up.
+pub(crate) fn run_with_input_shutdown(
+    command: Command,
+    timeout: Duration,
+    accept: impl Fn(&[u8]) -> bool,
+) -> Result<ProbeOutput> {
+    let streams = Streams {
+        input_shutdown_grace: Some(Duration::from_secs(2)),
+        ..Streams::new(Overflow::Stop)
+    };
+    run_with_streams(command, timeout, streams, accept)
+}
+
+fn run_with_streams(
+    command: Command,
+    timeout: Duration,
+    streams: Streams,
+    accept: impl Fn(&[u8]) -> bool,
+) -> Result<ProbeOutput> {
     Ok(
         match run_binary(
             command,
             ProcessGroup::Isolated,
-            Streams::new(Overflow::Stop),
+            streams,
             timeout,
             OUTPUT_LIMIT,
             "diagnostic probe",
@@ -291,7 +315,7 @@ pub(super) fn run_binary<'a>(
         .spawn()
         .with_context(|| format!("start {operation}"))?;
     drop(command);
-    let child = Reap::new(child, group);
+    let mut child = Reap::new(child, group);
     let mut output = Vec::new();
     let mut diagnostics = Vec::new();
     let mut exceeded = false;
@@ -354,6 +378,7 @@ pub(super) fn run_binary<'a>(
             return Ok(ProbeOutput::Exceeded(output));
         }
         if !exceeded && accept(&output) {
+            child.shutdown_input(streams.input_shutdown_grace, deadline)?;
             return Ok(ProbeOutput::Matched);
         }
     }
@@ -435,6 +460,27 @@ pub(crate) fn client_command(executable: &std::path::Path, args: &[&str]) -> Com
     // Hold stdin open while waiting for the SSH identification line.
     command.args(args).stdin(Stdio::piped());
     command
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_output(command: Command, operation: &str) -> Result<std::process::Output> {
+    // Bound the test and stop the whole fixture group on failure.
+    match run_binary(
+        command,
+        ProcessGroup::Isolated,
+        Streams::new(Overflow::Stop),
+        Duration::from_secs(10),
+        4096,
+        operation,
+        |_| false,
+    )? {
+        ProbeOutput::Completed(status, stdout, stderr) => Ok(std::process::Output {
+            status,
+            stdout,
+            stderr: stderr.into_bytes(),
+        }),
+        _ => anyhow::bail!("{operation} did not finish within its bounds"),
+    }
 }
 
 #[cfg(test)]

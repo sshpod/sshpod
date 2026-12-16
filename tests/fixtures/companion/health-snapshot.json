@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-12-16T12:00:00Z",
+  "workspace": {
+    "sshpod": "true",
+    "workspace_id": "demo",
+    "workspace_uid": "fixture",
+    "remote_containers": "true",
+    "workspace_folder": "/work tree"
+  },
+  "memory": {"current_bytes": 536870912, "max_bytes": 1073741824},
+  "cpu": {"usage_usec": 54321, "quota_usec": 50000, "period_usec": 100000},
+  "disk": {
+    "bytes": {"total": 2147483648, "free": 1342177280, "available": 1073741824},
+    "inodes": {"total": 1024, "free": 600, "available": 512}
+  },
+  "issues": [{"metric": "cgroup", "message": "fixture issue"}]
+}

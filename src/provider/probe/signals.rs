@@ -4,6 +4,7 @@
 
 use std::{
     io,
+    os::unix::net::UnixStream,
     process::Command,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
@@ -15,6 +16,7 @@ use anyhow::{Context, Result, bail};
 use signal_hook::{
     consts::{SIGHUP, SIGINT, SIGTERM},
     flag,
+    iterator::{backend::SignalDelivery, exfiltrator::SignalOnly},
 };
 
 use super::ProcessGroup;
@@ -87,13 +89,28 @@ fn shell_ignores() -> io::Result<Vec<i32>> {
 // Don't let a later handoff replace SIG_IGN either: exec would reset a
 // caught signal to its default disposition in the foreground client.
 pub(crate) fn forwarding(signals: &[i32]) -> Result<signal_hook::iterator::Signals> {
+    forward(signals, |watched| {
+        signal_hook::iterator::Signals::new(watched)
+    })
+}
+
+pub(in crate::provider) fn session_forwarding(
+    signals: &[i32],
+) -> Result<SignalDelivery<UnixStream, SignalOnly>> {
+    forward(signals, |watched| {
+        let (read, write) = UnixStream::pair()?;
+        SignalDelivery::with_pipe(read, write, SignalOnly, watched)
+    })
+}
+
+fn forward<T>(signals: &[i32], open: impl FnOnce(&[i32]) -> io::Result<T>) -> Result<T> {
     let installed = install()?;
-    let forwarding = signal_hook::iterator::Signals::new(
-        signals
-            .iter()
-            .copied()
-            .filter(|signal| !installed.is_some_and(|state| state.ignored.contains(signal))),
-    )?;
+    let watched: Vec<_> = signals
+        .iter()
+        .copied()
+        .filter(|signal| !installed.is_some_and(|state| state.ignored.contains(signal)))
+        .collect();
+    let forwarding = open(&watched)?;
     // Keep default termination until the forwarding iterator is listening.
     if let Some(state) = installed {
         state.handoff();

@@ -61,6 +61,7 @@ const EXAMPLES: &[(&str, &str)] = &[
         "ssh-config",
         "sshpod ssh-config myproject --provider vm --check",
         "sshpod ssh-config myproject --provider vm --authorize-key ~/.ssh/id_ed25519.pub --check",
+        "sshpod ssh-config myproject --provider vm --sshpod-agent --authorize-key ~/.ssh/id_ed25519.pub --check",
         "sshpod ssh-config myproject --provider vm --port 2222 --user developer --forward-agent --stdout",
         "sshpod ssh-config myproject --provider vm --file ~/.ssh/config.d/sshpod",
         "sshpod ssh-config myproject --provider vm --remove",
@@ -89,7 +90,12 @@ const EXAMPLES: &[(&str, &str)] = &[
     examples!(
         "status",
         "sshpod status myproject --secrets",
-        "sshpod status myproject --provider vm --output json"
+        "sshpod status myproject --provider vm --health --output json"
+    ),
+    examples!(
+        "monitor",
+        "sshpod monitor myproject --provider vm --once --output json",
+        "sshpod monitor myproject --interval 10 --memory-threshold 85 --herdr-workspace workspace-1"
     ),
     examples!("logs", "sshpod logs myproject --provider vm"),
     examples!(

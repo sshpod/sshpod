@@ -9,6 +9,7 @@ pub mod forward;
 pub mod json;
 pub mod list;
 pub mod logs;
+pub mod monitor;
 pub mod provider;
 pub mod provider_doctor;
 pub mod pull;

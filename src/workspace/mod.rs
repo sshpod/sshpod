@@ -4,6 +4,7 @@ mod account_mounts;
 mod agent;
 mod capacity;
 mod client_files;
+mod companion;
 mod compatibility;
 mod compose;
 mod container;
@@ -54,13 +55,14 @@ use root::{CheckoutRoot, WorkspaceRoot};
 use runtime::ensure_runtime_supported;
 use runtime_policy::{ApprovalCommand, RuntimeApproval};
 pub(crate) use session::{
-    OpenSshSetup, OpenSshTransport, SessionOptions, Started, enter, enter_openssh,
+    OpenSshSetup, OpenSshTransport, SessionOptions, Started, enter, enter_monitor, enter_openssh,
     enter_recoverable, enter_with_environment, setup_openssh,
 };
 pub(crate) use source::{CHECKOUT_PARENT, source_input};
 use source::{CheckoutRival, checkout_path, prepare_source};
 pub(crate) use status::{
     ObservedState, SetupState, Status, TargetStatus, WorkspaceStatus, list, status,
+    status_with_health,
 };
 pub(crate) use substitution::customizations;
 pub(crate) use user_env::ProbeSetting;

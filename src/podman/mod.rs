@@ -49,15 +49,15 @@ mod checkout_mount;
 mod inspect;
 pub(crate) use checkout_mount::{PURGE_MOUNTS, checkout_mount};
 pub(crate) use commands::{
-    InvalidCreatedId, LifecycleCommandFailed, SessionIo, exec_environment_fits, git_identity_probe,
-    rename, session, session_uses_private_file,
+    InvalidCreatedId, LifecycleCommandFailed, SessionIo, capture_status, cleanup_session,
+    exec_environment_fits, git_identity_probe, rename, session, session_uses_private_file,
 };
-pub(crate) use inspect::recovery_labels_are_owned;
 pub(crate) use inspect::{
     ContainerLookup, ManagedContainer, ObservedNetworkMode, RelayNetworkError, RuntimeObservation,
     container_exists, environment, lookup_container, managed_container, network_mode,
     observe_runtime, require_relay_network, runtime_observation, staged_container,
 };
+pub(crate) use inspect::{recovery_labels_are_owned, valid_id};
 
 use anyhow::{Context, Result, bail, ensure};
 use std::{

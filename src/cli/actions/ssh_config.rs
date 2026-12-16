@@ -12,6 +12,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
+use super::ssh_authorize::{self, KeyPolicy};
 use crate::{
     config::Store,
     podman::RelayNetworkError,
@@ -40,6 +41,7 @@ const AUTHORIZE: &str = include_str!("ssh_authorize.sh");
 enum Transport<'a> {
     Loopback(u16),
     Stdio(Option<&'a str>),
+    Companion,
 }
 
 pub(crate) fn validate_sshd_config(path: &str) -> Result<()> {
@@ -91,7 +93,7 @@ pub fn execute_checked(
     forward_agent: bool,
     check: bool,
 ) -> Result<()> {
-    execute_entry(
+    execute_native(
         workspace,
         provider,
         &AuthorizationOptions {
@@ -121,7 +123,7 @@ pub fn execute_stdio_checked(
     forward_agent: bool,
     check: bool,
 ) -> Result<()> {
-    execute_entry(
+    execute_native(
         workspace,
         provider,
         &AuthorizationOptions {
@@ -174,7 +176,7 @@ pub fn execute_authorized(
         options.agent || !options.files.is_empty(),
         "no public keys found; load a key into the local SSH agent or pass a populated --authorize-key file"
     );
-    execute_entry(workspace, provider, options, EntryDestination::Stdout)
+    execute_native(workspace, provider, options, EntryDestination::Stdout)
 }
 
 /// Upsert an OpenSSH entry in the selected managed file.
@@ -188,7 +190,7 @@ pub fn execute_managed(
     options: &AuthorizationOptions<'_>,
     file: Option<&Path>,
 ) -> Result<()> {
-    execute_entry(
+    execute_native(
         workspace,
         provider,
         options,
@@ -244,13 +246,41 @@ pub(super) fn cleanup_managed(store: &Store, workspace: &str, provider: &str) {
     }
 }
 
+/// Destination for the generated OpenSSH entry.
 #[derive(Clone, Copy)]
-enum EntryDestination<'a> {
+pub enum EntryDestination<'a> {
+    /// Print a raw Host entry.
     Stdout,
+    /// Update the configured managed file, with an optional path override.
     Managed(Option<&'a Path>),
 }
 
-fn execute_entry(
+/// Generate an OpenSSH entry for the embedded sshpod-agent server.
+///
+/// # Errors
+///
+/// Returns an error if the configuration or authorized keys are invalid,
+/// the requested check fails, or the entry cannot be written.
+pub fn execute_companion(
+    workspace: &str,
+    provider: Option<&str>,
+    options: &AuthorizationOptions<'_>,
+    destination: EntryDestination<'_>,
+) -> Result<()> {
+    ensure!(
+        options.port.is_none() && options.sshd_config.is_none(),
+        "--sshpod-agent conflicts with --port and --sshd-config"
+    );
+    execute_entry(
+        workspace,
+        provider,
+        options,
+        destination,
+        Transport::Companion,
+    )
+}
+
+fn execute_native(
     workspace: &str,
     provider: Option<&str>,
     options: &AuthorizationOptions<'_>,
@@ -268,8 +298,18 @@ fn execute_entry(
             ensure!(port != 0, "SSH server port must be between 1 and 65535");
         }
         Transport::Stdio(Some(path)) => validate_sshd_config(path)?,
-        Transport::Stdio(None) => {}
+        Transport::Stdio(None) | Transport::Companion => {}
     }
+    execute_entry(workspace, provider, options, destination, transport)
+}
+
+fn execute_entry(
+    workspace: &str,
+    provider: Option<&str>,
+    options: &AuthorizationOptions<'_>,
+    destination: EntryDestination<'_>,
+    transport: Transport<'_>,
+) -> Result<()> {
     let AuthorizationOptions {
         user,
         forward_agent,
@@ -290,7 +330,16 @@ fn execute_entry(
         )?),
     };
     let keys = if options.agent || !options.files.is_empty() {
-        Some(super::ssh_authorize::collect(options.agent, options.files)?)
+        let policy = if matches!(transport, Transport::Companion) {
+            KeyPolicy::Companion
+        } else {
+            KeyPolicy::OpenSsh
+        };
+        Some(ssh_authorize::collect(
+            options.agent,
+            options.files,
+            policy,
+        )?)
     } else {
         None
     };
@@ -302,7 +351,9 @@ fn execute_entry(
         !path.chars().any(char::is_control),
         "sshpod path contains a control character"
     );
-    if check {
+    // The embedded server reads authorized_keys before writing its banner.
+    let authorize_before_check = matches!(transport, Transport::Companion) && keys.is_some();
+    if check && !authorize_before_check {
         check_banner(&executable, workspace, &provider, transport)?;
     }
     let detect_user = check && user.is_none();
@@ -330,6 +381,9 @@ fn execute_entry(
     } else {
         None
     };
+    if check && authorize_before_check {
+        check_banner(&executable, workspace, &provider, transport)?;
+    }
     let alias = host_alias(workspace, &provider);
     let entry = render_entry(
         &alias,
@@ -387,6 +441,7 @@ fn render_entry(
                 write!(out, " --sshd-config {}", quote_proxy_argument(path))?;
             }
         }
+        Transport::Companion => write!(out, " --sshpod-agent")?,
     }
     writeln!(out)?;
     Ok(out)
@@ -411,15 +466,23 @@ fn check_banner(
                 args.extend(["--sshd-config", path]);
             }
         }
+        Transport::Companion => args.push("--sshpod-agent"),
     }
     args.push("--check");
     let command = probe::client_command(executable, &args);
-    let outcome = probe::run(command, Duration::from_secs(30), |bytes| {
+    let is_banner = |bytes: &[u8]| {
         bytes.split_inclusive(|b| *b == b'\n').any(|line| {
             line.ends_with(b"\n")
-                && (line.starts_with(b"SSH-2.0-") || line.starts_with(b"SSH-1.99-"))
+                && (line.starts_with(b"SSH-2.0-")
+                    || (!matches!(transport, Transport::Companion)
+                        && line.starts_with(b"SSH-1.99-")))
         })
-    })
+    };
+    let outcome = if matches!(transport, Transport::Companion) {
+        probe::run_with_input_shutdown(command, Duration::from_secs(120), is_banner)
+    } else {
+        probe::run(command, Duration::from_secs(30), is_banner)
+    }
     .context("verify workspace SSH server and relay")?;
     let missing_banner = match transport {
         Transport::Loopback(_) => {
@@ -428,13 +491,21 @@ fn check_banner(
         Transport::Stdio(_) => {
             "workspace did not receive an SSH identification line; verify openssh-server is installed and sshd -i starts with the selected configuration"
         }
+        Transport::Companion => {
+            "sshpod-agent did not send an SSH-2.0 identification line; check ~/.ssh/authorized_keys (use --authorize-agent or --authorize-key) and a writable, executable staging directory"
+        }
     };
     match outcome {
         probe::ProbeOutput::Matched => Ok(()),
         probe::ProbeOutput::TimedOut(_, _) => match transport {
             Transport::Loopback(_) => bail!("workspace SSH relay check timed out"),
-            Transport::Stdio(_) => bail!("workspace SSH stdio check timed out: {missing_banner}"),
+            Transport::Stdio(_) | Transport::Companion => {
+                bail!("workspace SSH stdio check timed out: {missing_banner}")
+            }
         },
+        probe::ProbeOutput::Exceeded(_) if matches!(transport, Transport::Companion) => {
+            bail!("workspace SSH relay check returned too much output: {missing_banner}")
+        }
         probe::ProbeOutput::Exceeded(_) => {
             bail!("workspace SSH relay check returned too much output")
         }
@@ -476,12 +547,19 @@ fn report_probe_failure(
             }
             error.extend(escaped);
         }
+        if matches!(transport, Transport::Companion) {
+            bail!("{missing_banner}\n{error}");
+        }
         bail!("{error}");
     }
     bail!("{missing_banner}");
 }
 
 fn executable_path() -> Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(path) = SESSION_TEST_EXECUTABLE.get() {
+        return Ok(path.clone());
+    }
     let running = std::env::current_exe().context("locate sshpod executable")?;
     let original = fs::metadata(&running)
         .context("access the running sshpod executable; restart after upgrading")?;
@@ -494,6 +572,11 @@ fn executable_path() -> Result<PathBuf> {
     }
     Ok(running)
 }
+
+// Let the test harness reenter the proxy action from the banner subprocess.
+#[cfg(test)]
+pub(crate) static SESSION_TEST_EXECUTABLE: std::sync::OnceLock<PathBuf> =
+    std::sync::OnceLock::new();
 
 fn quote_proxy_argument(path: &str) -> String {
     // Protect the shell argument and OpenSSH's percent-token expansion independently.
@@ -545,7 +628,7 @@ pub fn proxy_checked(
         &store,
         workspace,
         provider,
-        &command,
+        Some(&command),
         OpenSshTransport::Loopback,
         check,
     )
@@ -579,8 +662,24 @@ pub fn proxy_stdio_checked(
         &store,
         workspace,
         provider,
-        &command,
+        Some(&command),
         OpenSshTransport::Stdio,
+        check,
+    )
+}
+
+/// Run the embedded SSH server over the workspace's input and output.
+///
+/// # Errors
+///
+/// Returns an error if the workspace, verified release, or session is unavailable.
+pub fn proxy_companion_checked(workspace: &str, provider: Option<&str>, check: bool) -> Result<()> {
+    workspace::enter_openssh(
+        &Store::discover()?,
+        workspace,
+        provider,
+        Some(&["ssh-stdio".into()]),
+        OpenSshTransport::Agent,
         check,
     )
 }

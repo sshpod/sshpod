@@ -28,6 +28,8 @@ pub(crate) struct Config {
     pub(crate) ssh_config_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dotfiles: Option<Dotfiles>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sshpod_agent: Option<CompanionConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) providers: BTreeMap<String, ProviderConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -39,6 +41,123 @@ pub(crate) struct Config {
     /// Loaded from the private receipts file, never from this one.
     #[serde(skip)]
     pub(super) receipts: super::receipts::ReceiptState,
+}
+
+/// Optional source overrides for the pinned companion release.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct CompanionConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) release_dir: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) release_base_url: Option<String>,
+}
+
+impl CompanionConfig {
+    pub(crate) const MAX_PATH: usize = 1024;
+
+    pub(crate) fn valid_absolute_path(path: &Path) -> bool {
+        path.is_absolute()
+            && path.to_str().is_some_and(|text| {
+                text.len() <= Self::MAX_PATH && !text.chars().any(char::is_control)
+            })
+            && !path
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        ensure!(
+            self.release_dir.is_none() || self.release_base_url.is_none(),
+            "sshpodAgent accepts either releaseDir or releaseBaseUrl"
+        );
+        if let Some(path) = &self.release_dir {
+            ensure!(
+                Self::valid_absolute_path(path),
+                "sshpodAgent.releaseDir must be an absolute path of at most 1024 bytes without control characters or .. components"
+            );
+        }
+        if let Some(url) = &self.release_base_url {
+            ensure!(
+                valid_release_url(url),
+                "sshpodAgent.releaseBaseUrl must be an HTTPS base URL of at most 1024 bytes without credentials, whitespace, query, or fragment"
+            );
+        }
+        Ok(())
+    }
+}
+
+fn valid_release_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    if url.len() > 1024
+        || url.contains(['?', '#', '\\'])
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let port = if let Some(address) = authority.strip_prefix('[') {
+        let Some((ip, suffix)) = address.split_once(']') else {
+            return false;
+        };
+        if ip.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        if suffix.is_empty() {
+            None
+        } else {
+            let Some(port) = suffix.strip_prefix(':') else {
+                return false;
+            };
+            Some(port)
+        }
+    } else {
+        let (host, port) = authority
+            .split_once(':')
+            .map_or((authority, None), |(host, port)| (host, Some(port)));
+        if !host
+            .strip_suffix('.')
+            .unwrap_or(host)
+            .split('.')
+            .all(|label| {
+                !label.is_empty()
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            return false;
+        }
+        port
+    };
+    port.is_none_or(|port| {
+        !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|number| number != 0)
+    }) && valid_release_url_path(path)
+}
+
+fn valid_release_url_path(path: &str) -> bool {
+    let mut bytes = path.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'%' {
+            if !bytes.next().is_some_and(|b| b.is_ascii_hexdigit())
+                || !bytes.next().is_some_and(|b| b.is_ascii_hexdigit())
+            {
+                return false;
+            }
+        } else if !(b.is_ascii_alphanumeric()
+            || b"-._~!$&'()*+,;=:@/".contains(&b)
+            || !b.is_ascii())
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Personal setup explicitly configured by the operator.
@@ -503,6 +622,9 @@ impl Config {
             provider.transport.validate(name)?;
         }
         self.default_provider()?;
+        if let Some(agent) = &self.sshpod_agent {
+            agent.validate()?;
+        }
         if let Some(path) = &self.ssh_config_path {
             ensure!(
                 path.len() <= 1024

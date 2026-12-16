@@ -3,13 +3,16 @@ use std::collections::BTreeMap;
 use super::{
     ClientIdentity,
     agent::Policy,
-    container, logs,
+    companion::CompanionSession,
+    container,
+    environment::session_folder,
+    logs,
     project::{InvalidConfiguration, load_session_project},
-    resolve_configured_target, resolved_remote_environment, substituted_workspace_folder,
+    resolve_configured_target, resolved_remote_environment,
     user_env::{self, ProbeSetting, ProbeTarget, UserEnvCache},
 };
 use crate::{
-    config::Store,
+    config::{CompanionConfig, Store},
     devcontainer::{ContainerSource, LifecycleCommand},
     identity::Mapping,
     podman::{self, ShellMode},
@@ -90,6 +93,7 @@ enum SessionMode<'a> {
         probe: bool,
     },
     OpenSshSetup(OpenSshSetup<'a>),
+    Monitor,
 }
 
 #[derive(Clone, Copy)]
@@ -103,18 +107,19 @@ pub(crate) struct OpenSshSetup<'a> {
 pub(crate) enum OpenSshTransport {
     Loopback,
     Stdio,
+    Agent,
 }
 
 impl<'a> SessionMode<'a> {
     const fn git_identity(self) -> Option<&'a ClientIdentity> {
         match self {
             Self::Ordinary(identity) | Self::Recoverable(identity) => identity,
-            Self::OpenSsh { .. } | Self::OpenSshSetup(_) => None,
+            Self::OpenSsh { .. } | Self::OpenSshSetup(_) | Self::Monitor => None,
         }
     }
 
     const fn io(self) -> podman::SessionIo {
-        if self.is_openssh() {
+        if self.is_binary() {
             podman::SessionIo::Binary
         } else {
             podman::SessionIo::Terminal
@@ -129,8 +134,22 @@ impl<'a> SessionMode<'a> {
         )
     }
 
-    const fn is_openssh(self) -> bool {
-        matches!(self, Self::OpenSsh { .. } | Self::OpenSshSetup(_))
+    const fn is_binary(self) -> bool {
+        matches!(
+            self,
+            Self::OpenSsh { .. } | Self::OpenSshSetup(_) | Self::Monitor
+        )
+    }
+
+    const fn uses_companion(self) -> bool {
+        matches!(
+            self,
+            Self::Monitor
+                | Self::OpenSsh {
+                    transport: OpenSshTransport::Agent,
+                    ..
+                }
+        )
     }
 }
 
@@ -211,7 +230,7 @@ pub(crate) fn enter_openssh(
     store: &Store,
     workspace: &str,
     provider: Option<&str>,
-    command: &[String],
+    command: Option<&[String]>,
     transport: OpenSshTransport,
     probe: bool,
 ) -> Result<()> {
@@ -220,7 +239,7 @@ pub(crate) fn enter_openssh(
         workspace,
         provider,
         SessionInput {
-            command: Some(command),
+            command,
             overrides: BTreeMap::new(),
             mode: SessionMode::OpenSsh { transport, probe },
         },
@@ -250,6 +269,27 @@ pub(crate) fn setup_openssh(
     )
 }
 
+pub(crate) fn enter_monitor(
+    store: &Store,
+    workspace: &str,
+    provider: Option<&str>,
+    command: &[String],
+) -> Result<()> {
+    open_session(
+        store,
+        workspace,
+        provider,
+        SessionInput {
+            command: Some(command),
+            overrides: BTreeMap::new(),
+            mode: SessionMode::Monitor,
+        },
+        None,
+        None,
+    )
+    .map(|_| ())
+}
+
 fn open_session(
     store: &Store,
     workspace: &str,
@@ -262,7 +302,7 @@ fn open_session(
     let mode = input.mode;
     let settings = store.load()?;
     let mut target = resolve_configured_target(&settings, workspace, provider)?;
-    if !mode.is_openssh() {
+    if !mode.is_binary() {
         target.agent = Policy::resolve(&settings, &target.provider_name, forward_agent);
     }
     super::removal::require_idle(&settings, workspace, &target.provider_name)?;
@@ -348,13 +388,23 @@ fn open_session(
     verify_feature_plan(&executor, compose_state, &target, workspace, &project)?;
     run_session(
         &executor,
-        workspace,
-        &target,
-        container,
+        SessionTarget {
+            workspace,
+            target: &target,
+            companion_config: settings.sshpod_agent.as_ref(),
+        },
+        &container,
         &project,
         input,
         &mut user_environment,
     )
+}
+
+#[derive(Clone, Copy)]
+struct SessionTarget<'a> {
+    workspace: &'a str,
+    target: &'a super::ResolvedTarget,
+    companion_config: Option<&'a CompanionConfig>,
 }
 
 struct SessionInput<'a> {
@@ -365,13 +415,17 @@ struct SessionInput<'a> {
 
 fn run_session(
     executor: &Executor,
-    workspace: &str,
-    target: &super::ResolvedTarget,
-    container: podman::ManagedContainer,
+    target: SessionTarget<'_>,
+    container: &podman::ManagedContainer,
     project: &super::Project,
     input: SessionInput<'_>,
     user_environment: &mut UserEnvCache,
 ) -> Result<Option<String>> {
+    let SessionTarget {
+        workspace,
+        target,
+        companion_config,
+    } = target;
     let SessionInput {
         command,
         overrides,
@@ -381,36 +435,28 @@ fn run_session(
     let config = project.config();
     let user = super::mapping::session_user(
         project,
-        &container,
+        container,
         target.is_compose,
         workspace,
         executor.provider_name(),
     )?;
     if let SessionMode::OpenSshSetup(setup) = mode {
-        if let Some((script, keys)) = setup.authorization {
-            podman::install_ssh_keys(executor, &container.id, user.as_deref(), script, keys)?;
-        }
-        return Ok(setup
-            .detect_user
-            .then(|| podman::ssh_login_user(executor, &container.id, user.as_deref()))
-            .flatten());
+        return setup_openssh_session(executor, &container.id, user.as_deref(), setup);
     }
-    let generation = target.agent.generation(executor, &container)?;
-    let defaults = podman::container_image_defaults(executor, &container)?;
-    let folder = match container.folder {
-        Some(folder) => folder,
-        None => substituted_workspace_folder(executor, config, source, workspace)?,
-    };
+    let generation = target.agent.generation(executor, container)?;
+    let defaults = podman::container_image_defaults(executor, container)?;
+    let folder = session_folder(executor, container, config, source, workspace)?;
+    let folder = folder.as_ref();
     let mut session = resolved_remote_environment(
         executor,
         &container.id,
         &config.environment.remote,
         &defaults.remote,
         source,
-        &folder,
+        folder,
         workspace,
     )?;
-    if !mode.is_openssh() {
+    if !mode.is_binary() {
         session.insert("SSH_AUTH_SOCK".into(), None);
     }
     session.extend(overrides);
@@ -423,6 +469,17 @@ fn run_session(
         setting: ProbeSetting::with_image(config, defaults.probe),
     };
     let mut env = session_environment(&probe, user_environment, &session, mode, command.is_some())?;
+    if mode.uses_companion() {
+        return CompanionSession {
+            executor,
+            container,
+            user: user.as_deref(),
+            folder,
+            release: companion_config,
+        }
+        .run(command.context("missing sshpod-agent command")?, env)
+        .map(|()| None);
+    }
     podman::warn_exposed(podman::assigned_environment(&env));
     let mut lease = None;
     let shell: Vec<String>;
@@ -437,40 +494,76 @@ fn run_session(
                 session.insert("SSH_AUTH_SOCK".into(), Some(lease.socket.clone()));
             }
         }
-        shell = attach(&probe, user_environment, &folder, &session, hook)?;
+        shell = attach(&probe, user_environment, folder, &session, hook)?;
         &shell
     };
-    if let Some(identity) = mode.git_identity() {
-        // An explicitly authorized attach hook may have needed its own socket.
-        // Close that lease before the probe can inspect the mounted directory.
-        drop(lease.take());
-        identity.apply(
-            executor,
-            workspace,
-            &container.id,
-            &folder,
-            user.as_deref(),
-            &mut env,
-        )?;
-    }
-    // Unsetting SSH_AUTH_SOCK alone cannot hide a live socket in the mount.
-    if target.agent != Policy::Off && lease.is_none() {
-        lease = start_lease(executor, generation.as_ref())?;
-    }
-    if let Some(lease) = &mut lease {
-        env.insert("SSH_AUTH_SOCK".into(), Some(lease.socket.clone()));
-        lease.inherit()?;
-    }
+    let _lease = prepare_session_identity(
+        &probe,
+        folder,
+        mode.git_identity(),
+        target.agent,
+        generation.as_ref(),
+        lease,
+        &mut env,
+    )?;
     podman::session(
         executor,
         &container.id,
-        &folder,
+        folder,
         user.as_deref(),
         &env,
         command,
         mode.io(),
     )
     .map(|()| None)
+}
+
+fn prepare_session_identity(
+    probe: &ProbeTarget<'_>,
+    folder: &str,
+    identity: Option<&ClientIdentity>,
+    policy: Policy,
+    generation: Option<&Generation>,
+    mut lease: Option<Lease>,
+    env: &mut BTreeMap<String, Option<String>>,
+) -> Result<Option<Lease>> {
+    if let Some(identity) = identity {
+        // An explicitly authorized attach hook may have needed its own socket.
+        // Close that lease before the probe can inspect the mounted directory.
+        drop(lease.take());
+        identity.apply(
+            probe.executor,
+            probe.workspace,
+            probe.container,
+            folder,
+            probe.user,
+            env,
+        )?;
+    }
+    // Unsetting SSH_AUTH_SOCK alone cannot hide a live socket in the mount.
+    if policy != Policy::Off && lease.is_none() {
+        lease = start_lease(probe.executor, generation)?;
+    }
+    if let Some(lease) = &mut lease {
+        env.insert("SSH_AUTH_SOCK".into(), Some(lease.socket.clone()));
+        lease.inherit()?;
+    }
+    Ok(lease)
+}
+
+fn setup_openssh_session(
+    executor: &Executor,
+    container: &str,
+    user: Option<&str>,
+    setup: OpenSshSetup<'_>,
+) -> Result<Option<String>> {
+    if let Some((script, keys)) = setup.authorization {
+        podman::install_ssh_keys(executor, container, user, script, keys)?;
+    }
+    Ok(setup
+        .detect_user
+        .then(|| podman::ssh_login_user(executor, container, user))
+        .flatten())
 }
 
 fn start_lease(executor: &Executor, generation: Option<&Generation>) -> Result<Option<Lease>> {
@@ -487,11 +580,11 @@ fn session_environment(
     executing: bool,
 ) -> Result<BTreeMap<String, Option<String>>> {
     let private = podman::session_uses_private_file(probe.executor);
-    if !mode.is_openssh() && !private && executing {
+    if !mode.is_binary() && !private && executing {
         user_env::skip_for_ssh_exec(probe.setting, probe.executor.provider_name());
     }
     // Only ordinary local sessions deliver captured shell values privately.
-    let snapshot = if !mode.is_openssh() && private {
+    let snapshot = if !mode.is_binary() && private {
         cache.snapshot(probe)?
     } else {
         None

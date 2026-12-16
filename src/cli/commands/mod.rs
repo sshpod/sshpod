@@ -59,7 +59,7 @@ pub fn new() -> Command {
                 .value_parser(clap::value_parser!(std::path::PathBuf))
                 .help("Use this managed SSH config file (default: sshConfigPath or ~/.ssh/sshpod)"))
             .arg(Arg::new("remove").long("remove").action(ArgAction::SetTrue)
-                .conflicts_with_all(["stdout", "check", "authorize-agent", "authorize-key", "port", "stdio", "sshd-config", "user", "forward-agent"])
+                .conflicts_with_all(["stdout", "check", "authorize-agent", "authorize-key", "port", "stdio", "sshd-config", "sshpod-agent", "user", "forward-agent"])
                 .help("Remove this workspace and provider's Host entry"))
             .arg(Arg::new("check").long("check").action(ArgAction::SetTrue).help("Check for an SSH banner and detect the workspace login user if omitted"))
             .arg(Arg::new("forward-agent").long("forward-agent").action(ArgAction::SetTrue).help("Allow the workspace SSH session to use the client agent"))
@@ -78,8 +78,11 @@ pub fn new() -> Command {
         .subcommand(workspace_command("pull", "Fast-forward the managed Git checkout of a running workspace", false))
         .subcommand(secret_command())
         .subcommand(workspace_command("status", "Inspect a workspace target", false).arg(output_format())
+            .arg(Arg::new("health").long("health").action(ArgAction::SetTrue)
+                .help("Collect workspace resource health with sshpod-agent"))
             .arg(Arg::new("secrets").long("secrets").action(ArgAction::SetTrue)
                 .help("Inspect session secret names and age without reading contents")))
+        .subcommand(monitor_command())
         .subcommand(workspace_command("delete", "Remove the workspace container and target binding; keep the checkout and volumes by default", false)
             .arg(Arg::new("purge").long("purge").action(ArgAction::SetTrue).help("Also remove an exclusively owned managed Git checkout"))
             .arg(Arg::new("force").long("force").requires("purge").action(ArgAction::SetTrue).help("Skip the Git data-loss check and confirmation")))
@@ -213,6 +216,13 @@ fn openssh_transport(command: Command) -> Command {
                 .help("Run OpenSSH sshd -i directly over container standard input and output (default)"),
         )
         .arg(
+            Arg::new("sshpod-agent")
+                .long("sshpod-agent")
+                .action(ArgAction::SetTrue)
+                .conflicts_with_all(["port", "stdio", "sshd-config"])
+                .help("Use the embedded SSH server from sshpod-agent over container stdio"),
+        )
+        .arg(
             Arg::new("sshd-config")
                 .long("sshd-config")
                 .value_name("PATH")
@@ -229,6 +239,65 @@ fn output_format() -> Arg {
         .long("output")
         .value_parser(["text", "json"])
         .help("Select human-readable text or JSON output")
+}
+
+fn monitor_command() -> Command {
+    let threshold = |name: &'static str, help: &'static str| {
+        Arg::new(name)
+            .long(name)
+            .value_name("PERCENT")
+            .value_parser(clap::value_parser!(u8).range(1..=100))
+            .help(help)
+    };
+    workspace_command(
+        "monitor",
+        "Monitor workspace resource health with sshpod-agent",
+        false,
+    )
+    .arg(output_format())
+    .arg(
+        Arg::new("once")
+            .long("once")
+            .action(ArgAction::SetTrue)
+            .help("Sample once and exit"),
+    )
+    .arg(
+        Arg::new("interval")
+            .long("interval")
+            .value_name("SECONDS")
+            .value_parser(clap::value_parser!(u64).range(1..=3600))
+            .help("Seconds between samples"),
+    )
+    .arg(threshold(
+        "memory-threshold",
+        "Alert at this percentage of the memory limit",
+    ))
+    .arg(threshold(
+        "cpu-threshold",
+        "Alert at this percentage of the CPU quota",
+    ))
+    .arg(threshold(
+        "disk-threshold",
+        "Alert at this percentage of usable workspace disk space",
+    ))
+    .arg(threshold(
+        "inode-threshold",
+        "Alert at this percentage of usable workspace inodes",
+    ))
+    .arg(
+        Arg::new("herdr-machine")
+            .long("herdr-machine")
+            .value_name("ID_OR_LABEL")
+            .value_parser(super::actions::monitor::herdr_machine)
+            .help("Send pressure notifications to a saved Herdr machine"),
+    )
+    .arg(
+        Arg::new("herdr-workspace")
+            .long("herdr-workspace")
+            .value_name("ID")
+            .value_parser(super::actions::monitor::herdr_workspace)
+            .help("Publish health metadata for a Herdr workspace"),
+    )
 }
 
 fn workspace_command(name: &'static str, about: &'static str, accepts_config: bool) -> Command {
@@ -385,6 +454,87 @@ mod tests {
     }
 
     #[test]
+    fn health_and_monitor_arguments_validate_at_parse_time() -> anyhow::Result<()> {
+        let parse = |command, args: &[&str]| {
+            new().try_get_matches_from(
+                ["sshpod", command, "demo"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        for args in [
+            &["--health"][..],
+            &["--health", "--secrets"],
+            &["--health", "--secrets", "--output", "json"],
+            &["--health", "--output", "text"],
+        ] {
+            assert!(
+                parse("status", args)?
+                    .subcommand_matches("status")
+                    .context("expected status")?
+                    .get_flag("health")
+            );
+        }
+        let flags = [
+            "--once",
+            "--output",
+            "json",
+            "--interval",
+            "3600",
+            "--memory-threshold",
+            "1",
+            "--cpu-threshold",
+            "100",
+            "--disk-threshold",
+            "80",
+            "--inode-threshold",
+            "70",
+            "--herdr-machine",
+            "Build machine.1",
+            "--herdr-workspace",
+            "demo-1.dev",
+        ];
+        let matches = parse("monitor", &flags)?;
+        let args = matches
+            .subcommand_matches("monitor")
+            .context("expected monitor")?;
+        assert_eq!(args.get_one::<u64>("interval"), Some(&3600));
+        assert_eq!(args.get_one::<u8>("memory-threshold"), Some(&1));
+        assert_eq!(args.get_one::<u8>("cpu-threshold"), Some(&100));
+        parse("monitor", &["--interval", "1"])?;
+        for value in ["0", "3601"] {
+            assert!(parse("monitor", &["--interval", value]).is_err());
+        }
+        for flag in [
+            "--memory-threshold",
+            "--cpu-threshold",
+            "--disk-threshold",
+            "--inode-threshold",
+        ] {
+            for value in ["0", "101"] {
+                assert!(parse("monitor", &[flag, value]).is_err(), "{flag} {value}");
+            }
+        }
+        let max = "a".repeat(128);
+        let over = "a".repeat(129);
+        for flag in ["--herdr-machine", "--herdr-workspace"] {
+            parse("monitor", &[flag, &max])?;
+            for value in [
+                "", "-flag", "foo;bar", " foo", "foo ", "$HOME", "foo\nbar", "☃", &over,
+            ] {
+                assert!(
+                    parse("monitor", &[flag, value]).is_err(),
+                    "{flag} {value:?}"
+                );
+            }
+        }
+        assert!(parse("monitor", &["--herdr-workspace", "foo bar"]).is_err());
+        assert!(parse("monitor", &["--forward-agent"]).is_err());
+        assert!(parse("monitor", &["--no-forward-agent"]).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn managed_ssh_config_modes_enforce_conflicts() -> anyhow::Result<()> {
         let parse = |extra: &[&str]| {
             new().try_get_matches_from(
@@ -402,6 +552,7 @@ mod tests {
             &["--remove", "--authorize-key", "key.pub"],
             &["--remove", "--port", "22"],
             &["--remove", "--stdio"],
+            &["--remove", "--sshpod-agent"],
             &["--remove", "--sshd-config", "/etc/ssh/sshd_config"],
             &["--remove", "--user", "developer"],
             &["--remove", "--forward-agent"],
@@ -414,6 +565,47 @@ mod tests {
                 clap::error::ErrorKind::ArgumentConflict,
                 "{conflicts:?}"
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn companion_transport_is_opt_in_and_conflicts_with_other_transports() -> anyhow::Result<()> {
+        for subcommand in ["ssh-config", "ssh-proxy"] {
+            let parse = |extra: &[&str]| {
+                new().try_get_matches_from(
+                    ["sshpod", subcommand, "demo"]
+                        .into_iter()
+                        .chain(extra.iter().copied()),
+                )
+            };
+            let default = parse(&[])?;
+            assert!(
+                !default
+                    .subcommand_matches(subcommand)
+                    .context("missing command")?
+                    .get_flag("sshpod-agent")
+            );
+            parse(&["--sshpod-agent", "--check"])?;
+            for flags in [
+                &["--stdio"][..],
+                &["--port", "22"],
+                &["--sshd-config", "/etc/ssh/sshd_config"],
+            ] {
+                for args in [
+                    [&["--sshpod-agent"], flags].concat(),
+                    [flags, &["--sshpod-agent"]].concat(),
+                ] {
+                    let error = parse(&args)
+                        .err()
+                        .context("accepted conflicting transport flags")?;
+                    assert_eq!(
+                        error.kind(),
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "{args:?}"
+                    );
+                }
+            }
         }
         Ok(())
     }

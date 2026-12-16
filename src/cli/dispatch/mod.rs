@@ -9,6 +9,7 @@ use crate::{
     cli::actions::{
         Action,
         json::Inspection,
+        monitor,
         secret::{Mapping, Operation},
         session::{Environment, SessionEntry},
     },
@@ -99,6 +100,56 @@ pub enum Invocation {
         /// Use non-interactive provider SSH for a probe.
         check: bool,
     },
+    /// Generate an OpenSSH entry for the embedded SSH server.
+    SshConfigAgent {
+        /// Logical workspace name.
+        workspace: String,
+        /// Optional provider target selection.
+        provider: Option<String>,
+        /// Print the entry instead of updating a managed file.
+        stdout: bool,
+        /// Managed file override.
+        file: Option<PathBuf>,
+        /// OpenSSH login user.
+        user: Option<String>,
+        /// Enable OpenSSH client agent forwarding.
+        forward_agent: bool,
+        /// Verify the relay after installing any requested public keys.
+        check: bool,
+        /// Read public keys from the client agent.
+        authorize_agent: bool,
+        /// Read public keys from these client files.
+        authorize_keys: Vec<PathBuf>,
+    },
+    /// Connect an OpenSSH client to the embedded SSH server over stdio.
+    SshProxyAgent {
+        /// Logical workspace name.
+        workspace: String,
+        /// Optional provider target selection.
+        provider: Option<String>,
+        /// Use non-interactive provider SSH for a probe.
+        check: bool,
+    },
+    /// Inspect a workspace with a companion health snapshot.
+    StatusHealth {
+        /// Logical workspace name.
+        workspace: String,
+        /// Optional provider target selection.
+        provider: Option<String>,
+        /// Also include session secret metadata.
+        secrets: bool,
+        /// Write JSON output.
+        json: bool,
+    },
+    /// Stream workspace resource health with the companion monitor.
+    Monitor {
+        /// Logical workspace name.
+        workspace: String,
+        /// Optional provider target selection.
+        provider: Option<String>,
+        /// Sampling, thresholds, and optional Herdr target.
+        options: monitor::Options,
+    },
     /// Fast-forward the managed Git checkout with an explicit SSH agent override.
     PullWithAgent {
         /// Logical workspace name.
@@ -117,6 +168,35 @@ pub enum Invocation {
 /// Returns an error if the parsed arguments cannot be dispatched.
 pub fn invocation(matches: &ArgMatches) -> Result<Invocation> {
     match matches.subcommand() {
+        Some(("status", args)) if args.get_flag("health") => Ok(Invocation::StatusHealth {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            secrets: args.get_flag("secrets"),
+            json: json(args),
+        }),
+        Some(("monitor", args)) => monitor_action(args),
+        Some(("ssh-config", args)) if args.get_flag("sshpod-agent") => {
+            Ok(Invocation::SshConfigAgent {
+                workspace: required_string(args, "workspace")?,
+                provider: args.get_one::<String>("provider").cloned(),
+                stdout: args.get_flag("stdout"),
+                file: args.get_one::<PathBuf>("file").cloned(),
+                user: args.get_one::<String>("user").cloned(),
+                forward_agent: args.get_flag("forward-agent"),
+                check: args.get_flag("check"),
+                authorize_agent: args.get_flag("authorize-agent"),
+                authorize_keys: args
+                    .get_many::<PathBuf>("authorize-key")
+                    .map_or_else(Vec::new, |paths| paths.cloned().collect()),
+            })
+        }
+        Some(("ssh-proxy", args)) if args.get_flag("sshpod-agent") => {
+            Ok(Invocation::SshProxyAgent {
+                workspace: required_string(args, "workspace")?,
+                provider: args.get_one::<String>("provider").cloned(),
+                check: args.get_flag("check"),
+            })
+        }
         Some(("ssh-config", args)) if args.get_flag("remove") => Ok(Invocation::SshConfigRemove {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
@@ -185,7 +265,7 @@ fn authorizes_keys(args: &ArgMatches) -> bool {
 /// # Errors
 ///
 /// Returns an error if the parsed arguments contain no supported subcommand.
-/// Use [`invocation`] to dispatch OpenSSH stdio and key authorization commands.
+/// Use [`invocation`] to dispatch stdio transports and key authorization commands.
 pub fn handler(matches: &ArgMatches) -> Result<Action> {
     match matches.subcommand() {
         Some(("agent-lifetime", args)) => agent_lifetime(args),
@@ -213,6 +293,7 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             allow: allow_entries(args)?,
         }),
         Some(("secret", args)) => secret_action(args),
+        Some(("monitor", _)) => bail!("use invocation dispatch for monitor"),
         Some(("status", args)) => status_action(args),
         Some(("exec", args)) => Ok(Action::Exec {
             environment: Environment::from_matches(args),
@@ -246,26 +327,7 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
         }),
-        Some(("ssh-config", args)) if authorizes_keys(args) => {
-            bail!("use invocation dispatch for OpenSSH key authorization")
-        }
-        Some(("ssh-config" | "ssh-proxy", args)) if uses_stdio(args) => {
-            bail!("use invocation dispatch for OpenSSH --stdio")
-        }
-        Some(("ssh-config", args)) => Ok(Action::SshConfig {
-            workspace: required_string(args, "workspace")?,
-            provider: args.get_one::<String>("provider").cloned(),
-            port: *args.get_one::<u16>("port").context("missing SSH port")?,
-            user: args.get_one::<String>("user").cloned(),
-            forward_agent: args.get_flag("forward-agent"),
-            check: args.get_flag("check"),
-        }),
-        Some(("ssh-proxy", args)) => Ok(Action::SshProxy {
-            workspace: required_string(args, "workspace")?,
-            provider: args.get_one::<String>("provider").cloned(),
-            port: *args.get_one::<u16>("port").context("missing SSH port")?,
-            check: args.get_flag("check"),
-        }),
+        Some((command @ ("ssh-config" | "ssh-proxy"), args)) => openssh_action(command, args),
         Some(("customizations", args)) => Ok(Action::Customizations {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
@@ -290,7 +352,48 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
     }
 }
 
+fn openssh_action(command: &str, args: &ArgMatches) -> Result<Action> {
+    ensure!(
+        !args.get_flag("sshpod-agent"),
+        "use invocation dispatch for OpenSSH --sshpod-agent"
+    );
+    let config = command == "ssh-config";
+    ensure!(
+        !config || !authorizes_keys(args),
+        "use invocation dispatch for OpenSSH key authorization"
+    );
+    ensure!(
+        !uses_stdio(args),
+        "use invocation dispatch for OpenSSH --stdio"
+    );
+    let workspace = required_string(args, "workspace")?;
+    let provider = args.get_one::<String>("provider").cloned();
+    let port = *args.get_one::<u16>("port").context("missing SSH port")?;
+    let check = args.get_flag("check");
+    Ok(if config {
+        Action::SshConfig {
+            workspace,
+            provider,
+            port,
+            user: args.get_one::<String>("user").cloned(),
+            forward_agent: args.get_flag("forward-agent"),
+            check,
+        }
+    } else {
+        Action::SshProxy {
+            workspace,
+            provider,
+            port,
+            check,
+        }
+    })
+}
+
 fn status_action(args: &ArgMatches) -> Result<Action> {
+    ensure!(
+        !args.get_flag("health"),
+        "use invocation dispatch for status --health"
+    );
     let workspace = required_string(args, "workspace")?;
     let provider = args.get_one::<String>("provider").cloned();
     let secrets = args.get_flag("secrets");
@@ -306,6 +409,25 @@ fn status_action(args: &ArgMatches) -> Result<Action> {
             provider,
             secrets,
         }
+    })
+}
+
+fn monitor_action(args: &ArgMatches) -> Result<Invocation> {
+    let threshold = |key| args.get_one::<u8>(key).copied();
+    Ok(Invocation::Monitor {
+        workspace: required_string(args, "workspace")?,
+        provider: args.get_one::<String>("provider").cloned(),
+        options: monitor::Options {
+            once: args.get_flag("once"),
+            json: json(args),
+            interval: args.get_one::<u64>("interval").copied(),
+            memory_threshold: threshold("memory-threshold"),
+            cpu_threshold: threshold("cpu-threshold"),
+            disk_threshold: threshold("disk-threshold"),
+            inode_threshold: threshold("inode-threshold"),
+            herdr_machine: args.get_one::<String>("herdr-machine").cloned(),
+            herdr_workspace: args.get_one::<String>("herdr-workspace").cloned(),
+        },
     })
 }
 
@@ -461,234 +583,4 @@ fn delete_action(args: &ArgMatches) -> Result<Action> {
 }
 
 #[cfg(test)]
-mod tests {
-    use anyhow::Context;
-
-    use super::{SessionEntry, handler};
-    use crate::cli::{actions::Action, commands};
-
-    #[test]
-    fn dispatches_commands() -> anyhow::Result<()> {
-        let matches = commands::new().try_get_matches_from(["sshpod", "doctor"])?;
-        assert_eq!(handler(&matches)?, Action::Doctor);
-        let matches = commands::new().try_get_matches_from([
-            "sshpod",
-            "up",
-            "demo",
-            "--provider",
-            "sandbox",
-            "--config",
-            ".devcontainer/rust/devcontainer.json",
-            "--repo",
-            "https://example.invalid/project.git",
-            "--subdir",
-            "services/api",
-        ])?;
-        assert_eq!(
-            handler(&matches)?,
-            Action::Up {
-                forward_agent: None,
-                workspace: "demo".to_owned(),
-                provider: Some("sandbox".to_owned()),
-                devcontainer: Some(".devcontainer/rust/devcontainer.json".to_owned()),
-                repo: Some("https://example.invalid/project.git".to_owned()),
-                git_ref: None,
-                subdir: Some("services/api".to_owned()),
-                allow: Vec::new(),
-            }
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn dispatches_each_session_entry() -> anyhow::Result<()> {
-        for (flag, expected) in [
-            (None, SessionEntry::Ordinary),
-            (Some("--recover"), SessionEntry::Recover),
-            (Some("--start"), SessionEntry::Start),
-        ] {
-            let action = handler(
-                &commands::new()
-                    .try_get_matches_from(["sshpod", "ssh", "demo"].into_iter().chain(flag))?,
-            )?;
-            let Action::Shell { entry, .. } = action else {
-                anyhow::bail!("expected ssh")
-            };
-            assert_eq!(entry, expected, "{flag:?}");
-            if expected == SessionEntry::Start {
-                continue;
-            }
-            let exec = ["sshpod", "exec", "demo"]
-                .into_iter()
-                .chain(flag)
-                .chain(["--", "true"]);
-            let action = handler(&commands::new().try_get_matches_from(exec)?)?;
-            let Action::Exec { entry, .. } = action else {
-                anyhow::bail!("expected exec")
-            };
-            assert_eq!(entry, expected, "{flag:?}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn root_dispatches_list() -> anyhow::Result<()> {
-        let matches = commands::new().try_get_matches_from(["sshpod"])?;
-        assert_eq!(handler(&matches)?, Action::List);
-        Ok(())
-    }
-
-    #[test]
-    fn validates_grants_and_requires_explicit_provider() -> anyhow::Result<()> {
-        for command in ["up", "rebuild"] {
-            let missing = commands::new().try_get_matches_from([
-                "sshpod",
-                command,
-                "demo",
-                "--allow",
-                "host-network",
-            ])?;
-            assert_eq!(
-                handler(&missing)
-                    .err()
-                    .context("missing provider error")?
-                    .to_string(),
-                "--allow requires --provider"
-            );
-            for entry in [
-                "unknown",
-                "RAW-RUN-ARGS",
-                "privileged",
-                "cap-add:ALL",
-                "cap-add:SYS_ADMIN",
-            ] {
-                let invalid = commands::new().try_get_matches_from([
-                    "sshpod",
-                    command,
-                    "demo",
-                    "--provider",
-                    "local",
-                    "--allow",
-                    entry,
-                ])?;
-                assert!(handler(&invalid).is_err(), "{entry}");
-            }
-            let matches = commands::new().try_get_matches_from([
-                "sshpod",
-                command,
-                "demo",
-                "--provider",
-                "local",
-                "--allow",
-                "cap-add:net_raw",
-                "--allow",
-                "cap-add:CAP_NET_RAW",
-                "--allow",
-                "host-network",
-                "--allow",
-                "raw-run-args",
-            ])?;
-            let action = handler(&matches)?;
-            let (Action::Up { allow, .. } | Action::Rebuild { allow, .. }) = action else {
-                anyhow::bail!("expected creation action")
-            };
-            assert_eq!(allow, ["cap-add:NET_RAW", "host-network", "raw-run-args"]);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn non_creation_commands_reject_allow_with_valid_positionals() -> anyhow::Result<()> {
-        for command in ["check", "ssh", "down", "delete", "exec", "status"] {
-            let mut arguments = vec!["sshpod", command];
-            if command != "check" {
-                arguments.push("demo");
-            }
-            arguments.extend(["--provider", "local"]);
-            let mut valid = arguments.clone();
-            if command == "exec" {
-                valid.extend(["--", "true"]);
-            }
-            handler(&commands::new().try_get_matches_from(valid)?)?;
-
-            arguments.extend(["--allow", "host-network"]);
-            if command == "exec" {
-                arguments.extend(["--", "true"]);
-            }
-            let error = commands::new()
-                .try_get_matches_from(arguments)
-                .err()
-                .context("this command must reject --allow")?;
-            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
-            assert!(error.to_string().contains("'--allow'"), "{error}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn public_adapters_validate_before_loading_or_execution() -> anyhow::Result<()> {
-        for (provider, entries, expected) in [
-            (
-                None,
-                vec!["host-network".into()],
-                "--allow requires --provider",
-            ),
-            (
-                Some("local"),
-                vec!["cap-add:SYS_ADMIN".into()],
-                "runtime setting \"cap-add:SYS_ADMIN\" is always rejected; approval cannot enable it.",
-            ),
-            (
-                None,
-                vec!["raw-run-args".into()],
-                "--allow requires --provider",
-            ),
-        ] {
-            assert_eq!(
-                crate::cli::actions::up::execute_with_allow(
-                    "demo", provider, None, None, None, &entries,
-                )
-                .err()
-                .context("up must reject invalid grants")?
-                .to_string(),
-                expected
-            );
-            assert_eq!(
-                crate::cli::actions::rebuild::execute_with_allow("demo", provider, &entries)
-                    .err()
-                    .context("rebuild must reject invalid grants")?
-                    .to_string(),
-                expected
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn pull_agent_overrides_require_invocation_dispatch() -> anyhow::Result<()> {
-        let plain = commands::new().try_get_matches_from(["sshpod", "pull", "demo"])?;
-        assert_eq!(
-            handler(&plain)?,
-            Action::Pull {
-                workspace: "demo".to_owned(),
-                provider: None,
-            }
-        );
-        for (flag, expected) in [
-            ("--forward-agent", Some(true)),
-            ("--no-forward-agent", Some(false)),
-        ] {
-            let matches = commands::new().try_get_matches_from(["sshpod", "pull", "demo", flag])?;
-            assert!(handler(&matches).is_err(), "{flag}");
-            assert_eq!(
-                super::invocation(&matches)?,
-                super::Invocation::PullWithAgent {
-                    workspace: "demo".to_owned(),
-                    provider: None,
-                    forward_agent: expected,
-                }
-            );
-        }
-        Ok(())
-    }
-}
+mod tests;

@@ -1038,3 +1038,70 @@ fn managed_ssh_config_path_is_validated_and_round_trips() -> anyhow::Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn validates_companion_release_overrides() -> anyhow::Result<()> {
+    let absent = parse("companion-absent", "{}")?;
+    assert!(absent.sshpod_agent.is_none());
+    let local = parse(
+        "companion-local",
+        "sshpodAgent:\n  releaseDir: /srv/sshpod agent/releases\n",
+    )?;
+    assert_eq!(
+        local.sshpod_agent.and_then(|agent| agent.release_dir),
+        Some(PathBuf::from("/srv/sshpod agent/releases"))
+    );
+    for url in [
+        "https://example.test",
+        "https://example.test:8443/agent%20releases",
+        "https://[2001:db8::1]/release",
+        "https://example.test/team@org/agent",
+    ] {
+        let yaml = format!("sshpodAgent:\n  releaseBaseUrl: {url:?}\n");
+        assert_eq!(
+            parse("companion-url", &yaml)?
+                .sshpod_agent
+                .and_then(|agent| agent.release_base_url)
+                .as_deref(),
+            Some(url)
+        );
+    }
+
+    for (field, value) in [
+        ("releaseDir", ""),
+        ("releaseDir", "relative/path"),
+        ("releaseDir", "/opt/../escape"),
+        ("releaseDir", "/opt/tab\t"),
+        ("releaseDir", "/opt/control\u{0085}"),
+        ("releaseBaseUrl", "http://example.test"),
+        ("releaseBaseUrl", "https:///missing-host"),
+        ("releaseBaseUrl", "https://bad_host.test"),
+        ("releaseBaseUrl", "https://user:password@example.test"),
+        ("releaseBaseUrl", "https://user%40example.test"),
+        ("releaseBaseUrl", "https://example.test:65536"),
+        ("releaseBaseUrl", "https://example.test/url?query"),
+        ("releaseBaseUrl", "https://example.test/url#fragment"),
+        ("releaseBaseUrl", "https://example.test/url with spaces"),
+        ("releaseBaseUrl", "https://example.test/url\u{00a0}"),
+        ("releaseBaseUrl", "https://example.test/url\u{007f}"),
+        ("releaseBaseUrl", "https://example.test/%xyz"),
+        ("unknown", "value"),
+    ] {
+        // JSON quoting preserves control characters as YAML escapes.
+        let value = serde_json::to_string(value)?;
+        let yaml = format!("sshpodAgent:\n  {field}: {value}\n");
+        parse_error("companion-invalid", &yaml)?;
+    }
+    for yaml in [
+        "sshpodAgent:\n  releaseDir: /releases\n  releaseBaseUrl: https://example.test\n"
+            .to_owned(),
+        format!("sshpodAgent:\n  releaseDir: /{}\n", "é".repeat(512)),
+        format!(
+            "sshpodAgent:\n  releaseBaseUrl: https://example.test/{}\n",
+            "x".repeat(1024)
+        ),
+    ] {
+        parse_error("companion-invalid", &yaml)?;
+    }
+    Ok(())
+}

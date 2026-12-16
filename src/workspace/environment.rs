@@ -6,7 +6,7 @@ use crate::{
     provider::Executor,
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{collections::BTreeMap, path::Path};
+use std::{borrow::Cow, collections::BTreeMap, path::Path};
 
 /// Variables sshpod sets in every workspace container.
 pub(super) const WORKSPACE_MARKERS: [&str; 4] = [
@@ -58,6 +58,19 @@ pub(super) fn workspace_folder_problem(folder: &str, compose: bool) -> Option<&'
         return Some("workspaceFolder must not contain control characters");
     }
     None
+}
+
+pub(super) fn session_folder<'a>(
+    executor: &Executor,
+    container: &'a podman::ManagedContainer,
+    config: &NormalizedDevContainer,
+    source: &str,
+    workspace: &str,
+) -> Result<Cow<'a, str>> {
+    match container.folder.as_deref() {
+        Some(folder) => Ok(Cow::Borrowed(folder)),
+        None => substituted_workspace_folder(executor, config, source, workspace).map(Cow::Owned),
+    }
 }
 
 pub(super) fn substituted_workspace_folder(

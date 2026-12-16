@@ -270,6 +270,72 @@ fn session_delivery(executor: &Executor) -> Delivery {
     }
 }
 
+/// Capture a short, read-only container status command with no terminal.
+pub(crate) fn capture_status(
+    executor: &Executor,
+    container: &str,
+    folder: &str,
+    user: Option<&str>,
+    environment: &BTreeMap<String, Option<String>>,
+    command: &[String],
+    limit: usize,
+) -> Result<crate::provider::WithheldOutput> {
+    let (program, rest) = command
+        .split_first()
+        .context("missing container status command")?;
+    let invocation = exec_args(
+        container,
+        folder,
+        user,
+        environment,
+        program,
+        rest,
+        Delivery::Arguments,
+    );
+    executor.withheld_output(
+        &executor.provider().podman(),
+        &invocation.args,
+        "collect sshpod-agent status",
+        limit,
+        super::time_limit(std::time::Duration::from_secs(10)),
+    )
+}
+
+/// Best-effort retirement of staging left by a failed session launch.
+pub(crate) fn cleanup_session(
+    executor: &Executor,
+    container: &str,
+    user: Option<&str>,
+    command: &[String],
+) {
+    let Some((program, rest)) = command.split_first() else {
+        return;
+    };
+    let invocation = exec_args(
+        container,
+        "/",
+        user,
+        &BTreeMap::new(),
+        program,
+        rest,
+        Delivery::Arguments,
+    );
+    let result = executor.timed_quiet_status(
+        &executor.provider().podman(),
+        &invocation.args,
+        super::time_limit(std::time::Duration::from_secs(5)),
+    );
+    if !result.is_ok_and(|status| status.success()) {
+        crate::progress::emit(
+            crate::progress::Level::Warn,
+            format_args!(
+                "could not clean up the temporary sshpod-agent staging directory on provider {:?}",
+                executor.provider_name()
+            ),
+        );
+    }
+}
+
 pub(crate) fn git_identity_probe(
     executor: &Executor,
     container: &str,

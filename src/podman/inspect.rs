@@ -62,6 +62,10 @@ pub(crate) struct ManagedContainer {
 }
 
 impl ManagedContainer {
+    pub(crate) fn image(&self) -> &str {
+        &self.image
+    }
+
     pub(crate) fn is_stopped(&self) -> bool {
         matches!(
             self.status.as_str(),
@@ -291,17 +295,15 @@ pub(crate) fn recovery_labels_are_owned(
     executor: &Executor,
     container: &ManagedContainer,
 ) -> Result<bool> {
-    let id = container
-        .image
-        .strip_prefix("sha256:")
-        .unwrap_or(&container.image);
+    let image = container.image();
+    let id = image.strip_prefix("sha256:").unwrap_or(image);
     if !valid_id(id) {
         return Ok(false);
     }
     let output = bounded_query(executor, &[
         "image".into(), "inspect".into(), "--format".into(),
         r#"[{{json .ID}},{{ $found := false }}{{range $k, $v := .Config.Labels}}{{if eq $k "sshpod.fingerprint" "sshpod.user-mapping" "sshpod.folder"}}{{$found = true}}{{end}}{{end}}{{$found}}]"#.into(),
-        container.image.clone(),
+        image.into(),
     ], "podman recovery image inspect")?;
     if !output.status.success() {
         return Ok(false);
@@ -385,7 +387,7 @@ fn valid_folder(folder: &str) -> bool {
     folder.starts_with('/') && !folder.chars().any(char::is_control)
 }
 
-pub(super) fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 

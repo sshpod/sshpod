@@ -44,12 +44,26 @@ pub fn execute(inspection: &Inspection) -> Result<()> {
             secrets,
             workspace,
             provider,
-        } => status(workspace, provider.as_deref(), *secrets)?,
+        } => workspace_status(
+            workspace,
+            workspace::status(
+                &Store::discover()?,
+                workspace,
+                provider.as_deref(),
+                *secrets,
+            )?,
+            *secrets,
+            false,
+        )?,
         Inspection::Providers => providers()?,
         Inspection::Doctor => json!({ "podman_version": podman::version()? }),
     };
+    write_value(&result)
+}
+
+pub(super) fn write_value(value: &Value) -> Result<()> {
     let mut out = io::stdout().lock();
-    serde_json::to_writer(&mut out, &result).context("write inspection JSON")?;
+    serde_json::to_writer(&mut out, value).context("write inspection JSON")?;
     writeln!(out).context("finish inspection JSON")
 }
 
@@ -76,8 +90,12 @@ fn workspaces() -> Result<Value> {
     ))
 }
 
-fn status(name: &str, provider: Option<&str>, secrets: bool) -> Result<Value> {
-    let state = workspace::status(&Store::discover()?, name, provider, secrets)?;
+pub(super) fn workspace_status(
+    name: &str,
+    state: workspace::Status,
+    secrets: bool,
+    health: bool,
+) -> Result<Value> {
     let setup = match state.setup {
         SetupState::Complete => "complete",
         SetupState::PendingHooks => "pending-hooks",
@@ -133,6 +151,12 @@ fn status(name: &str, provider: Option<&str>, secrets: bool) -> Result<Value> {
             Some(inventory.observations)
         });
         object.insert("secrets".into(), serde_json::to_value(observations)?);
+    }
+    if health {
+        value.as_object_mut().context("status object")?.insert(
+            "workspace_health".into(),
+            serde_json::to_value(state.workspace_health)?,
+        );
     }
     Ok(value)
 }

@@ -1,11 +1,15 @@
 //! Observe provider runtime state and report the next setup operation.
 
 use super::{
-    container, resolve_configured_target,
+    companion::CompanionSession,
+    container,
+    environment::session_folder,
+    resolve_configured_target,
     root::{CheckoutRoot, UnverifiedSubdir},
     source::{AmbiguousCheckout, checkout_path},
 };
 use crate::{
+    companion::telemetry::HealthSnapshot,
     config::{Config, Hook, Store, WorkspaceTarget},
     podman,
     provider::{Executor, ProviderUnavailable, validate_name},
@@ -53,6 +57,7 @@ pub(crate) struct Status {
     pub(crate) started_at: Option<Timestamp>,
     pub(crate) uptime_seconds: Option<i64>,
     pub(crate) health: Option<String>,
+    pub(crate) workspace_health: Option<HealthSnapshot>,
     pub(crate) subdir: Option<String>,
     pub(crate) subdir_error: Option<String>,
     pub(crate) security_options: Option<Vec<&'static str>>,
@@ -128,6 +133,46 @@ pub(crate) fn status(
     provider: Option<&str>,
     inspect_secrets: bool,
 ) -> Result<Status> {
+    observe(
+        store,
+        workspace,
+        provider,
+        StatusRequest {
+            secrets: inspect_secrets,
+            health: false,
+        },
+    )
+}
+
+pub(crate) fn status_with_health(
+    store: &Store,
+    workspace: &str,
+    provider: Option<&str>,
+    inspect_secrets: bool,
+) -> Result<Status> {
+    observe(
+        store,
+        workspace,
+        provider,
+        StatusRequest {
+            secrets: inspect_secrets,
+            health: true,
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+struct StatusRequest {
+    secrets: bool,
+    health: bool,
+}
+
+fn observe(
+    store: &Store,
+    workspace: &str,
+    provider: Option<&str>,
+    request: StatusRequest,
+) -> Result<Status> {
     validate_name(workspace, "workspace")?;
     let config = store.load()?;
     let target = resolve_configured_target(&config, workspace, provider)?;
@@ -137,19 +182,16 @@ pub(crate) fn status(
         .get(workspace)
         .and_then(|w| w.targets.get(&target.provider_name))
         .context("workspace target disappeared")?;
-    let LiveStatus {
-        secrets,
-        container,
-        state,
-        observed,
-        source,
-        runtime,
-        identity,
-        subdir_error,
-        ports,
-        started_at,
-        health,
-    } = match live_status(&executor, workspace, &target, binding, inspect_secrets) {
+    let observation =
+        container::resolve(&executor, workspace, target.name_record()).and_then(|resolved| {
+            let observed = observed_container(&resolved, binding)?;
+            Ok((resolved, observed))
+        });
+    let live = match observation.and_then(|(resolved, observed)| {
+        live_status(
+            &executor, workspace, &target, binding, request, resolved, observed,
+        )
+    }) {
         Ok(status) => status,
         // Without the provider, show the recorded name or the name an
         // earlier release would have used. A pending purge already removed
@@ -177,19 +219,111 @@ pub(crate) fn status(
             ports: PortStatus::default(),
             started_at: None,
             health: None,
+            current: None,
+            project: None,
         },
         Err(error) => return Err(error),
     };
+    // Once the container is known to be running, failures of the companion
+    // must surface even if the provider disconnects during collection.
+    let workspace_health = if request.health && live.observed == ObservedState::Running {
+        Some(
+            collect_health(&executor, workspace, &target, &config, &live).with_context(|| {
+                format!(
+                    "collect health for workspace {workspace:?} on provider {:?}",
+                    target.provider_name
+                )
+            })?,
+        )
+    } else {
+        None
+    };
+    Ok(status_from_observation(
+        live,
+        binding,
+        target,
+        workspace_health,
+    ))
+}
+
+fn collect_health(
+    executor: &Executor,
+    workspace: &str,
+    target: &super::ResolvedTarget,
+    config: &Config,
+    live: &LiveStatus,
+) -> Result<HealthSnapshot> {
+    let container = live
+        .current
+        .as_ref()
+        .context("missing the running container for health")?;
+    let project = live
+        .project
+        .as_ref()
+        .context("resolve the running workspace's Dev Container configuration for health")?;
+    let compose_state = super::compose_state(config, workspace, executor.provider_name());
+    if let Some(state) = compose_state {
+        super::compose::verify_project(Some(container), state)?;
+        if let Some(expected) = state.feature_image.as_deref() {
+            super::compose::verify_image(executor, container, expected)?;
+        }
+    }
+    super::session::verify_feature_plan(executor, compose_state, target, workspace, project)?;
+    let user = super::mapping::session_user(
+        project,
+        container,
+        target.is_compose,
+        workspace,
+        executor.provider_name(),
+    )?;
+    let folder = session_folder(
+        executor,
+        container,
+        project.config(),
+        project.root()?,
+        workspace,
+    )?;
+    CompanionSession {
+        executor,
+        container,
+        user: user.as_deref(),
+        folder: &folder,
+        release: config.sshpod_agent.as_ref(),
+    }
+    .snapshot()
+}
+
+fn status_from_observation(
+    live: LiveStatus,
+    binding: &WorkspaceTarget,
+    target: super::ResolvedTarget,
+    workspace_health: Option<HealthSnapshot>,
+) -> Status {
+    let LiveStatus {
+        secrets,
+        container,
+        state,
+        observed,
+        source,
+        runtime,
+        identity,
+        subdir_error,
+        ports,
+        started_at,
+        health,
+        ..
+    } = live;
     let uptime_seconds = started_at.and_then(|start| {
         let now = Timestamp::now();
         (start <= now).then(|| (now - start).as_secs())
     });
-    Ok(Status {
+    Status {
         secret_mappings: binding.secret_mappings.clone(),
         secrets,
         started_at,
         uptime_seconds,
         health,
+        workspace_health,
         identity,
         subdir_error,
         agent_mount: runtime.agent_mount,
@@ -231,7 +365,7 @@ pub(crate) fn status(
                 })
                 .collect()
         }),
-    })
+    }
 }
 
 struct LiveStatus {
@@ -246,6 +380,8 @@ struct LiveStatus {
     ports: PortStatus,
     started_at: Option<Timestamp>,
     health: Option<String>,
+    current: Option<podman::ManagedContainer>,
+    project: Option<super::Project>,
 }
 
 fn live_status(
@@ -253,14 +389,14 @@ fn live_status(
     workspace: &str,
     target: &super::ResolvedTarget,
     binding: &WorkspaceTarget,
-    inspect_secrets: bool,
+    request: StatusRequest,
+    resolved: container::TargetContainer,
+    observed: ObservedState,
 ) -> Result<LiveStatus> {
-    let resolved = container::resolve(executor, workspace, target.name_record())?;
-    let observed = observed_container(&resolved, binding)?;
     let container::TargetContainer { name, current, .. } = resolved;
     let mut runtime = current
         .as_ref()
-        .map(|container| podman::observe_runtime(executor, &container.id, inspect_secrets))
+        .map(|container| podman::observe_runtime(executor, &container.id, request.secrets))
         .transpose()?
         .unwrap_or_default();
     // A repository can bind its own directory at the agent target.
@@ -294,10 +430,17 @@ fn live_status(
         None
     };
     let project = match root {
-        Some(root) => status_project(executor, workspace, target, root, &mut subdir_error),
+        Some(root) => status_project(
+            executor,
+            workspace,
+            target,
+            root,
+            &mut subdir_error,
+            request.health && observed == ObservedState::Running,
+        )?,
         None => None,
     };
-    let secrets = if inspect_secrets {
+    let secrets = if request.secrets {
         super::secrets::observe(
             executor,
             workspace,
@@ -320,7 +463,9 @@ fn live_status(
     );
     let ports = observe_ports(executor, target, current.as_ref(), project.as_ref());
     let (started_at, health) = running_observation(current.as_ref());
-    let state = current.map_or_else(|| "missing".to_owned(), |c| c.status);
+    let state = current
+        .as_ref()
+        .map_or_else(|| "missing".to_owned(), |c| c.status.clone());
     let source = checkout.map_or_else(|| target.source.clone(), CheckoutRoot::into_string);
     Ok(LiveStatus {
         secrets,
@@ -334,6 +479,8 @@ fn live_status(
         identity,
         subdir_error,
         ports,
+        current,
+        project,
     })
 }
 
@@ -418,7 +565,8 @@ fn status_project(
     target: &super::ResolvedTarget,
     root: super::root::WorkspaceRoot,
     subdir_error: &mut Option<String>,
-) -> Option<super::Project> {
+    required: bool,
+) -> Result<Option<super::Project>> {
     let devcontainer = target.devcontainer.as_deref();
     match super::load_project(
         executor,
@@ -428,12 +576,15 @@ fn status_project(
         workspace,
         super::selection::Prompt::Never,
     ) {
-        Ok(project) => Some(project),
+        Ok(project) => Ok(Some(project)),
+        Err(error) if required => {
+            Err(error).context("load the running workspace configuration for health")
+        }
         Err(error) if error.is::<UnverifiedSubdir>() => {
             *subdir_error = Some(format!("{error:#}"));
-            None
+            Ok(None)
         }
-        Err(_) => None,
+        Err(_) => Ok(None),
     }
 }
 

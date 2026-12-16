@@ -6,14 +6,32 @@
 use std::{os::unix::process::ExitStatusExt, process::Command};
 
 use anyhow::{Context, Result};
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::Errno,
+    process::{Pid, Signal, kill_process},
+};
 use signal_hook::consts::signal::{SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH};
 
 use super::{private_file::Inherited, probe::signals};
 
-pub(super) fn run(mut command: Command, file: Inherited) -> Result<()> {
+// Recover even if the SIGCHLD wakeup is lost while the child exits.
+const STATUS_INTERVAL: Timespec = Timespec {
+    tv_sec: 1,
+    tv_nsec: 0,
+};
+
+pub(super) fn run(command: Command, file: Inherited) -> Result<()> {
+    supervise(
+        command,
+        file,
+        &[SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH],
+    )
+}
+
+fn supervise(mut command: Command, file: Inherited, watched: &[i32]) -> Result<()> {
     // Install before spawning so even an immediately exiting child wakes us.
-    let mut signals = signals::forwarding(&[SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH])?;
+    let mut signals = signals::session_forwarding(watched)?;
     file.attach(&mut command);
     let mut child = command.spawn().context("start session client")?;
     drop(command);
@@ -26,7 +44,13 @@ pub(super) fn run(mut command: Command, file: Inherited) -> Result<()> {
             if let Some(status) = child.try_wait().context("wait for session client")? {
                 return Ok(status);
             }
-            for signal in signals.wait() {
+            let mut fds = [PollFd::new(signals.get_read(), PollFlags::IN)];
+            match poll(&mut fds, Some(&STATUS_INTERVAL)) {
+                Ok(0) | Err(Errno::INTR) => continue,
+                Err(error) => return Err(error).context("wait for session signal"),
+                Ok(_) => {}
+            }
+            for signal in signals.pending() {
                 if let Some(status) = child.try_wait().context("wait for session client")? {
                     return Ok(status);
                 }
@@ -65,19 +89,16 @@ mod tests {
         io::{self, Write},
         os::{fd::OwnedFd, unix::process::ExitStatusExt},
         process::{Command, Output, Stdio},
-        time::Duration,
     };
 
     use anyhow::Result;
     use rustix::process::Signal;
 
-    use super::run;
-    use crate::provider::{
-        PrivateFile,
-        probe::{self, Overflow, ProbeOutput, ProcessGroup, Streams},
-    };
+    use super::{run, supervise};
+    use crate::provider::{PrivateFile, probe};
 
     const SCRIPT: &str = "SSHPOD_PRIVATE_SESSION_TEST";
+    const MISSED_WAKEUP: &str = "SSHPOD_PRIVATE_SESSION_TEST_MISSED_WAKEUP";
     const CONTENTS: &[u8] = b"TOKEN=session-test\n";
 
     #[test]
@@ -93,10 +114,14 @@ mod tests {
         .inherited(&[])?;
         let mut command = Command::new("sh");
         command.args(["-c", &script, "sh"]).args(args);
-        run(command, file)
+        if std::env::var_os(MISSED_WAKEUP).is_some() {
+            supervise(command, file, &[])
+        } else {
+            run(command, file)
+        }
     }
 
-    fn session(script: &str, stdin: Stdio) -> Result<Output> {
+    fn session(script: &str, stdin: Stdio, missed_wakeup: bool) -> Result<Output> {
         let mut command = Command::new(std::env::current_exe()?);
         command
             .args([
@@ -105,25 +130,14 @@ mod tests {
                 "--nocapture",
             ])
             .env(SCRIPT, script)
+            .env_remove(MISSED_WAKEUP)
+            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("TMPDIR")
             .stdin(stdin);
-        // Kill and reap the entire fixture group on failure, including a
-        // client whose supervisor is stuck. Nothing can outlive this test.
-        match probe::run_binary(
-            command,
-            ProcessGroup::Isolated,
-            Streams::new(Overflow::Stop),
-            Duration::from_secs(10),
-            4096,
-            "private session fixture",
-            |_| false,
-        )? {
-            ProbeOutput::Completed(status, stdout, stderr) => Ok(Output {
-                status,
-                stdout,
-                stderr: stderr.into_bytes(),
-            }),
-            _ => anyhow::bail!("private session fixture did not finish within its bounds"),
+        if missed_wakeup {
+            command.env(MISSED_WAKEUP, "1");
         }
+        probe::fixture_output(command, "private session fixture")
     }
 
     #[test]
@@ -132,7 +146,11 @@ mod tests {
         let payload = [0, 255, b'\n'];
         writer.write_all(&payload)?;
         drop(writer);
-        let output = session("cat \"$2\"; cat; exit 7", OwnedFd::from(reader).into())?;
+        let output = session(
+            "cat \"$2\"; cat; exit 7",
+            OwnedFd::from(reader).into(),
+            false,
+        )?;
         assert_eq!(output.status.code(), Some(7));
         assert!(output.stderr.is_empty(), "{:?}", output.stderr);
         // The test harness prints its header before the helper replaces itself
@@ -145,7 +163,7 @@ mod tests {
 
     #[test]
     fn private_session_preserves_signal_status() -> Result<()> {
-        let output = session("kill -TERM \"$$\"", Stdio::null())?;
+        let output = session("kill -TERM \"$$\"", Stdio::null(), false)?;
         assert_eq!(output.status.signal(), Some(Signal::TERM.as_raw()));
         Ok(())
     }
@@ -158,9 +176,17 @@ mod tests {
         let output = session(
             "trap 'exit 23' TERM; kill -TERM \"$PPID\"; read line",
             OwnedFd::from(reader).into(),
+            false,
         )?;
         drop(writer);
         assert_eq!(output.status.code(), Some(23));
+        Ok(())
+    }
+
+    #[test]
+    fn private_session_reaps_an_exit_without_a_child_signal() -> Result<()> {
+        let output = session("sleep 0.1; exit 17", Stdio::null(), true)?;
+        assert_eq!(output.status.code(), Some(17));
         Ok(())
     }
 }

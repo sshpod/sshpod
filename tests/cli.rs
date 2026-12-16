@@ -254,3 +254,30 @@ fi
     fs::remove_dir_all(directory)?;
     Ok(())
 }
+
+#[test]
+fn provider_edits_preserve_the_optional_agent_release_source() -> anyhow::Result<()> {
+    let directory = test_directory("companion-config");
+    let config = directory.join("sshpod/config.yaml");
+    let parent = config
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("missing config parent"))?;
+    fs::create_dir_all(parent)?;
+    fs::write(&config, "sshpodAgent:\n  releaseDir: /opt/agent-releases\n")?;
+    let output = Command::new(env!("CARGO_BIN_EXE_sshpod"))
+        .args(["provider", "add", "local-fixture", "--type", "local"])
+        .env("XDG_CONFIG_HOME", &directory)
+        .output()?;
+    let contents = fs::read_to_string(config);
+    fs::remove_dir_all(directory)?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let contents = contents?;
+    assert!(contents.contains("sshpodAgent:"));
+    assert!(contents.contains("releaseDir: /opt/agent-releases"));
+    assert!(contents.contains("local-fixture:"));
+    Ok(())
+}

@@ -14,6 +14,7 @@ use rustix::{
 };
 
 use super::signals;
+use crate::provider::Deadline;
 
 #[derive(Clone, Copy)]
 pub(crate) enum ProcessGroup {
@@ -64,6 +65,24 @@ impl Reap {
             self.child = None;
         }
         Ok(status)
+    }
+
+    pub(super) fn shutdown_input(
+        &mut self,
+        grace: Option<Duration>,
+        deadline: Deadline<'_>,
+    ) -> Result<()> {
+        let Some(grace) = grace else { return Ok(()) };
+        let child = self.child.as_mut().context("probe is missing")?;
+        drop(child.stdin.take());
+        let until = (Instant::now() + grace).min(deadline.until);
+        while !deadline.interrupted() && self.try_wait()?.is_none() {
+            let Some(remaining) = super::time_left(until) else {
+                break;
+            };
+            thread::sleep(remaining.min(Duration::from_millis(10)));
+        }
+        Ok(())
     }
 }
 

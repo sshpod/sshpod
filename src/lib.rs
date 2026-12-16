@@ -6,6 +6,7 @@
 //! transport remain internal to keep that boundary explicit.
 
 pub mod cli;
+mod companion;
 mod config;
 pub mod devcontainer;
 mod diagnostics;
@@ -16,3 +17,7 @@ pub mod podman;
 mod progress;
 mod provider;
 mod workspace;
+
+#[cfg(test)]
+#[path = "../tests/workspace_session/ssh_config/companion_runtime.rs"]
+mod companion_runtime_tests;

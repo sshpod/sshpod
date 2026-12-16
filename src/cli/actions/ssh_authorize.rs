@@ -17,12 +17,22 @@ const PAYLOAD_LIMIT: usize = 64 * 1024;
 const LINE_LIMIT: usize = 16 * 1024;
 const KEY_LIMIT: usize = 64;
 
-pub(super) fn collect(agent: bool, files: &[PathBuf]) -> Result<String> {
+#[derive(Clone, Copy, Default)]
+pub(super) enum KeyPolicy {
+    #[default]
+    OpenSsh,
+    Companion,
+}
+
+pub(super) fn collect(agent: bool, files: &[PathBuf], policy: KeyPolicy) -> Result<String> {
     ensure!(
         files.len() <= KEY_LIMIT,
         "pass at most {KEY_LIMIT} --authorize-key files"
     );
-    let mut keys = Keys::default();
+    let mut keys = Keys {
+        policy,
+        ..Keys::default()
+    };
     for path in files {
         let source = || {
             format!(
@@ -94,6 +104,7 @@ fn agent_keys() -> Result<Vec<u8>> {
 
 #[derive(Default)]
 struct Keys {
+    policy: KeyPolicy,
     identities: HashSet<(String, String)>,
     count: usize,
     payload: String,
@@ -125,17 +136,26 @@ impl Keys {
         }
         let mut fields = line.splitn(2, ' ');
         let kind = fields.next().unwrap_or_default();
+        let standard = matches!(
+            kind,
+            "ssh-ed25519"
+                | "ssh-rsa"
+                | "ecdsa-sha2-nistp256"
+                | "ecdsa-sha2-nistp384"
+                | "ecdsa-sha2-nistp521"
+        );
+        if matches!(self.policy, KeyPolicy::Companion) {
+            ensure!(
+                standard,
+                "sshpod-agent supports Ed25519, RSA, and NIST ECDSA public keys. If the local SSH agent holds an sk-* key, select a compatible public key file with --authorize-key on its own"
+            );
+        }
         ensure!(
-            matches!(
-                kind,
-                "ssh-ed25519"
-                    | "sk-ssh-ed25519@openssh.com"
-                    | "ecdsa-sha2-nistp256"
-                    | "ecdsa-sha2-nistp384"
-                    | "ecdsa-sha2-nistp521"
-                    | "sk-ecdsa-sha2-nistp256@openssh.com"
-                    | "ssh-rsa"
-            ),
+            standard
+                || matches!(
+                    kind,
+                    "sk-ssh-ed25519@openssh.com" | "sk-ecdsa-sha2-nistp256@openssh.com"
+                ),
             "use a supported OpenSSH public key type without authorized_keys options"
         );
         let rest = fields.next().unwrap_or_default().trim_start_matches(' ');
@@ -197,6 +217,41 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
+
+    #[test]
+    fn companion_accepts_its_five_key_types_and_rejects_security_keys() -> Result<()> {
+        let mut companion = Keys {
+            policy: KeyPolicy::Companion,
+            ..Keys::default()
+        };
+        for kind in [
+            "ssh-ed25519",
+            "ssh-rsa",
+            "ecdsa-sha2-nistp256",
+            "ecdsa-sha2-nistp384",
+            "ecdsa-sha2-nistp521",
+        ] {
+            companion.add(format!("{kind} AAAAAAAAAAAAAAAA\n").as_bytes())?;
+        }
+        assert_eq!(companion.count, 5);
+        let mut openssh = Keys::default();
+        for kind in [
+            "sk-ssh-ed25519@openssh.com",
+            "sk-ecdsa-sha2-nistp256@openssh.com",
+        ] {
+            let key = format!("{kind} AAAAAAAAAAAAAAAA token");
+            openssh.add(key.as_bytes())?;
+            let error = companion
+                .add(key.as_bytes())
+                .err()
+                .context("companion accepted a security key")?;
+            let error = format!("{error:#}");
+            assert!(error.contains("Ed25519, RSA, and NIST ECDSA"));
+            assert!(error.contains("--authorize-key"));
+            assert!(!companion.payload.contains("sk-"));
+        }
+        Ok(())
+    }
 
     #[test]
     fn rejects_options_private_keys_controls_and_invalid_base64() {

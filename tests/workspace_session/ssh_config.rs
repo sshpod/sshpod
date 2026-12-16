@@ -9,6 +9,9 @@ use super::{Fixture, script};
 #[path = "ssh_config/authorize.rs"]
 mod authorize;
 
+#[path = "ssh_config/companion.rs"]
+mod companion;
+
 #[path = "ssh_config/managed.rs"]
 mod managed;
 

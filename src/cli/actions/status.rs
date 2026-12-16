@@ -26,6 +26,31 @@ pub fn execute(workspace: &str, provider: Option<&str>) -> Result<()> {
 /// Returns an error when inspection or writing the result fails.
 pub fn execute_with_secrets(workspace: &str, provider: Option<&str>, secrets: bool) -> Result<()> {
     let status = workspace::status(&Store::discover()?, workspace, provider, secrets)?;
+    print_status(workspace, &status, secrets, false)
+}
+
+/// Include a companion health snapshot in the requested status format.
+///
+/// # Errors
+///
+/// Returns an error when inspection, a running container's health collection,
+/// or writing the selected output fails.
+pub fn execute_with_health(
+    workspace: &str,
+    provider: Option<&str>,
+    secrets: bool,
+    json: bool,
+) -> Result<()> {
+    let status = workspace::status_with_health(&Store::discover()?, workspace, provider, secrets)?;
+    if json {
+        return super::json::write_value(&super::json::workspace_status(
+            workspace, status, secrets, true,
+        )?);
+    }
+    print_status(workspace, &status, secrets, true)
+}
+
+fn print_status(workspace: &str, status: &Status, secrets: bool, health: bool) -> Result<()> {
     let mut additional = status
         .secret_mappings
         .iter()
@@ -37,9 +62,15 @@ pub fn execute_with_secrets(workspace: &str, provider: Option<&str>, secrets: bo
         })
         .collect::<Vec<_>>();
     if secrets {
-        additional.extend(secret_rows(&status));
+        additional.extend(secret_rows(status));
     }
-    render(workspace, &status, &additional)
+    if health {
+        additional.extend(status.workspace_health.as_ref().map_or_else(
+            || vec![("Workspace health", "unavailable".into())],
+            crate::companion::telemetry::HealthSnapshot::rows,
+        ));
+    }
+    render(workspace, status, &additional)
 }
 
 fn render(workspace: &str, status: &Status, additional: &[(&'static str, String)]) -> Result<()> {
@@ -308,6 +339,27 @@ fn status_rows<'a>(
 #[cfg(test)]
 mod tests {
     use super::{AnsiColor, OPTION_STYLE, Presentation, table, table_row, write_rows};
+
+    #[test]
+    fn text_health_rows_escape_untrusted_issue_controls() -> anyhow::Result<()> {
+        let snapshot = include_str!("../../../tests/fixtures/companion/health-snapshot.json")
+            .replace("fixture issue", r"message\u001b[31m\ninjected");
+        let snapshot = crate::companion::telemetry::HealthSnapshot::parse(snapshot.as_bytes())?;
+        let mut out = Vec::new();
+        let rows = snapshot.rows();
+        write_rows(
+            &mut out,
+            rows.iter().map(|(label, value)| (*label, value.as_str())),
+            None,
+        )?;
+        let out = String::from_utf8(out)?;
+        assert!(
+            out.contains(r"Health issue: cgroup (message\u{1b}[31m\ninjected)"),
+            "{out:?}"
+        );
+        assert!(!out.contains('\u{1b}'));
+        Ok(())
+    }
 
     #[test]
     fn narrow_tables_keep_the_start_of_status_lists_and_the_end_of_paths() -> anyhow::Result<()> {

@@ -57,6 +57,9 @@ mod user_mapping;
 #[path = "workspace_session/ssh_config.rs"]
 mod ssh_config;
 
+#[path = "workspace_session/health_cli.rs"]
+mod health_cli;
+
 #[path = "workspace_session/dotfiles.rs"]
 mod dotfiles;
 

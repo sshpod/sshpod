@@ -91,11 +91,70 @@ fn main() -> Result<()> {
             sshd_config.as_deref(),
             check,
         ),
+        companion @ (Invocation::SshConfigAgent { .. }
+        | Invocation::SshProxyAgent { .. }
+        | Invocation::StatusHealth { .. }
+        | Invocation::Monitor { .. }) => run_companion(companion),
         Invocation::PullWithAgent {
             workspace,
             provider,
             forward_agent,
         } => cli::actions::pull::execute_with_agent(&workspace, provider.as_deref(), forward_agent),
+    }
+}
+
+fn run_companion(invocation: Invocation) -> Result<()> {
+    match invocation {
+        Invocation::StatusHealth {
+            workspace,
+            provider,
+            secrets,
+            json,
+        } => cli::actions::status::execute_with_health(
+            &workspace,
+            provider.as_deref(),
+            secrets,
+            json,
+        ),
+        Invocation::Monitor {
+            workspace,
+            provider,
+            options,
+        } => cli::actions::monitor::execute(&workspace, provider.as_deref(), &options),
+        Invocation::SshConfigAgent {
+            workspace,
+            provider,
+            stdout,
+            file,
+            user,
+            forward_agent,
+            check,
+            authorize_agent,
+            authorize_keys,
+        } => ssh_config::execute_companion(
+            &workspace,
+            provider.as_deref(),
+            &ssh_config::AuthorizationOptions {
+                port: None,
+                sshd_config: None,
+                user: user.as_deref(),
+                forward_agent,
+                check,
+                agent: authorize_agent,
+                files: &authorize_keys,
+            },
+            if stdout {
+                ssh_config::EntryDestination::Stdout
+            } else {
+                ssh_config::EntryDestination::Managed(file.as_deref())
+            },
+        ),
+        Invocation::SshProxyAgent {
+            workspace,
+            provider,
+            check,
+        } => ssh_config::proxy_companion_checked(&workspace, provider.as_deref(), check),
+        _ => anyhow::bail!("expected an sshpod-agent invocation"),
     }
 }
 
