@@ -620,6 +620,10 @@ fn ephemeral(
     let args = staged
         .cleanup_args()
         .context("missing cleanup for abandoned staging")?;
+    assert_eq!(
+        args.get(4..).context("missing cleanup directory")?,
+        [dir.to_str().context("invalid fixture path")?]
+    );
     assert!(command(&args)?.status()?.success());
     assert!(!dir.exists());
     Ok(())

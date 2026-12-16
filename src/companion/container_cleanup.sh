@@ -4,6 +4,9 @@
 set +x
 dir=$1
 shift
+if [ "$#" -eq 0 ]; then
+    exec rm -rf -- "$dir"
+fi
 exec 3<&0
 child=
 trap 'rm -rf -- "$dir"' 0

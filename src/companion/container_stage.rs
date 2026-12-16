@@ -52,9 +52,7 @@ impl StagedBinary {
         let Self::Ephemeral { directory, .. } = self else {
             return None;
         };
-        let mut command = cleanup_wrapper(directory);
-        command.push("/bin/true".into());
-        Some(command)
+        Some(cleanup_wrapper(directory))
     }
 }
 
