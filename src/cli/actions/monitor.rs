@@ -5,7 +5,6 @@ use anyhow::Result;
 use crate::{config::Store, workspace};
 
 pub use crate::companion::telemetry::monitor::Options;
-pub(crate) use crate::companion::telemetry::monitor::{herdr_machine, herdr_workspace};
 
 /// Stream workspace telemetry using the companion inside the running container.
 ///

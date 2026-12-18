@@ -2,6 +2,7 @@
 
 pub(crate) mod cache;
 pub(crate) mod container_stage;
+pub(crate) mod herdr;
 pub(crate) mod provider_stage;
 pub(crate) mod release;
 pub(crate) mod telemetry;

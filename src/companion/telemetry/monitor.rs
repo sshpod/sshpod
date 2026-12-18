@@ -10,7 +10,10 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::{Cpu, HealthSnapshot};
-use crate::{devcontainer::ByteSize, diagnostics::bounded_quote, provider::facts::HostFacts};
+use crate::{
+    companion::herdr, devcontainer::ByteSize, diagnostics::bounded_quote,
+    provider::facts::HostFacts,
+};
 
 /// Options forwarded to the companion monitor when explicitly selected.
 #[derive(Debug, Default, Eq, PartialEq)]
@@ -61,45 +64,15 @@ impl Options {
             }
         }
         if let Some(machine) = &self.herdr_machine {
-            args.extend([
-                "--herdr-machine".into(),
-                herdr_machine(machine).map_err(anyhow::Error::msg)?,
-            ]);
+            herdr::validate_machine(machine).map_err(anyhow::Error::msg)?;
+            args.extend(["--herdr-machine".into(), machine.clone()]);
         }
         if let Some(workspace) = &self.herdr_workspace {
-            args.extend([
-                "--herdr-workspace".into(),
-                herdr_workspace(workspace).map_err(anyhow::Error::msg)?,
-            ]);
+            herdr::validate_workspace(workspace).map_err(anyhow::Error::msg)?;
+            args.extend(["--herdr-workspace".into(), workspace.clone()]);
         }
         Ok(args)
     }
-}
-
-pub(crate) fn herdr_machine(value: &str) -> Result<String, String> {
-    if value.is_empty()
-        || value.len() > 128
-        || value.trim() != value
-        || !value.starts_with(|ch: char| ch.is_ascii_alphanumeric())
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b" ._-".contains(&byte))
-    {
-        return Err("expected a Herdr machine ID or label using ASCII letters, digits, spaces, dots, underscores, or hyphens".into());
-    }
-    Ok(value.to_owned())
-}
-
-pub(crate) fn herdr_workspace(value: &str) -> Result<String, String> {
-    if value.len() > 128
-        || !value.starts_with(|ch: char| ch.is_ascii_alphanumeric())
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-    {
-        return Err("expected a Herdr workspace ID using ASCII letters, digits, dots, underscores, or hyphens".into());
-    }
-    Ok(value.to_owned())
 }
 
 pub(crate) struct Monitor {

@@ -329,16 +329,26 @@ fn monitor_command() -> Command {
         Arg::new("herdr-machine")
             .long("herdr-machine")
             .value_name("ID_OR_LABEL")
-            .value_parser(super::actions::monitor::herdr_machine)
+            .value_parser(herdr_machine)
             .help("Send pressure notifications to a saved Herdr machine"),
     )
     .arg(
         Arg::new("herdr-workspace")
             .long("herdr-workspace")
             .value_name("ID")
-            .value_parser(super::actions::monitor::herdr_workspace)
+            .value_parser(herdr_workspace)
             .help("Publish health metadata for a Herdr workspace"),
     )
+}
+
+fn herdr_machine(value: &str) -> Result<String, &'static str> {
+    crate::companion::herdr::validate_machine(value)?;
+    Ok(value.to_owned())
+}
+
+fn herdr_workspace(value: &str) -> Result<String, &'static str> {
+    crate::companion::herdr::validate_workspace(value)?;
+    Ok(value.to_owned())
 }
 
 fn workspace_command(name: &'static str, about: &'static str, accepts_config: bool) -> Command {
