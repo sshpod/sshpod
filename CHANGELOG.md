@@ -4,6 +4,11 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
+## [0.8.1] - 2026-12-18
+
+### Changed
+- Updated dependencies.
+
 ## [0.8.0] - 2026-12-18
 
 - Deliver resolved single-line `remoteEnv` values to native OpenSSH stdio shells
