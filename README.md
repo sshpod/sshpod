@@ -444,6 +444,9 @@ A failed managed OpenSSH entry cleanup after `delete` is a `warn` diagnostic
 on stderr and follows `SSHPOD_LOG_LEVEL`. See
 [OpenSSH entries](docs/openssh.md#refresh-or-verify-entries).
 
+The `monitor` help lists a five-second default sampling interval and a 90%
+default for memory, CPU, disk, and inode pressure thresholds.
+
 ### Troubleshooting commands
 
 Use these read-only commands to check a host and checkout before the first

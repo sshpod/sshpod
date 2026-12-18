@@ -288,7 +288,7 @@ fn monitor_command() -> Command {
             .long(name)
             .value_name("PERCENT")
             .value_parser(clap::value_parser!(u8).range(1..=100))
-            .help(format!("{help} (1 to 100)"))
+            .help(format!("{help} (1 to 100, default: 90%)"))
     };
     workspace_command(
         "monitor",
@@ -519,6 +519,28 @@ mod tests {
     #[test]
     fn command_definition_is_valid() {
         new().debug_assert();
+    }
+
+    #[test]
+    fn monitor_help_shows_all_threshold_defaults() {
+        let help = super::monitor_command().render_long_help().to_string();
+        for flag in [
+            "--memory-threshold",
+            "--cpu-threshold",
+            "--disk-threshold",
+            "--inode-threshold",
+        ] {
+            let description = help
+                .lines()
+                .skip_while(|line| !line.trim_start().starts_with(flag))
+                .skip(1)
+                .take_while(|line| !line.trim().is_empty())
+                .collect::<String>();
+            assert!(
+                description.contains("default: 90%"),
+                "{flag}: {description}"
+            );
+        }
     }
 
     #[test]

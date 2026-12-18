@@ -46,6 +46,8 @@ sshpod doctor --output json | jq -r '.podman_version'
   field is null unless the container is running.
 - `monitor` prints one JSON object per sample, each on its own line: the same
   snapshot as the agent reported it, with fields the client adds.
+  Sampling defaults to every five seconds, with a 90% alert threshold for
+  memory, CPU, disk, and inode pressure.
   `pressure_percent.memory` and `pressure_percent.cpu` compare the working set
   and the CPU rate with the workspace's limit or quota, or with provider
   capacity when it has none, and are null when that cannot be computed.
