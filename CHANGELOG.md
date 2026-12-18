@@ -4,7 +4,7 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
-## Unreleased
+## [0.9.0] - 2026-12-18
 
 ### Changed
 - Report Python 3 availability in provider readiness checks, with a skip
