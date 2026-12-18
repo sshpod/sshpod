@@ -692,7 +692,8 @@ fn up_warns_about_multiline_remote_env_without_showing_values() -> Result<()> {
     let stderr = String::from_utf8(output.stderr.clone())?;
     succeeded(output)?;
     assert!(
-        stderr.contains("remoteEnv.\"UF\"") && stderr.contains("line break"),
+        stderr.contains("[openssh-stdio-multiline] remoteEnv.\"UF\"")
+            && stderr.contains("line break"),
         "{stderr}"
     );
     assert!(!stderr.contains("hidden-first") && !stderr.contains("hidden-last"));

@@ -487,7 +487,10 @@ fn warn_multiline_remote_environment(
     ) {
         crate::progress::emit(
             crate::progress::Level::Warn,
-            format_args!("{}: {}", diagnostic.path, diagnostic.message),
+            format_args!(
+                "[{}] {}: {}",
+                diagnostic.code, diagnostic.path, diagnostic.message
+            ),
         );
     }
     Ok(())
