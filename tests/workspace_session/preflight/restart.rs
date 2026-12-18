@@ -225,7 +225,7 @@ fn doctor_keeps_unverifiable_executables_and_oversized_versions_advisory() -> Re
         &output,
         "enabled",
         "warn",
-        "Could not verify the provider's Podman executable path",
+        "could not verify the provider's Podman executable path",
     )
 }
 

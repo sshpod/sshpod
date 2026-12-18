@@ -24,6 +24,8 @@ may be combined or rewritten as the prototype evolves.
   pull left behind, and release the lock when the client disconnects mid-pull.
 - Give the full `sshpod up WORKSPACE --provider NAME` command when `pull` or
   `forward` finds the container missing or stopped.
+- Align the `doctor` table for the restart checks, word their details like the
+  other rows, and print the `systemctl` command that enables the service.
 - Withhold the value of a rejected `--env`, `-e`, or `--env-merge` `runArgs`
   entry in `check`, `up`, and `rebuild` diagnostics. The variable name remains.
 - Stop `doctor` from advising to enable `podman-restart.service` when the

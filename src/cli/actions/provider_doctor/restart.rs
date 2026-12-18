@@ -69,15 +69,15 @@ impl Support {
             (false, _, _) => (Outcome::Skip, "provider unavailable"),
             (_, false, _) => (
                 Outcome::Warn,
-                "unknown. Could not match the Podman engine to the provider's systemd manager",
+                "unknown; could not match the Podman engine to the provider's systemd manager",
             ),
             (_, _, Self::AlwaysOnly) => (
                 Outcome::Warn,
-                "installed unit starts only containers with restart policy always, as upstream Podman older than 5.8.0 ships it. Run sshpod up after a reboot",
+                "installed unit starts only containers with restart policy always, as upstream Podman older than 5.8.0 ships it; run sshpod up after a reboot",
             ),
             (_, _, Self::StopsAsUser) => (
                 Outcome::Warn,
-                "installed unit selects unless-stopped at boot, but its shutdown command can prevent restart. Run sshpod up after a reboot",
+                "installed unit selects unless-stopped at boot, but its shutdown command can prevent restart; run sshpod up after a reboot",
             ),
             (_, _, Self::Supported) => (
                 Outcome::Pass,
@@ -85,39 +85,39 @@ impl Support {
             ),
             (_, _, Self::ExecutableUnavailable) => (
                 Outcome::Warn,
-                "unknown. Could not verify the provider's Podman executable path",
+                "unknown; could not verify the provider's Podman executable path",
             ),
             (_, _, Self::ExecutableMismatch) => (
                 Outcome::Warn,
-                "unknown. Installed unit's Podman executable differs from the provider's resolved executable",
+                "unknown; installed unit's Podman executable differs from the provider's resolved executable",
             ),
             (_, _, Self::UnverifiedRelease) => (
                 Outcome::Warn,
-                "unknown. Installed unit uses newer restart options, but the Podman release does not establish support for them",
+                "unknown; installed unit uses newer restart options, but the Podman release does not establish support for them",
             ),
             (_, _, Self::UnrecognizedUnit) => (
                 Outcome::Warn,
-                "unknown. Installed unit uses an unrecognized command or override",
+                "unknown; installed unit uses an unrecognized command or override",
             ),
             (_, _, Self::Unreadable(Some(version))) if *version < START_RELEASE => (
                 Outcome::Warn,
-                "unknown. Could not read the unit, and upstream Podman older than 5.8.0 starts only always containers at boot. Run sshpod up if needed",
+                "unknown; could not read the unit, and upstream Podman older than 5.8.0 starts only always containers at boot; run sshpod up if needed",
             ),
             (_, _, Self::Unreadable(Some(version))) if *version < STOP_RELEASE => (
                 Outcome::Warn,
-                "unknown. Could not read the unit, and upstream Podman 5.8.0 and 5.8.1 can leave unless-stopped containers stopped after shutdown",
+                "unknown; could not read the unit, and upstream Podman 5.8.0 and 5.8.1 can leave unless-stopped containers stopped after shutdown",
             ),
             (_, _, Self::Unreadable(Some(_))) => (
                 Outcome::Warn,
-                "unknown. Upstream Podman supports unless-stopped at boot since 5.8.0, with the shutdown fix since 5.8.2, but the installed unit could not be read",
+                "unknown; upstream Podman supports unless-stopped at boot since 5.8.0, with the shutdown fix since 5.8.2, but the installed unit could not be read",
             ),
             (_, _, Self::Unreadable(None)) => (
                 Outcome::Warn,
-                "unknown. Could not read the installed unit or determine the Podman release",
+                "unknown; could not read the installed unit or determine the Podman release",
             ),
             (_, _, Self::Unknown) => (
                 Outcome::Warn,
-                "unknown. Inspection of the restart service did not finish",
+                "unknown; inspection of the restart service did not finish",
             ),
         };
         CheckResult {

@@ -112,7 +112,7 @@ pub(super) fn execute_for_requirements(
         for row in &checks {
             writeln!(
                 out,
-                "{:<4}  {:<17} {}",
+                "{:<4}  {:<22} {}",
                 row.status.label(),
                 row.check,
                 row.detail
@@ -344,7 +344,7 @@ fn restart_check(connected: bool, service: BootService, unit_ignores_policy: boo
         ),
         (_, BootService::Disabled) => (
             Outcome::Warn,
-            "disabled for boot; enable podman-restart.service on the provider",
+            "disabled for boot; on the provider, run systemctl --user enable podman-restart.service (systemctl enable podman-restart.service for a rootful engine)",
         ),
         (_, BootService::Unverified) => (
             Outcome::Warn,

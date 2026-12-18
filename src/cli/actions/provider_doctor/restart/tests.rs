@@ -102,7 +102,7 @@ fn an_unverified_executable_is_unknown_for_a_modern_unit() {
     assert_eq!(support, Support::ExecutableUnavailable);
     let check = support.check(true, true);
     assert_eq!(check.status, Outcome::Warn);
-    assert!(check.detail.contains("Could not verify"));
+    assert!(check.detail.contains("could not verify"));
 }
 
 #[test]

@@ -491,17 +491,17 @@ fn doctor_grades_rootless_rootful_and_missing_subordinate_ranges() -> Result<()>
             true,
             [
                 "pass  Rootless",
-                "pass  Subordinate UIDs  65536 subordinate UIDs mapped",
+                "pass  Subordinate UIDs       65536 subordinate UIDs mapped",
                 "pass  Subordinate GIDs",
-                "pass  SELinux           disabled",
+                "pass  SELinux                disabled",
             ],
         ),
         (
             rootful.as_str(),
             true,
             [
-                "warn  Rootless          rootful Podman",
-                "skip  Subordinate UIDs  not applicable",
+                "warn  Rootless               rootful Podman",
+                "skip  Subordinate UIDs       not applicable",
                 "skip  Subordinate GIDs",
                 "pass  SELinux",
             ],
@@ -511,8 +511,8 @@ fn doctor_grades_rootless_rootful_and_missing_subordinate_ranges() -> Result<()>
             false,
             [
                 "pass  Rootless",
-                "fail  Subordinate UIDs  no effective subordinate UID range",
-                "fail  Subordinate GIDs  no effective subordinate GID range",
+                "fail  Subordinate UIDs       no effective subordinate UID range",
+                "fail  Subordinate GIDs       no effective subordinate GID range",
                 "pass  SELinux",
             ],
         ),
