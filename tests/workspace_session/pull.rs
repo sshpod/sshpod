@@ -673,3 +673,51 @@ fn recording_a_ref_needs_a_short_branch_name_and_the_configured_origin() -> Resu
     assert_eq!(f.head()?, head);
     Ok(())
 }
+
+#[test]
+fn recording_a_ref_refuses_a_second_origin_added_after_verification() -> Result<()> {
+    let f = PullFixture::new()?;
+    let head = f.head()?;
+    let bin = f.fixture.0.join("pull-git");
+    fs::create_dir(&bin)?;
+    script(
+        &bin.join("git"),
+        r#"#!/bin/sh
+case "$*" in
+    'config --get-all remote.origin.url')
+        "$REAL_GIT" "$@" || exit "$?"
+        "$REAL_GIT" config --local --add remote.origin.url https://git.example.invalid/other.git
+        exit "$?" ;;
+esac
+# This test must stop before fetch even if the guard is removed.
+case " $* " in *" fetch "*) touch "$FETCH_MARKER"; exit 96 ;; esac
+exec "$REAL_GIT" "$@"
+"#,
+    )?;
+    let marker = bin.join("fetch-attempted");
+    let output = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            include_str!("../../src/workspace/pull.sh"),
+            "sshpod-pull",
+        ])
+        .arg(&f.checkout)
+        .args([URL, "main"])
+        .current_dir(&f.checkout)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("REAL_GIT", super::provider_fixture::host_tool("git")?)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("FETCH_MARKER", &marker)
+        .output()?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(
+        stderr.trim(),
+        "Recording a workspace ref requires a single origin URL."
+    );
+    assert!(!marker.exists());
+    assert!(!f.checkout.join(".git/sshpod-pull.lock").exists());
+    assert_eq!(f.head()?, head);
+    Ok(())
+}
