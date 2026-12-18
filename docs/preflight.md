@@ -192,3 +192,9 @@ has withheld options or ambiguous fields, `up` and `rebuild` withhold Podman's
 raw creation diagnostics and report the provider and exit status. Check
 `workspaceMount` and `mounts` in the project configuration, including
 variable substitutions, against the options supported by the provider's Podman.
+
+If `up` detects creation drift in an existing standalone container, it lists
+mount changes first, followed by other settings by name and then by numeric
+index. It shows up to twelve changes after matching mounts by target, and
+counts the remaining changes on a separate line. See
+[configuration drift](../README.md#configuration-changes).

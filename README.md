@@ -1698,8 +1698,10 @@ repeats a field, names an unknown type, or takes a comma or a field name from a
 variable is not described and is reported by its position:
 `mounts: + mounts[3] (not described: its fields are quoted, repeated, unknown
 or supplied by a variable)`. Targets are compared as Podman cleans them,
-so `/cache/` and `/x/../cache` are one target. Indexed settings are ordered by
-number, and at most twelve lines are listed, counted after mounts are matched.
+so `/cache/` and `/x/../cache` are one target. Changes to `workspaceMount` and
+`mounts` come first, followed by other settings in name order. Indexed
+settings are ordered by number within a setting. The list shows at most twelve
+lines after mounts are matched, followed by the number of remaining changes.
 The number in `runArgs[N]` is the element's position in `runArgs`, as in the
 other diagnostics. An option that is no longer configured is shown as
 `runArgs: removed (option N of this container's record)`, because the record

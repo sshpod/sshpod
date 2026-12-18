@@ -355,17 +355,15 @@ fn diff(before: &Inputs, after: &Inputs, run_args: &[usize]) -> Vec<String> {
             _ => (Cow::Borrowed(name.as_str()), detail),
         });
     }
-    changes.extend(
-        mounts::changes(&mount_entries(before), &mount_entries(after))
-            .into_iter()
-            .map(|(name, detail)| (Cow::Borrowed(name), detail)),
-    );
     // Stable, so the lines of one setting keep their own order.
     changes.sort_by(|left, right| natural_order(&left.0).cmp(&natural_order(&right.0)));
-    // Count lines only now: a setting reported once cannot crowd out the rest.
-    let hidden = changes.len().saturating_sub(MAX_REPORTED_CHANGES);
-    let mut lines: Vec<_> = changes
+    // Keep mount changes visible even when many other settings changed.
+    let mounts = mounts::changes(&mount_entries(before), &mount_entries(after));
+    let hidden = (mounts.len() + changes.len()).saturating_sub(MAX_REPORTED_CHANGES);
+    let mut lines: Vec<_> = mounts
         .iter()
+        .map(|(name, detail)| (*name, detail))
+        .chain(changes.iter().map(|(name, detail)| (name.as_ref(), detail)))
         .take(MAX_REPORTED_CHANGES)
         .map(|(name, detail)| change_line(name, detail))
         .collect();
@@ -542,8 +540,8 @@ mod tests {
             assert_eq!(
                 diff(&before, &after, &[]),
                 [
-                    "  containerEnv.FIXTURE: changed",
                     "  mounts: + volume probe -> /workspaces/probe",
+                    "  containerEnv.FIXTURE: changed",
                     "  runArgs[0]: --pids-limit=4096 -> --pids-limit=4097",
                 ],
                 "described: {described}"
@@ -576,6 +574,18 @@ mod tests {
         ));
         let lines = diff(&before, &after, &[]);
         assert_eq!(lines.len(), MAX_REPORTED_CHANGES + 1);
+        assert_eq!(
+            lines.first().map(String::as_str),
+            Some("  mounts: + tmpfs -> /scratch")
+        );
+        assert_eq!(
+            lines.get(1).map(String::as_str),
+            Some("  containerEnv.FIXTURE_00: changed")
+        );
+        assert_eq!(
+            lines.get(11).map(String::as_str),
+            Some("  containerEnv.FIXTURE_10: changed")
+        );
         assert_eq!(
             lines.last().map(String::as_str),
             Some("  and 9 more changes")

@@ -291,8 +291,8 @@ fn reports_each_mount_change_once_by_target() -> Result<()> {
     assert_eq!(
         reported_changes(&fixture)?,
         [
-            "containerEnv.ENV_INPUT: changed",
             "mounts: + volume probe -> /workspaces/probe",
+            "containerEnv.ENV_INPUT: changed",
             "runArgs[0]: --pids-limit=4096 -> --pids-limit=4097",
         ]
     );
@@ -372,8 +372,8 @@ fn explains_changes_for_containers_recorded_by_0_8_2() -> Result<()> {
     assert_eq!(
         reported_changes(&fixture)?,
         [
-            "containerEnv.ENV_INPUT: changed",
             "mounts: + volume probe -> /workspaces/probe",
+            "containerEnv.ENV_INPUT: changed",
             "runArgs[0]: --pids-limit=4096 -> --pids-limit=4097",
         ]
     );

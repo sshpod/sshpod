@@ -18,8 +18,9 @@ may be combined or rewritten as the prototype evolves.
 ### Fixed
 - Explain mount drift by container target instead of position. `up` reports
   each added, removed, or changed mount once with its type, source, target,
-  and options, orders indexed settings by number, and limits the list after
-  grouping. Containers recorded by 0.8.2 resume and are explained from their
+  and options. Mount changes come first within the twelve-line limit, and
+  other indexed settings are ordered by number. Containers recorded by 0.8.2
+  resume and are explained from their
   mount digests.
 - Withhold raw `podman create` diagnostics in `up` and `rebuild` when
   a configured mount has private options or ambiguous fields. The failure
