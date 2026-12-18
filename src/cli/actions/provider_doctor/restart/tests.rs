@@ -86,11 +86,26 @@ fn only_the_found_and_the_resolved_name_identify_the_executable() {
         // The probe sends two names at most; a third is not one of them.
         (
             "/bin/podman /opt/podman /usr/bin/podman",
-            Support::ExecutableMismatch,
+            Support::ExecutableUnavailable,
         ),
         ("/bin/podman", Support::ExecutableMismatch),
     ] {
         assert_eq!(classify(&modern, names), Some(expected), "{names}");
+    }
+}
+
+#[test]
+fn malformed_executable_frames_do_not_establish_boot_support() {
+    let unit = installed(NEW);
+    for names in [
+        "relative /usr/bin/podman",
+        "/usr/bin/podman relative",
+        "/usr/bin/podman /bin/podman /opt/podman",
+        "/usr/bin/podman  /bin/podman",
+        "/usr/bin/podman /bin/podman\t",
+    ] {
+        let tail = format!("{names}\npodman version 5.8.2\n{unit}{UNIT_COMPLETE}");
+        assert_eq!(Support::parse(Some(&tail)), Support::ExecutableUnavailable);
     }
 }
 

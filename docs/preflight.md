@@ -85,7 +85,9 @@ Podman. Recognized commands show whether the unit selects eligible
 `unless-stopped` containers at boot and preserves their eligibility at
 shutdown. Incomplete reads or unfamiliar commands or settings yield `unknown`.
 Units that select `unless-stopped` also require a verifiable executable path
-that matches the provider's Podman path. An older or unparseable release
+that matches the provider's Podman path or its successfully resolved symbolic
+link destination. If either reported path is malformed, the executable remains
+unverified. An older or unparseable release
 leaves support `unknown` because the binary may lack the unit's options.
 Distribution builds can backport those options without changing the reported
 release. When the unit cannot be read, the version gives an upstream baseline

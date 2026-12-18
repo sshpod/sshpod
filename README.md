@@ -240,7 +240,8 @@ providers:
 Enable the service on the provider as the rootless Podman user with
 `systemctl --user enable podman-restart.service`, and enable lingering for
 that account. Run `sshpod doctor --provider sandbox` to check enablement and
-whether the installed unit's commands support the policy. Where the installed
+whether the installed unit's commands support the policy. The unit may name
+Podman by its configured or resolved absolute path. Where the installed
 unit starts only `always` containers, as before Podman 5.8.0, enabling the
 service does not help and doctor does not suggest it. The setting applies on
 creation or rebuild.

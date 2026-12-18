@@ -243,13 +243,20 @@ fn classify_commands(unit: &Unit<'_>, executable: &str) -> Option<Support> {
             "--all" | "-a",
             "--filter=should-start-on-boot=true",
         ] => {
-            if executable.is_empty() {
+            let (found, resolved) = executable
+                .split_once(' ')
+                .map_or((executable, None), |(found, resolved)| {
+                    (found, Some(resolved))
+                });
+            if !absolute_executable(found)
+                || resolved.is_some_and(|path| !absolute_executable(path))
+            {
                 return Some(Support::ExecutableUnavailable);
             }
             let (stop_program, stop) = arguments(unit.stop?, unit.logging)?;
             // The provider names its executable as found and, when that
             // differs, as resolved through symbolic links: two names at most.
-            let named = |program| executable.splitn(2, ' ').any(|name| name == program);
+            let named = |program| found == program || resolved == Some(program);
             if !named(start_program) || !named(stop_program) {
                 return Some(Support::ExecutableMismatch);
             }
@@ -273,15 +280,18 @@ fn classify_commands(unit: &Unit<'_>, executable: &str) -> Option<Support> {
     }
 }
 
+fn absolute_executable(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.ends_with('/')
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+}
+
 fn arguments(command: &str, logging: bool) -> Option<(&str, Vec<&str>)> {
     let mut arguments = command.split_ascii_whitespace().peekable();
     let executable = arguments.next()?;
-    if !executable.starts_with('/')
-        || !executable.ends_with("/podman")
-        || !executable
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
-    {
+    if !executable.ends_with("/podman") || !absolute_executable(executable) {
         return None;
     }
     match arguments.peek() {
