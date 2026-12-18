@@ -371,7 +371,7 @@ pub(super) struct Entry<'a> {
 impl Entry<'_> {
     fn label(&self) -> String {
         self.described.as_ref().map_or_else(
-            || format!("{} (its fields are ambiguous)", self.position),
+            || format!("{} (not described: its fields are quoted, repeated, unknown or supplied by a variable)", self.position),
             ToString::to_string,
         )
     }

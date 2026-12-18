@@ -1693,9 +1693,11 @@ only when it is one of the fixed words or numbers its key defines, such as
 `readonly=true`, `bind-propagation=rslave`, or `tmpfs-size=64m`; any other value
 shows as `<redacted>` after the option name, and a field whose name Podman does
 not define shows as `<redacted>` alone, because the explanation is printed
-before Podman validates the mount. A string mount in which a variable supplies
-a comma or a field name is not described at all and is reported by its
-position, such as `mounts: + mounts[3] (its fields are ambiguous)`. Targets are compared as Podman cleans them,
+before Podman validates the mount. A string mount that uses CSV quoting,
+repeats a field, names an unknown type, or takes a comma or a field name from a
+variable is not described and is reported by its position:
+`mounts: + mounts[3] (not described: its fields are quoted, repeated, unknown
+or supplied by a variable)`. Targets are compared as Podman cleans them,
 so `/cache/` and `/x/../cache` are one target. Indexed settings are ordered by
 number, and at most twelve lines are listed, counted after mounts are matched.
 The number in `runArgs[N]` is the element's position in `runArgs`, as in the

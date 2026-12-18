@@ -258,7 +258,9 @@ fn undescribed_changes_fall_back_to_positions() {
     let quoted = r#"type=bind,"source=/a,b",target=/quoted"#;
     assert_eq!(
         lines(&[WORKSPACE, CACHE], &[WORKSPACE, CACHE, quoted]),
-        ["mounts: + mounts[1] (its fields are ambiguous)"]
+        [
+            "mounts: + mounts[1] (not described: its fields are quoted, repeated, unknown or supplied by a variable)"
+        ]
     );
 }
 
