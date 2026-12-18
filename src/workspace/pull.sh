@@ -120,6 +120,10 @@ if [ -n "$record" ]; then
         [ "$(git config --get-all "$merge_key")" = "$merge" ] &&
         origin_matches ||
         die 'The checkout changed before recording its ref.'
+    # Publish the typed ref first. Until sshpod.ref changes, status accepts
+    # this value only if it matches the previous record.
+    git config --local --replace-all sshpod.remoteRef "$branch" ||
+        die 'Could not record the origin branch in the checkout.'
     git config --local --replace-all sshpod.ref "$record" ||
         die 'Could not record the new workspace ref in the checkout.'
 fi

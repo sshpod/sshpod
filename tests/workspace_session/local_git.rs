@@ -230,6 +230,55 @@ fn named_git_target_pulls_into_the_home_checkout_from_another_cwd() -> Result<()
 }
 
 #[test]
+fn up_adopts_the_checkout_ref_even_when_the_container_is_missing() -> Result<()> {
+    for missing in [false, true] {
+        let f = LocalGit::new()?;
+        success(f.run(&f.first, &["up", "demo", "--repo", URL, "--ref", "topic"])?)?;
+        let checkout = f.checkout()?;
+        assert_eq!(
+            fixture_git(&checkout, &["config", "sshpod.remoteRef"])?,
+            "refs/heads/topic"
+        );
+        success(f.run(&f.first, &["down", "demo"])?)?;
+        if missing {
+            fs::remove_dir_all(
+                f.fixture
+                    .0
+                    .join("runtime/containers")
+                    .join(format!("{:064x}", 1)),
+            )?;
+        }
+        fixture_git(&checkout, &["switch", "main"])?;
+        fixture_git(&checkout, &["config", "sshpod.ref", "main"])?;
+        fixture_git(
+            &checkout,
+            &["config", "sshpod.remoteRef", "refs/heads/main"],
+        )?;
+        fs::write(checkout.join("local-edits"), "preserved\n")?;
+        let head = fixture_git(&checkout, &["rev-parse", "HEAD"])?;
+        failure(
+            f.run(&f.second, &["up", "demo"])?,
+            "sshpod up demo --provider local --ref main",
+        )?;
+        let status: serde_json::Value = serde_json::from_str(&success(
+            f.run(&f.second, &["status", "demo", "--output", "json"])?,
+        )?)?;
+        assert_eq!(status.get("git_ref"), Some(&json!("topic")));
+        assert_eq!(status.get("git_checkout_ref"), Some(&json!("main")));
+        success(f.run(&f.second, &["up", "demo", "--ref", "main"])?)?;
+        assert_eq!(fixture_git(&checkout, &["rev-parse", "HEAD"])?, head);
+        assert_eq!(
+            fs::read_to_string(checkout.join("local-edits"))?,
+            "preserved\n"
+        );
+        assert!(
+            fs::read_to_string(f.fixture.0.join("sshpod/config.yaml"))?.contains("gitRef: main")
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn directory_target_uses_cwd_and_rejects_git_only_options() -> Result<()> {
     let f = LocalGit::new()?;
     failure(

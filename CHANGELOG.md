@@ -12,8 +12,10 @@ may be combined or rewritten as the prototype evolves.
 - Warn when a new container lacks keys for a managed SSH entry and preserve
   its login and forwarding options in the recovery command. Check for
   missing keys when `ssh-config --check` selects the session user.
-- Show the recorded Git ref, current branch and origin ref availability in
-  `status`, and adopt the checked-out branch with `pull --ref BRANCH`.
+- Show the saved Git ref, checkout ref, current branch, and origin ref
+  availability in `status`. Distinguish a deleted branch from a same-named
+  tag. Adopt the current branch with `pull --ref BRANCH` or reconcile a stale
+  binding with `up --ref REF` when the checkout already records that ref.
 - Allow sibling worktrees under `/workspaces` for standalone containers
   with one checkout mounted directly there.
 - Add `provider show` with SSH settings, workspace state, JSON, and optional

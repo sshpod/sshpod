@@ -72,14 +72,18 @@ sshpod pull demo --provider vm --ref main
 ```
 
 The command updates the current branch and records it in the checkout and the
-client binding. If saving the client binding fails after Git writes its
-record, repeat the command with the same ref. Clients that share this
-checkout can adopt the new branch the same way.
+client binding. If saving the binding fails, or a second client still has the
+old ref, run `sshpod up demo --provider vm --ref main`. This adopts the
+checkout's verified record without switching Git branches or cloning, even
+when the workspace container is stopped or absent.
 
 `sshpod status` reports the recorded ref and the current branch separately.
 It uses the provider's credentials for a bounded, noninteractive lookup of
-named refs on the configured origin. A failed lookup reports the origin ref
-as unavailable. Full commit IDs do not have a named ref to look up.
+named refs on the configured origin. New checkouts and `pull --ref` record the
+selected ref namespace, so a tag cannot mask a deleted branch. Older
+checkouts infer the branch from a surviving local or tracking ref when
+available. A failed lookup reports the origin ref as unavailable. Full commit
+IDs do not have a named ref to look up.
 
 Git runs inside the container as the workspace user and uses the Git
 configuration and credentials available there. The command requires the

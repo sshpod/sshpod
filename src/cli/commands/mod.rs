@@ -41,7 +41,7 @@ pub fn new() -> Command {
             .arg(Arg::new("repo").long("repo").value_name("URL")
                 .help("Git repository to clone on the provider (SSH defaults to the current checkout's origin)"))
             .arg(Arg::new("name").long("name").value_name("WORKSPACE").help("Workspace name when the positional argument is a Git URL"))
-            .arg(Arg::new("git-ref").long("ref").value_name("REF").help("Branch, tag, full commit ID, or refs/ name such as refs/pull/1/head for a new managed Git checkout"))
+            .arg(Arg::new("git-ref").long("ref").value_name("REF").help("Select a new Git checkout's ref or adopt a ref already recorded in an existing checkout"))
             .arg(Arg::new("subdir").long("subdir").value_name("PATH").help("Checkout-relative directory to use as the workspace root of a new managed Git checkout, such as services/api")))
         .subcommand(workspace_command(
             "down",

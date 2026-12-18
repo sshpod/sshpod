@@ -174,7 +174,9 @@ fn status_reports_a_deleted_ref_and_pull_can_record_the_checked_out_branch() -> 
     let saved = fs::read_to_string(&settings)?;
     fs::write(&settings, format!("{saved}        gitRef: topic\n"))?;
     fixture_git(&f.checkout, &["config", "--local", "sshpod.ref", "topic"])?;
+    fixture_git(&f.checkout, &["branch", "topic"])?;
     fixture_git(&f.upstream, &["branch", "topic"])?;
+    fixture_git(&f.upstream, &["tag", "topic"])?;
     fixture_git(&f.upstream, &["branch", "-D", "topic"])?;
     let status = || -> Result<serde_json::Value> {
         let report = f
@@ -196,20 +198,9 @@ fn status_reports_a_deleted_ref_and_pull_can_record_the_checked_out_branch() -> 
         Ok(serde_json::from_slice(&report.stdout)?)
     };
     let stale = status()?;
-    assert_eq!(
-        stale.get("git_ref").and_then(serde_json::Value::as_str),
-        Some("topic")
-    );
-    assert_eq!(
-        stale.get("git_branch").and_then(serde_json::Value::as_str),
-        Some("main")
-    );
-    assert_eq!(
-        stale
-            .get("git_remote_ref")
-            .and_then(serde_json::Value::as_str),
-        Some("missing")
-    );
+    assert_eq!(stale.get("git_ref"), Some(&json!("topic")));
+    assert_eq!(stale.get("git_branch"), Some(&json!("main")));
+    assert_eq!(stale.get("git_remote_ref"), Some(&json!("missing")));
     assert_eq!(
         stale
             .get("git_warnings")
@@ -217,6 +208,24 @@ fn status_reports_a_deleted_ref_and_pull_can_record_the_checked_out_branch() -> 
             .map(Vec::len),
         Some(2)
     );
+    fixture_git(&f.checkout, &["branch", "-D", "topic"])?;
+    fixture_git(
+        &f.checkout,
+        &["config", "--local", "sshpod.remoteRef", "refs/heads/topic"],
+    )?;
+    let typed = status()?;
+    assert_eq!(typed.get("git_remote_ref"), Some(&json!("missing")));
+    fixture_git(&f.checkout, &["switch", "--detach"])?;
+    let detached = status()?;
+    assert_eq!(detached.get("git_branch"), Some(&json!("detached HEAD")));
+    assert_eq!(
+        detached
+            .get("git_warnings")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len),
+        Some(2)
+    );
+    fixture_git(&f.checkout, &["switch", "main"])?;
     let pull = |branch| {
         f.fixture
             .command("remote")
@@ -241,18 +250,14 @@ fn status_reports_a_deleted_ref_and_pull_can_record_the_checked_out_branch() -> 
         fixture_git(&f.checkout, &["config", "--get", "sshpod.ref"])?,
         "main"
     );
+    assert_eq!(
+        fixture_git(&f.checkout, &["config", "--get", "sshpod.remoteRef"])?,
+        "refs/heads/main"
+    );
     assert!(fs::read_to_string(&settings)?.contains("gitRef: main"));
     let current = status()?;
-    assert_eq!(
-        current.get("git_ref").and_then(serde_json::Value::as_str),
-        Some("main")
-    );
-    assert_eq!(
-        current
-            .get("git_remote_ref")
-            .and_then(serde_json::Value::as_str),
-        Some("present")
-    );
+    assert_eq!(current.get("git_ref"), Some(&json!("main")));
+    assert_eq!(current.get("git_remote_ref"), Some(&json!("present")));
     assert_eq!(current.get("git_warnings"), Some(&json!([])));
     Ok(())
 }

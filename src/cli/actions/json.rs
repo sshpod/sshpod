@@ -110,6 +110,7 @@ pub(super) fn workspace_status(
         "source": display_source(&state.source),
         "devcontainer": state.devcontainer,
         "git_ref": state.git_ref,
+        "git_checkout_ref": state.git_checkout_ref,
         "git_branch": state.git_branch,
         "git_remote_ref": state.git_remote_ref,
         "git_warnings": state.git_warnings,

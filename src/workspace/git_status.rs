@@ -8,20 +8,29 @@ const READ_CHECKOUT: &str = r#"
 set -eu
 dir=$1/.git
 [ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
-if ref=$(git --git-dir="$dir" config --local --no-includes --get sshpod.ref); then
-    printf '%s\n' "$ref"
-elif [ "$?" = 1 ]; then
-    printf '\n'
-else
-    exit 1
-fi
-if branch=$(git --git-dir="$dir" symbolic-ref --quiet HEAD); then
-    printf '%s\n' "$branch"
-elif [ "$?" = 1 ]; then
-    printf 'detached HEAD\n'
-else
-    exit 1
-fi
+get_optional() {
+    git --git-dir="$dir" config --local --no-includes --get "$1" || [ "$?" = 1 ]
+}
+ref=$(get_optional sshpod.ref) || exit 1
+remote=$(get_optional sshpod.remoteRef) || exit 1
+branch=$(git --git-dir="$dir" symbolic-ref --quiet HEAD) ||
+    { [ "$?" = 1 ] && branch='detached HEAD' || exit 1; }
+case $ref in
+    ''|refs/*) ;;
+    *)
+        case $remote in
+            "refs/heads/$ref"|"refs/tags/$ref") ;;
+            *) remote= ;;
+        esac
+        # For older checkouts, a surviving local or origin-tracking branch
+        # identifies the branch selected before sshpod recorded its namespace.
+        if [ -z "$remote" ] &&
+            { git --git-dir="$dir" show-ref --verify --quiet "refs/heads/$ref" ||
+              git --git-dir="$dir" show-ref --verify --quiet "refs/remotes/origin/$ref"; }; then
+            remote=refs/heads/$ref
+        fi ;;
+esac
+printf '%s\n' "$ref" "$branch" "$remote"
 "#;
 
 #[derive(Default)]
@@ -39,6 +48,7 @@ pub(super) fn inspect(
     configured: Option<&str>,
 ) -> GitStatus {
     let mut result = GitStatus::default();
+    let mut remote_refname = None;
     let executor = executor.clone().noninteractive();
     let output = executor.withheld_output(
         "/bin/sh",
@@ -55,9 +65,7 @@ pub(super) fn inspect(
     if let Ok(WithheldOutput::Completed(status, bytes)) = output
         && status.success()
         && let Ok(text) = str::from_utf8(&bytes)
-        && let Some((reference, branch)) = text
-            .strip_suffix('\n')
-            .and_then(|text| text.split_once('\n'))
+        && let Some((reference, branch, remote)) = checkout_refs(text)
     {
         result.reference = (!reference.is_empty() && validate_git_ref(reference).is_ok())
             .then(|| reference.to_owned());
@@ -74,19 +82,31 @@ pub(super) fn inspect(
                 .warnings
                 .push("the checkout's recorded ref differs from the client configuration");
         }
+        remote_refname = result.reference.as_deref().and_then(|reference| {
+            let short = remote
+                .strip_prefix("refs/heads/")
+                .or_else(|| remote.strip_prefix("refs/tags/"));
+            (validate_git_ref(remote).is_ok() && (remote == reference || short == Some(reference)))
+                .then(|| remote.to_owned())
+        });
     }
     let Some(reference) = result.reference.as_deref().or(configured) else {
         return result;
     };
-    if let Some(branch) = &result.branch
-        && branch != "detached HEAD"
-        && reference.strip_prefix("refs/heads/").unwrap_or(reference) != branch
-    {
+    let selected = remote_refname.as_deref().unwrap_or(reference);
+    let branch_differs = result.branch.as_deref().is_some_and(|branch| {
+        if branch == "detached HEAD" {
+            selected.starts_with("refs/heads/")
+        } else {
+            selected.strip_prefix("refs/heads/").unwrap_or(selected) != branch
+        }
+    });
+    if branch_differs {
         result
             .warnings
             .push("the checked-out branch differs from the recorded ref");
     }
-    result.remote = remote_ref(&executor, source, reference);
+    result.remote = remote_ref(&executor, source, selected);
     match result.remote {
         Some("missing") => result
             .warnings
@@ -97,6 +117,12 @@ pub(super) fn inspect(
         _ => (),
     }
     result
+}
+
+fn checkout_refs(text: &str) -> Option<(&str, &str, &str)> {
+    let (reference, remaining) = text.strip_suffix('\n')?.split_once('\n')?;
+    let (branch, remote) = remaining.split_once('\n')?;
+    Some((reference, branch, remote))
 }
 
 fn remote_ref(executor: &Executor, source: &str, reference: &str) -> Option<&'static str> {

@@ -242,6 +242,10 @@ pub(crate) fn up(store: &Store, request: UpRequest<'_>) -> Result<UpResult> {
         current_directory,
     )?;
 
+    let matching_ref = git_ref.filter(|reference| target.git_ref.as_deref() != Some(*reference));
+    if let Some(reference) = matching_ref {
+        target.git_ref = Some(reference.to_owned());
+    }
     target.agent = agent::Policy::resolve(&config, &target.provider_name, forward_agent);
     let approval = RuntimeApproval::for_provider(
         &config,
@@ -262,7 +266,10 @@ pub(crate) fn up(store: &Store, request: UpRequest<'_>) -> Result<UpResult> {
                 checkpoint,
                 &executor,
                 &target,
-                StartRequest::Up(requested_devcontainer),
+                StartRequest::Up {
+                    devcontainer: requested_devcontainer,
+                    matching_ref,
+                },
                 &approval,
                 &mut user_env::UserEnvCache::default(),
             )
@@ -420,7 +427,10 @@ pub(crate) fn resume_for_attach(
 
 #[derive(Clone, Copy)]
 enum StartRequest<'a> {
-    Up(Option<&'a str>),
+    Up {
+        devcontainer: Option<&'a str>,
+        matching_ref: Option<&'a str>,
+    },
     Attach {
         explicit_env: bool,
         existing: bool,
@@ -454,17 +464,22 @@ fn start_project(
     let workspace_name = checkpoint.workspace;
     rebuild::require_idle(checkpoint.config, workspace_name, &target.provider_name)?;
     executor.progress(format_args!("Preparing the workspace source"));
-    let checkout = prepare_source(executor, workspace_name, target).inspect_err(|_| {
-        logs::record_failure("Could not prepare the workspace checkout");
-    })?;
-    checkpoint.record_checkout(&checkout)?;
+    let matching_ref = match request {
+        StartRequest::Up { matching_ref, .. } => matching_ref,
+        StartRequest::Attach { .. } => None,
+    };
+    let checkout = prepare_source(executor, workspace_name, target, matching_ref.is_some())
+        .inspect_err(|_| {
+            logs::record_failure("Could not prepare the workspace checkout");
+        })?;
+    checkpoint.record_checkout(&checkout, matching_ref)?;
     let root = target.workspace_root(executor, checkout.root)?;
     executor.progress(format_args!("Loading the Dev Container configuration"));
     let project = load_project(
         executor,
         root,
         match request {
-            StartRequest::Up(path) => path,
+            StartRequest::Up { devcontainer, .. } => devcontainer,
             StartRequest::Attach { .. } => None,
         },
         target.devcontainer.as_deref(),

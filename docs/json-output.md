@@ -10,6 +10,12 @@ With `--check`, the `doctor` field includes the readiness report in the same
 JSON document, and failed readiness checks still return a failure exit status.
 
 Use `--output json` with `list`, `status`, `provider list`, or `doctor`.
+
+The Git fields in `status` distinguish the saved binding (`git_ref`) from
+the recorded checkout ref (`git_checkout_ref`) and the current checkout
+branch (`git_branch`). A detached checkout reports `detached HEAD`. The
+`git_remote_ref` field is `present`, `missing`, or `unavailable`, and is null
+when there is no named ref to check. `git_warnings` contains advisory messages.
 Each successful command prints one JSON value to stdout. Progress and errors go
 to stderr. The default output remains the terminal table or redirected text.
 

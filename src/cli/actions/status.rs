@@ -316,7 +316,22 @@ fn status_rows<'a>(
             .as_deref()
             .map(|error| ("Subdirectory verification", error)),
     )
-    .chain(status.git_ref.as_deref().map(|value| ("Git ref", value)))
+    .chain(
+        status
+            .git_checkout_ref
+            .as_deref()
+            .or(status.git_ref.as_deref())
+            .map(|value| ("Git ref", value)),
+    )
+    .chain(
+        status
+            .git_ref
+            .as_deref()
+            .filter(|_| {
+                status.git_checkout_ref.is_some() && status.git_checkout_ref != status.git_ref
+            })
+            .map(|value| ("Saved Git ref", value)),
+    )
     .chain(
         status
             .git_branch

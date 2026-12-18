@@ -57,7 +57,8 @@ pub(super) fn resolve_up_target(
             validate_selectors(&provider, &target.source, request)?;
         }
         ensure!(
-            git_ref.is_none_or(|reference| target.git_ref.as_deref() == Some(reference)),
+            source::uses_checkout(&provider, &target.source)
+                || git_ref.is_none_or(|reference| target.git_ref.as_deref() == Some(reference)),
             "workspace {workspace_name:?} already has a different Git ref; choose a new workspace name"
         );
         if let Some(requested) = subdir {

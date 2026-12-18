@@ -68,8 +68,10 @@ trap 'exit 143' TERM HUP
 if [ -z "$reference" ]; then
     git_nohooks clone --progress --no-recurse-submodules -- "$repo" "$staging"
 else
+    remote_ref=
     case "$reference" in
         refs/heads/*)
+            remote_ref=$reference
             git_nohooks check-ref-format "$reference"
             git_nohooks clone --progress --no-recurse-submodules --no-checkout -- "$repo" "$staging"
             # The clone already created a local branch for the remote's
@@ -78,11 +80,13 @@ else
             git_nohooks -C "$staging" -c submodule.recurse=false checkout -B "$branch" --track "refs/remotes/origin/$branch"
             ;;
         refs/tags/*)
+            remote_ref=$reference
             git_nohooks check-ref-format "$reference"
             git_nohooks clone --progress --no-recurse-submodules --no-checkout -- "$repo" "$staging"
             git_nohooks -C "$staging" -c submodule.recurse=false checkout --detach "$reference"
             ;;
         refs/*)
+            remote_ref=$reference
             # Pull and merge request refs are not cloned. A validated refs/
             # name cannot be a refspec, and -- stops option parsing.
             git_nohooks check-ref-format "$reference"
@@ -101,9 +105,19 @@ else
             else
                 git_nohooks check-ref-format "refs/heads/$reference"
                 git_nohooks clone --progress --no-recurse-submodules --branch="$reference" -- "$repo" "$staging"
+                if remote_ref=$(git_nohooks -C "$staging" symbolic-ref --quiet HEAD); then
+                    :
+                elif [ "$?" = 1 ]; then
+                    remote_ref=refs/tags/$reference
+                else
+                    exit 1
+                fi
             fi
             ;;
     esac
+    if [ -n "$remote_ref" ]; then
+        git_nohooks -C "$staging" config --local sshpod.remoteRef "$remote_ref"
+    fi
     git_nohooks -C "$staging" config --local sshpod.ref "$reference"
 fi
 

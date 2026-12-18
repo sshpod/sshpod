@@ -51,8 +51,17 @@ impl<'a> Checkpoint<'a> {
     /// A fresh clone for an existing binding records ownership immediately;
     /// for a new binding only the receipt is saved now, so a failure before
     /// the binding save starts leaves it for the next `up` to present.
-    pub(super) fn record_checkout(&mut self, checkout: &super::source::Checkout) -> Result<()> {
-        if !checkout.record(self.target()?) {
+    pub(super) fn record_checkout(
+        &mut self,
+        checkout: &super::source::Checkout,
+        adopted_ref: Option<&str>,
+    ) -> Result<()> {
+        let binding = self.target()?;
+        let changed = checkout.record(binding);
+        if let Some(reference) = adopted_ref {
+            binding.git_ref = Some(reference.to_owned());
+        }
+        if !changed && adopted_ref.is_none() {
             return Ok(());
         }
         match (self.write, checkout.token()) {

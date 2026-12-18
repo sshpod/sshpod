@@ -66,7 +66,7 @@ export PATH LC_ALL
     # Key names cannot contain a line break, so one key per line is exact
     # and needs no NUL-aware grep.
     git_view config --file "$state/snapshot" --no-includes --name-only --list >keys
-    allowed='^(core\.(repositoryformatversion|filemode|bare|logallrefupdates)|remote\.origin\.(url|fetch)|branch\.[A-Za-z0-9_./-]+\.(remote|merge)|sshpod\.ref)$'
+    allowed='^(core\.(repositoryformatversion|filemode|bare|logallrefupdates)|remote\.origin\.(url|fetch)|branch\.[A-Za-z0-9_./-]+\.(remote|merge)|sshpod\.(ref|remoteref))$'
     if grep -Ev -- "$allowed" keys >/dev/null; then exit 2; else [ "$?" = 1 ]; fi
     mv -- snapshot "$view/config"
     # Only ordinary files-backed SHA-1 clones are supported. Copy the index

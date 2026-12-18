@@ -432,6 +432,7 @@ pub(super) fn prepare_source(
     executor: &Executor,
     workspace: &str,
     target: &ResolvedTarget,
+    require_existing: bool,
 ) -> Result<Checkout> {
     if !uses_checkout(&target.provider, &target.source) {
         ensure!(
@@ -500,11 +501,15 @@ pub(super) fn prepare_source(
                     "existing {location} checkout {destination} has a different Git origin; use a different workspace name"
                 );
             }
-            check_checkout_ref(executor, &destination, target.git_ref.as_deref())?;
+            check_checkout_ref(executor, workspace, &destination, target.git_ref.as_deref())?;
             // A rejected client never revokes the publisher's exclusivity.
             register_reuse(executor, workspace, target, &checkout, parent)?;
         }
         Some(1) => {
+            ensure!(
+                !require_existing,
+                "workspace already has a different Git ref and there is no existing checkout to adopt; repeat the saved ref or use a new workspace name"
+            );
             let key = hex_digest("", &Sha256::digest(&destination))?;
             check_name_lengths(&destination, &key)?;
             executor.progress(format_args!("Cloning the Git repository"));
@@ -565,6 +570,7 @@ fn register_reuse(
 
 fn check_checkout_ref(
     executor: &Executor,
+    workspace: &str,
     destination: &str,
     reference: Option<&str>,
 ) -> Result<()> {
@@ -587,11 +593,19 @@ fn check_checkout_ref(
             executor.provider_name()
         ),
     };
-    ensure!(
-        recorded == reference,
-        "existing checkout was prepared for a different Git ref; repeat the original --ref or use a new workspace name"
-    );
-    Ok(())
+    if recorded == reference {
+        return Ok(());
+    }
+    if let Some(recorded) =
+        recorded.filter(|value| crate::provider::validate_git_ref(value).is_ok())
+    {
+        bail!(
+            "existing checkout already has a different Git ref; repeat the original --ref with `sshpod up {workspace} --provider {} --ref {}`",
+            executor.provider_name(),
+            crate::provider::shell_quote(recorded),
+        );
+    }
+    bail!("existing checkout already has a different Git ref; use a new workspace name")
 }
 
 fn clone_checkout(
