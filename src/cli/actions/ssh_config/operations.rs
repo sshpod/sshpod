@@ -251,17 +251,23 @@ fn save_entry(
         }
         Ok(())
     };
+    // Both commits run under the config lock, where the target chosen before
+    // it must still be the one the configuration selects.
+    let reselect = |current: &Config| -> Result<()> {
+        let provider = select_provider(current, workspace, provider, file)?;
+        ensure!(
+            host_alias(workspace, &provider) == alias,
+            "managed OpenSSH target selection changed during the update; retry"
+        );
+        workspace::configured_connection_provider(current, workspace, Some(&provider))?;
+        Ok(())
+    };
     if file.is_some() && previous.is_none() {
         // Reserve the chosen destination first so an interrupted write retries
         // in the same file. Both operations serialize through the config lock.
         store
             .commit(|current| {
-                let provider = select_provider(current, workspace, provider, file)?;
-                ensure!(
-                    host_alias(workspace, &provider) == alias,
-                    "managed OpenSSH target selection changed during the update; retry"
-                );
-                workspace::configured_connection_provider(current, workspace, Some(&provider))?;
+                reselect(current)?;
                 current
                     .ssh_config_files
                     .insert(alias.to_owned(), target.path().to_owned());
@@ -272,12 +278,7 @@ fn save_entry(
     store
         .commit(|current| {
             verify_source()?;
-            let provider = select_provider(current, workspace, provider, file)?;
-            ensure!(
-                host_alias(workspace, &provider) == alias,
-                "managed OpenSSH target selection changed during the update; retry"
-            );
-            workspace::configured_connection_provider(current, workspace, Some(&provider))?;
+            reselect(current)?;
             let expected = previous.map_or(target, |(destination, _)| destination);
             ensure!(
                 destination(current, alias, None)?.path() == expected.path(),
