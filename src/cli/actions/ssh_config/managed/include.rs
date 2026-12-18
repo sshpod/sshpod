@@ -2,6 +2,7 @@
 
 use std::{
     io::{self, Write},
+    ops::Range,
     path::{Component, Path},
 };
 
@@ -76,10 +77,19 @@ fn host_matches(patterns: &[String], alias: &str) -> bool {
 
 // OpenSSH accepts matching single or double quotes and preserves most
 // backslashes for glob(3). A comment starts at an argument boundary.
-fn arguments(line: &str) -> Option<Vec<String>> {
+pub(super) fn arguments(line: &str) -> Option<Vec<String>> {
+    Some(
+        arguments_with_spans(line)?
+            .into_iter()
+            .map(|(word, _)| word)
+            .collect(),
+    )
+}
+
+pub(super) fn arguments_with_spans(line: &str) -> Option<Vec<(String, Range<usize>)>> {
     let mut result = Vec::new();
-    let mut chars = line.chars().peekable();
-    while let Some(first) = chars.peek() {
+    let mut chars = line.char_indices().peekable();
+    while let Some(&(start, first)) = chars.peek() {
         match first {
             ' ' | '\t' => {
                 chars.next();
@@ -90,16 +100,20 @@ fn arguments(line: &str) -> Option<Vec<String>> {
         }
         let mut word = String::new();
         let mut quote = None;
-        while let Some(ch) = chars.next() {
+        let mut end = line.len();
+        while let Some((index, ch)) = chars.next() {
             match ch {
-                ' ' | '\t' if quote.is_none() => break,
+                ' ' | '\t' if quote.is_none() => {
+                    end = index;
+                    break;
+                }
                 '\'' | '"' if quote == Some(ch) => quote = None,
                 '\'' | '"' if quote.is_none() => quote = Some(ch),
-                '\\' if chars.peek().is_some_and(|next| {
-                    matches!(next, '\\' | '\'' | '"') || (*next == ' ' && quote.is_none())
+                '\\' if chars.peek().is_some_and(|&(_, next)| {
+                    matches!(next, '\\' | '\'' | '"') || (next == ' ' && quote.is_none())
                 }) =>
                 {
-                    word.extend(chars.next());
+                    word.extend(chars.next().map(|(_, next)| next));
                 }
                 _ => word.push(ch),
             }
@@ -107,7 +121,7 @@ fn arguments(line: &str) -> Option<Vec<String>> {
         if quote.is_some() || word.is_empty() {
             return None;
         }
-        result.push(word);
+        result.push((word, start..end));
     }
     Some(result)
 }

@@ -1,5 +1,6 @@
 //! Read and update only explicitly marked blocks in a separate OpenSSH file.
 
+mod entry;
 mod filesystem;
 mod include;
 
@@ -16,52 +17,7 @@ const MAX_BYTES: usize = 1024 * 1024;
 const START: &str = "# sshpod Start";
 const END: &str = "# sshpod End";
 
-pub(super) struct RepairOptions<'a> {
-    pub(super) user: Option<&'a str>,
-    forward_agent: bool,
-    mode: &'static str,
-}
-
-impl<'a> RepairOptions<'a> {
-    pub(super) fn from_entry(entry: &'a str) -> Option<Self> {
-        let proxy = entry
-            .lines()
-            .find_map(|line| line.strip_prefix("  ProxyCommand "))?;
-        let mode = if proxy.ends_with(" --sshpod-agent") {
-            " --sshpod-agent"
-        } else if proxy.ends_with(" --stdio") {
-            ""
-        } else {
-            return None;
-        };
-        let user = entry.lines().find_map(|line| line.strip_prefix("  User "));
-        if user.is_some_and(|user| crate::provider::validate_name(user, "SSH user").is_err()) {
-            return None;
-        }
-        let forward_agent = entry.lines().any(|line| line == "  ForwardAgent yes");
-        Some(Self {
-            user,
-            forward_agent,
-            mode,
-        })
-    }
-
-    pub(super) fn command(&self, workspace: &str, provider: &str) -> String {
-        let mut command = format!(
-            "sshpod ssh-config {workspace} --provider {provider}{}",
-            self.mode
-        );
-        if let Some(user) = self.user {
-            command.push_str(" --user ");
-            command.push_str(user);
-        }
-        if self.forward_agent {
-            command.push_str(" --forward-agent");
-        }
-        command.push_str(" --authorize-agent --check");
-        command
-    }
-}
+pub(super) use entry::Entry;
 
 pub(super) struct Destination {
     path: PathBuf,
@@ -110,10 +66,74 @@ impl Destination {
     }
 
     pub(super) fn entry(&self, alias: &str) -> Result<Option<String>> {
-        let Some(original) = filesystem::read_managed(&self.path)? else {
+        let Some(original) = filesystem::read_managed(&self.path)
+            .with_context(|| format!("read managed SSH config {}", self.path.display()))?
+        else {
             return Ok(None);
         };
         Ok(find_block(&original, alias)?.map(|block| original[block].to_owned()))
+    }
+
+    pub(super) fn aliases(&self, prefix: &str) -> Result<Vec<String>> {
+        let Some(original) = filesystem::read_managed(&self.path)
+            .with_context(|| format!("read managed SSH config {}", self.path.display()))?
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(Layout::read(&original)?
+            .blocks
+            .into_iter()
+            .filter(|(alias, _)| alias.starts_with(prefix))
+            .map(|(alias, _)| alias.to_owned())
+            .collect())
+    }
+
+    pub(super) fn write(&self, alias: &str, expected: Option<&str>, entry: &str) -> Result<bool> {
+        self.edit(true, |original| {
+            if let Some(block) = find_block(original, alias)? {
+                ensure!(
+                    Some(&original[block.clone()]) == expected,
+                    "managed OpenSSH host {alias:?} changed during the update; retry"
+                );
+                let mut updated = original.to_owned();
+                updated.replace_range(block, entry);
+                return Ok(Some(updated.into_bytes()));
+            }
+            ensure!(
+                expected.is_none(),
+                "managed OpenSSH host {alias:?} was removed during the update; retry"
+            );
+            edit(original, alias, Some(entry.as_bytes()))
+        })
+    }
+
+    pub(super) fn refresh(&self, executable: &str) -> Result<Vec<String>> {
+        let mut changed = Vec::new();
+        self.edit(false, |original| {
+            let layout = Layout::read(original)?;
+            let mut updated = original.to_owned();
+            for (alias, block) in layout.blocks.iter().rev() {
+                layout.check_unmanaged(alias)?;
+                if let Some(entry) =
+                    Entry::parse(alias, &original[block.clone()])?.refresh(executable)
+                {
+                    updated.replace_range(block.clone(), &entry);
+                    changed.push((*alias).to_owned());
+                }
+            }
+            Ok((!changed.is_empty()).then(|| updated.into_bytes()))
+        })?;
+        changed.reverse();
+        Ok(changed)
+    }
+
+    fn edit(
+        &self,
+        create: bool,
+        edit: impl FnOnce(&str) -> Result<Option<Vec<u8>>>,
+    ) -> Result<bool> {
+        filesystem::update(&self.path, self.home.as_deref(), create, edit)
+            .with_context(|| format!("update managed SSH config {}", self.path.display()))
     }
 
     /// A missing file or block is a no-op on removal.
@@ -172,48 +192,79 @@ fn edit(original: &str, alias: &str, entry: Option<&[u8]>) -> Result<Option<Vec<
     Ok(Some(updated))
 }
 
-fn find_block(original: &str, alias: &str) -> Result<Option<Range<usize>>> {
-    let mut seen = HashSet::new();
-    let mut open = None;
-    let mut found = None;
-    let mut offset = 0;
-    for (index, raw) in original.split_inclusive('\n').enumerate() {
-        let start = offset;
-        offset += raw.len();
-        let line = raw
-            .strip_suffix('\n')
-            .map_or(raw, |line| line.strip_suffix('\r').unwrap_or(line));
-        let Some((marker, name)) = marker(line) else {
-            continue;
-        };
-        let line_number = index + 1;
-        let problem = match (marker, name) {
-            (_, None) => "invalid marker syntax",
-            (START, Some(_)) if open.is_some() => "nested Start marker",
-            (START, Some(name)) if !seen.insert(name) => "duplicate Start marker",
-            (START, Some(name)) => {
-                open = Some((name, start, line_number));
-                continue;
-            }
-            (_, Some(name)) => match open.take() {
-                Some((opened, start, _)) if name == opened => {
-                    if name == alias {
-                        found = Some(start..offset);
+struct Layout<'a> {
+    blocks: Vec<(&'a str, Range<usize>)>,
+    unmanaged: HashSet<String>,
+}
+
+impl<'a> Layout<'a> {
+    fn read(original: &'a str) -> Result<Self> {
+        let mut seen = HashSet::new();
+        let mut open = None;
+        let mut blocks = Vec::new();
+        let mut unmanaged = HashSet::new();
+        let mut offset = 0;
+        for (index, raw) in original.split_inclusive('\n').enumerate() {
+            let start = offset;
+            offset += raw.len();
+            let line = raw
+                .strip_suffix('\n')
+                .map_or(raw, |line| line.strip_suffix('\r').unwrap_or(line));
+            let Some((marker, name)) = marker(line) else {
+                if open.is_none() {
+                    let (key, value) = entry::directive(line);
+                    if key.eq_ignore_ascii_case("host")
+                        && let Some(hosts) = include::arguments(value)
+                    {
+                        unmanaged.extend(hosts.into_iter().map(|host| host.to_ascii_lowercase()));
                     }
+                }
+                continue;
+            };
+            let line_number = index + 1;
+            let problem = match (marker, name) {
+                (_, None) => "invalid marker syntax",
+                (START, Some(_)) if open.is_some() => "nested Start marker",
+                (START, Some(name)) if !seen.insert(name) => "duplicate Start marker",
+                (START, Some(name)) => {
+                    open = Some((name, start, line_number));
                     continue;
                 }
-                Some(_) => "End marker does not match its Start marker",
-                None => "stray End marker",
-            },
-        };
-        bail!("{problem} on line {line_number}; repair the sshpod Start/End markers and retry");
+                (_, Some(name)) => match open.take() {
+                    Some((opened, start, _)) if name == opened => {
+                        blocks.push((name, start..offset));
+                        continue;
+                    }
+                    Some(_) => "End marker does not match its Start marker",
+                    None => "stray End marker",
+                },
+            };
+            bail!("{problem} on line {line_number}; repair the sshpod Start/End markers and retry");
+        }
+        if let Some((_, _, line_number)) = open {
+            bail!(
+                "unclosed Start marker on line {line_number}; restore its matching sshpod End marker and retry"
+            );
+        }
+        Ok(Self { blocks, unmanaged })
     }
-    if let Some((_, _, line_number)) = open {
-        bail!(
-            "unclosed Start marker on line {line_number}; restore its matching sshpod End marker and retry"
+
+    fn check_unmanaged(&self, alias: &str) -> Result<()> {
+        ensure!(
+            !self.unmanaged.contains(&alias.to_ascii_lowercase()),
+            "unmanaged Host {alias:?} in the selected SSH config; move or rename it before managing this alias"
         );
+        Ok(())
     }
-    Ok(found)
+}
+
+fn find_block(original: &str, alias: &str) -> Result<Option<Range<usize>>> {
+    let layout = Layout::read(original)?;
+    layout.check_unmanaged(alias)?;
+    Ok(layout
+        .blocks
+        .into_iter()
+        .find_map(|(name, block)| (name == alias).then_some(block)))
 }
 
 fn marker(line: &str) -> Option<(&'static str, Option<&str>)> {

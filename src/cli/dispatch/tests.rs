@@ -153,8 +153,8 @@ fn companion_transport_requires_invocation_dispatch() -> anyhow::Result<()> {
         assert!(error.to_string().contains("--sshpod-agent"));
     }
     let managed = parse("ssh-config", &["--sshpod-agent", "--file", "hosts"])?;
-    assert!(matches!(invocation(&managed)?, Invocation::SshConfigAgent {
-        stdout: false, file: Some(path), ..
+    assert!(matches!(invocation(&managed)?, Invocation::SshConfigWrite {
+        companion: true, file: Some(path), ..
     } if path == std::path::Path::new("hosts")));
     assert!(matches!(
         invocation(&parse("ssh-config", &["--stdout"])?)?,

@@ -472,3 +472,268 @@ fn openssh_reads_the_host_from_an_include() -> Result<()> {
     assert!(!stdout.contains("\nuserknownhostsfile /dev/null\n"));
     Ok(())
 }
+
+#[test]
+fn rerun_preserves_recorded_connection_options() -> Result<()> {
+    let f = Fixture::new()?;
+    let file = f.0.join(".ssh/sshpod");
+    success(
+        config(
+            &f,
+            &["--user", "developer", "--forward-agent", "--port", "2222"],
+        )
+        .output()?,
+    )?;
+    let original = fs::read(&file)?;
+    success(config(&f, &[]).output()?)?;
+    assert_eq!(
+        fs::read(file)?,
+        original,
+        "omitting flags changed the entry"
+    );
+    Ok(())
+}
+
+#[test]
+fn path_invocation_keeps_the_version_manager_symlink() -> Result<()> {
+    use std::os::unix::process::CommandExt;
+
+    let f = Fixture::new()?;
+    let version = f.0.join("0.8");
+    fs::create_dir(&version)?;
+    fs::copy(env!("CARGO_BIN_EXE_sshpod"), version.join("sshpod"))?;
+    let latest = f.0.join("latest");
+    symlink(&version, &latest)?;
+    let invocation = |extra: &[&str]| {
+        let mut cmd = f.command_with("local", Command::new(latest.join("sshpod")));
+        cmd.arg0("sshpod")
+            .env("PATH", &latest)
+            .args(["ssh-config", "demo", "--provider", "local"])
+            .args(extra);
+        cmd.output()
+    };
+    success(invocation(&[])?)?;
+    let file = f.0.join(".ssh/sshpod");
+    let written = fs::read_to_string(&file)?;
+    assert!(
+        written.contains(&format!("ProxyCommand '{}/sshpod'", latest.display())),
+        "{written}"
+    );
+    let next = f.0.join("0.9");
+    fs::create_dir(&next)?;
+    fs::copy(env!("CARGO_BIN_EXE_sshpod"), next.join("sshpod"))?;
+    fs::remove_file(&latest)?;
+    symlink(&next, &latest)?;
+    fs::remove_file(version.join("sshpod"))?;
+    success(invocation(&[])?)?;
+    assert_eq!(fs::read_to_string(&file)?, written);
+
+    Ok(())
+}
+
+#[test]
+fn records_custom_file_and_preserves_transport_until_explicitly_changed() -> Result<()> {
+    let f = Fixture::new()?;
+    let custom = f.0.join("custom hosts");
+    success(
+        config(
+            &f,
+            &[
+                "--file",
+                "custom hosts",
+                "--forward-agent",
+                "--sshpod-agent",
+                "--user",
+                "developer",
+            ],
+        )
+        .output()?,
+    )?;
+    let original = fs::read(&custom)?;
+    success(f.command("local").args(["ssh-config", "demo"]).output()?)?;
+    assert_eq!(fs::read(&custom)?, original);
+    let (out, _) = success(config(&f, &["--no-forward-agent", "--stdio"]).output()?)?;
+    assert!(
+        out.contains("ForwardAgent yes → no") && out.contains("sshpod-agent → stdio"),
+        "{out}"
+    );
+    let changed = fs::read_to_string(&custom)?;
+    assert!(changed.contains("  ForwardAgent no\n  User developer\n"));
+    assert!(changed.contains(" --stdio\n"));
+    let (out, _) = success(config(&f, &["--forward-agent"]).output()?)?;
+    assert!(out.contains("ForwardAgent no → yes"), "{out}");
+    assert!(!f.0.join(".ssh/sshpod").exists());
+    Ok(())
+}
+
+#[test]
+fn refresh_replaces_only_executable_tokens_in_the_selected_file() -> Result<()> {
+    let f = Fixture::new()?;
+    let file = f.0.join("hosts");
+    let before = "# free form config\r\nHost other\r\n  Port 2022\r\n";
+    let first = format!(
+        "# sshpod Start {ALIAS}\r\nHost {ALIAS}\r\n  User developer # keep\r\n  ForwardAgent yes\r\n  Port 8022\r\n  ProxyCommand '/retired/bin/sshpod'  ssh-proxy demo --provider local --stdio --sshd-config '/path with space/100%%' # keep\r\n# sshpod End {ALIAS}\r\n"
+    );
+    let second = "# sshpod Start other.remote.sshpod\nHost other.remote.sshpod\n  ProxyCommand sshpod ssh-proxy other --provider remote --port 2222\n# sshpod End other.remote.sshpod\n";
+    fs::write(&file, format!("{before}{first}{second}"))?;
+    let refresh = || {
+        f.command("local")
+            .args(["ssh-config", "--refresh", "--file"])
+            .arg(&file)
+            .output()
+    };
+    let (out, _) = success(refresh()?)?;
+    assert!(
+        out.contains(ALIAS) && out.contains("other.remote.sshpod"),
+        "{out}"
+    );
+    let repaired = fs::read_to_string(&file)?;
+    let binary = env!("CARGO_BIN_EXE_sshpod")
+        .replace('%', "%%")
+        .replace('\'', "'\\''");
+    assert_eq!(
+        repaired,
+        format!(
+            "{before}{}{}",
+            first.replace("'/retired/bin/sshpod'", &format!("'{binary}'")),
+            second.replace("ProxyCommand sshpod ", &format!("ProxyCommand '{binary}' "))
+        )
+    );
+    let (out, _) = success(refresh()?)?;
+    assert!(out.contains("No ProxyCommand executables"));
+    assert_eq!(fs::read_to_string(&file)?, repaired);
+    assert!(!f.0.join(".ssh").exists());
+    Ok(())
+}
+
+#[test]
+fn malformed_or_unmanaged_entries_are_left_intact() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::create_dir(f.0.join(".ssh"))?;
+    let file = f.0.join(".ssh/sshpod");
+    let proxy = "ProxyCommand sshpod ssh-proxy demo --provider local --stdio";
+    for content in [
+        format!("# sshpod Start {ALIAS}\nHost {ALIAS}\n  User developer\n# sshpod End {ALIAS}\n"),
+        format!(
+            "# sshpod Start {ALIAS}\nHost {ALIAS}\n  {proxy}\n  {proxy}\n# sshpod End {ALIAS}\n"
+        ),
+        format!("Host {ALIAS}\n  {proxy}\n"),
+    ] {
+        fs::write(&file, &content)?;
+        let result = config(&f, &[]).output()?;
+        assert!(!result.status.success());
+        assert_eq!(fs::read_to_string(&file)?, content);
+        let refreshed = f
+            .command("local")
+            .args(["ssh-config", "--refresh"])
+            .output()?;
+        assert_eq!(refreshed.status.success(), !content.starts_with('#'));
+        assert_eq!(fs::read_to_string(&file)?, content);
+    }
+    Ok(())
+}
+
+#[test]
+fn check_retains_recorded_port_and_verify_does_not_write_an_entry() -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let f = Fixture::new()?;
+    let file = f.0.join(".ssh/sshpod");
+    let missing = config(&f, &["--verify"]).output()?;
+    assert!(!missing.status.success() && !f.0.join(".ssh").exists());
+    super::script(
+        &f.0.join("socat"),
+        "#!/bin/sh\n[ \"$2\" = TCP:127.0.0.1:2222,connect-timeout=5 ] || exit 90\nprintf 'SSH-2.0-fixture\\r\\n'\n",
+    )?;
+    success(
+        config(
+            &f,
+            &["--port", "2222", "--user", "developer", "--forward-agent"],
+        )
+        .output()?,
+    )?;
+    let original = fs::read_to_string(&file)?;
+    let inode = fs::metadata(&file)?.ino();
+    success(config(&f, &["--check"]).output()?)?;
+    // The verification relay must run without the usual private environment file.
+    let podman = f.0.join("custom podman");
+    let fixture = fs::read_to_string(&podman)?.replace(
+        " case \"$TARGET:$5\" in",
+        " if [ \"$5\" = \"$CID\" ]; then shift 5; exec \"$@\"; fi\n case \"$TARGET:$5\" in",
+    );
+    super::script(&podman, &fixture)?;
+    let yaml = fs::read(f.0.join("sshpod/config.yaml"))?;
+    let (out, _) = success(config(&f, &["--verify"]).output()?)?;
+    assert!(out.contains("received SSH banner"), "{out}");
+    assert_eq!(fs::read_to_string(&file)?, original);
+    assert_eq!(fs::metadata(&file)?.ino(), inode);
+    assert_eq!(fs::read(f.0.join("sshpod/config.yaml"))?, yaml);
+    let broken = original.replace(env!("CARGO_BIN_EXE_sshpod"), "/missing/sshpod");
+    fs::write(&file, &broken)?;
+    let missing_binary = config(&f, &["--verify"]).output()?;
+    assert!(!missing_binary.status.success());
+    assert!(String::from_utf8(missing_binary.stderr)?.contains("ssh-config --refresh"));
+    assert_eq!(fs::read_to_string(&file)?, broken);
+    Ok(())
+}
+
+#[test]
+fn rejects_a_path_candidate_from_a_different_executable() -> Result<()> {
+    use std::os::unix::process::CommandExt;
+
+    let f = Fixture::new()?;
+    super::script(&f.0.join("sshpod-other"), "#!/bin/sh\nexit 0\n")?;
+    let (out, _) = success(
+        f.command("local")
+            .arg0("sshpod-other")
+            .env("PATH", &f.0)
+            .args(["ssh-config", "demo", "--provider", "local", "--stdout"])
+            .output()?,
+    )?;
+    assert!(out.contains(env!("CARGO_BIN_EXE_sshpod")), "{out}");
+    assert!(!out.contains("sshpod-other"), "{out}");
+    Ok(())
+}
+
+#[test]
+fn openssh_executes_an_absolute_proxy_path_with_special_characters() -> Result<()> {
+    let f = Fixture::new()?;
+    let symlink_path = f.0.join("sshpod with space ' # %h $${VAR} \\");
+    symlink(env!("CARGO_BIN_EXE_sshpod"), &symlink_path)?;
+    success(
+        f.command_with("local", Command::new(&symlink_path))
+            .args([
+                "ssh-config",
+                "demo",
+                "--provider",
+                "local",
+                "--port",
+                "2222",
+            ])
+            .output()?,
+    )?;
+    let file = f.0.join(".ssh/sshpod");
+    let original = fs::read(&file)?;
+    success(
+        f.command_with("local", Command::new(&symlink_path))
+            .args(["ssh-config", "--refresh"])
+            .output()?,
+    )?;
+    assert_eq!(fs::read(&file)?, original);
+    super::script(
+        &f.0.join("socat"),
+        "#!/bin/sh\n: > \"$HOME/proxy-invoked\"\n",
+    )?;
+    let output = f
+        .command_with("local", Command::new("/usr/bin/ssh"))
+        .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-F"])
+        .arg(file)
+        .arg(ALIAS)
+        .output()?;
+    assert!(
+        f.0.join("proxy-invoked").is_file(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}

@@ -1,11 +1,12 @@
 //! Manage a host entry and relay a standard OpenSSH session to a workspace.
 
+mod executable;
 mod managed;
+mod operations;
+pub use operations::{execute_managed_update, refresh_managed, verify_managed};
 
 use std::{
-    fs,
     io::{self, Write},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -38,11 +39,22 @@ exit 1
 const CONNECT_STDIO: &str = include_str!("ssh_stdio.sh");
 const AUTHORIZE: &str = include_str!("ssh_authorize.sh");
 
-#[derive(Clone, Copy)]
-enum Transport<'a> {
+#[derive(Clone, PartialEq, Eq)]
+enum Transport {
     Loopback(u16),
-    Stdio(Option<&'a str>),
+    Stdio(Option<String>),
     Companion,
+}
+
+impl Transport {
+    fn label(&self) -> String {
+        match self {
+            Self::Loopback(port) => format!("loopback port {port}"),
+            Self::Stdio(None) => "stdio".to_owned(),
+            Self::Stdio(Some(_)) => "stdio with custom sshd_config".to_owned(),
+            Self::Companion => "sshpod-agent".to_owned(),
+        }
+    }
 }
 
 pub(crate) fn validate_sshd_config(path: &str) -> Result<()> {
@@ -207,38 +219,12 @@ pub fn execute_managed(
 ///
 /// Returns an error if the target cannot be selected or the managed file cannot be updated safely.
 pub fn remove_managed(workspace: &str, provider: Option<&str>, file: Option<&Path>) -> Result<()> {
-    validate_name(workspace, "workspace")?;
-    let config = Store::discover()?.load()?;
-    let provider = if let Some(provider) = provider {
-        validate_name(provider, "provider")?;
-        provider.to_owned()
-    } else {
-        workspace::configured_connection_provider(&config, workspace, None)?
-    };
-    let alias = host_alias(workspace, &provider);
-    let destination = managed::Destination::resolve(file, config.ssh_config_path.as_deref())?;
-    let report = if destination.update(&alias, None)? {
-        "Removed"
-    } else {
-        "No entry to remove for"
-    };
-    writeln!(
-        io::stdout().lock(),
-        "{report} OpenSSH host {alias:?} in {}",
-        destination.path().display()
-    )?;
-    Ok(())
+    operations::remove(workspace, provider, file)
 }
 
 pub(super) fn cleanup_managed(store: &Store, workspace: &str, provider: &str) {
-    let alias = host_alias(workspace, provider);
-    let cleanup = || -> Result<()> {
-        let config = store.load()?;
-        managed::Destination::resolve(None, config.ssh_config_path.as_deref())?
-            .update(&alias, None)?;
-        Ok(())
-    };
-    if let Err(error) = cleanup() {
+    if let Err(error) = operations::remove_entry(store, workspace, Some(provider), None) {
+        let alias = host_alias(workspace, provider);
         // After a successful delete, even delivering the warning is best effort.
         let _warning = writeln!(
             io::stderr().lock(),
@@ -251,13 +237,18 @@ pub(super) fn warn_missing_authorization(workspace: &str, provider: &str) {
     let check = || -> Result<_> {
         let store = Store::discover()?;
         let config = store.load()?;
-        let destination = managed::Destination::resolve(None, config.ssh_config_path.as_deref())?;
-        let Some(entry) = destination.entry(&host_alias(workspace, provider))? else {
+        let alias = host_alias(workspace, provider);
+        let destination = operations::destination(&config, &alias, None)?;
+        let Some(entry) = destination.entry(&alias)? else {
             return Ok(None);
         };
-        let Some(options) = managed::RepairOptions::from_entry(&entry) else {
+        let options = managed::Entry::parse(&alias, &entry)?;
+        if !matches!(
+            options.transport,
+            Transport::Stdio(None) | Transport::Companion
+        ) {
             return Ok(None);
-        };
+        }
         let result = workspace::setup_openssh(
             &store,
             workspace,
@@ -266,15 +257,13 @@ pub(super) fn warn_missing_authorization(workspace: &str, provider: &str) {
                 check: true,
                 detect_user: false,
                 verify_keys: true,
-                expected_user: options.user,
+                expected_user: options.user.as_deref(),
                 authorization: None,
             },
         );
         match result {
             Ok(_) => Ok(None),
-            Err(error) if error.is::<NoAuthorizedKeys>() => {
-                Ok(Some(options.command(workspace, provider)))
-            }
+            Err(error) if error.is::<NoAuthorizedKeys>() => Ok(Some(options.recovery_command())),
             Err(error) => Err(error),
         }
     };
@@ -339,12 +328,13 @@ fn execute_native(
         options.port.is_none() || options.sshd_config.is_none(),
         "--sshd-config conflicts with --port"
     );
-    let transport = options
-        .port
-        .map_or(Transport::Stdio(options.sshd_config), Transport::Loopback);
-    match transport {
+    let transport = options.port.map_or(
+        Transport::Stdio(options.sshd_config.map(str::to_owned)),
+        Transport::Loopback,
+    );
+    match &transport {
         Transport::Loopback(port) => {
-            ensure!(port != 0, "SSH server port must be between 1 and 65535");
+            ensure!(*port != 0, "SSH server port must be between 1 and 65535");
         }
         Transport::Stdio(Some(path)) => validate_sshd_config(path)?,
         Transport::Stdio(None) | Transport::Companion => {}
@@ -352,10 +342,7 @@ fn execute_native(
     execute_entry(workspace, provider, options, destination, transport)
 }
 
-fn entry_keys(
-    options: &AuthorizationOptions<'_>,
-    transport: Transport<'_>,
-) -> Result<Option<String>> {
+fn entry_keys(options: &AuthorizationOptions<'_>, transport: &Transport) -> Result<Option<String>> {
     if !options.agent && options.files.is_empty() {
         return Ok(None);
     }
@@ -372,49 +359,76 @@ fn execute_entry(
     provider: Option<&str>,
     options: &AuthorizationOptions<'_>,
     destination: EntryDestination<'_>,
-    transport: Transport<'_>,
+    transport: Transport,
 ) -> Result<()> {
-    let AuthorizationOptions {
-        user,
-        forward_agent,
-        check,
-        ..
-    } = *options;
-    if let Some(user) = user {
+    if let EntryDestination::Managed(file) = destination {
+        return operations::write(
+            workspace,
+            provider,
+            options,
+            file,
+            Some(transport),
+            Some(options.forward_agent),
+        );
+    }
+    if let Some(user) = options.user {
         validate_name(user, "SSH user")?;
     }
     let store = Store::discover()?;
     let config = store.load()?;
     let provider = workspace::configured_connection_provider(&config, workspace, provider)?;
-    let destination = match destination {
-        EntryDestination::Stdout => None,
-        EntryDestination::Managed(file) => Some(managed::Destination::resolve(
-            file,
-            config.ssh_config_path.as_deref(),
-        )?),
-    };
+    let executable = executable::path()?;
+    let path = executable::text(&executable)?;
+    let detected = prepare_entry(
+        &store,
+        workspace,
+        &provider,
+        options,
+        &transport,
+        options.user.is_none(),
+    )?;
+    let alias = host_alias(workspace, &provider);
+    let entry = render_entry(
+        &alias,
+        path,
+        workspace,
+        &provider,
+        &transport,
+        options.user.or(detected.as_deref()),
+        options.forward_agent,
+    )?;
+    io::stdout().lock().write_all(&entry)?;
+    Ok(())
+}
+
+fn prepare_entry(
+    store: &Store,
+    workspace: &str,
+    provider: &str,
+    options: &AuthorizationOptions<'_>,
+    transport: &Transport,
+    detect_user: bool,
+) -> Result<Option<String>> {
+    let user = options.user;
+    let check = options.check;
     let keys = entry_keys(options, transport)?;
-    let executable = executable_path()?;
-    let path = executable
-        .to_str()
-        .context("sshpod path must be UTF-8 to generate an OpenSSH entry")?;
-    ensure!(
-        !path.chars().any(char::is_control),
-        "sshpod path contains a control character"
-    );
+    let executable = check.then(executable::path).transpose()?;
     // The embedded server reads authorized_keys before writing its banner.
-    if check && !matches!(transport, Transport::Companion) {
-        check_banner(&executable, workspace, &provider, transport)?;
+    if let Some(executable) = executable
+        .as_ref()
+        .filter(|_| !matches!(transport, Transport::Companion))
+    {
+        check_banner(executable, workspace, provider, transport, false)?;
     }
-    let detect_user = check && user.is_none();
+    let detect_user = check && detect_user;
     let verify_keys = check
         && keys.is_none()
         && matches!(transport, Transport::Stdio(None) | Transport::Companion);
     let detected = if detect_user || verify_keys || keys.is_some() {
         let setup = workspace::setup_openssh(
-            &store,
+            store,
             workspace,
-            &provider,
+            provider,
             OpenSshSetup {
                 check,
                 detect_user,
@@ -440,31 +454,13 @@ fn execute_entry(
     } else {
         None
     };
-    if check && matches!(transport, Transport::Companion) {
-        check_banner(&executable, workspace, &provider, transport)?;
+    if let Some(executable) = executable
+        .as_ref()
+        .filter(|_| matches!(transport, Transport::Companion))
+    {
+        check_banner(executable, workspace, provider, transport, false)?;
     }
-    let alias = host_alias(workspace, &provider);
-    let entry = render_entry(
-        &alias,
-        path,
-        workspace,
-        &provider,
-        transport,
-        user.or(detected.as_deref()),
-        forward_agent,
-    )?;
-    if let Some(destination) = destination {
-        destination.update(&alias, Some(&entry))?;
-        writeln!(
-            io::stdout().lock(),
-            "Wrote OpenSSH host {alias:?} to {}",
-            destination.path().display()
-        )?;
-        destination.hint(&alias);
-    } else {
-        io::stdout().lock().write_all(&entry)?;
-    }
-    Ok(())
+    Ok(detected)
 }
 
 fn render_entry(
@@ -472,7 +468,7 @@ fn render_entry(
     executable: &str,
     workspace: &str,
     provider: &str,
-    transport: Transport<'_>,
+    transport: &Transport,
     user: Option<&str>,
     forward_agent: bool,
 ) -> io::Result<Vec<u8>> {
@@ -492,6 +488,12 @@ fn render_entry(
         out,
         "  ProxyCommand {quoted} ssh-proxy {workspace} --provider {provider}"
     )?;
+    write_transport(&mut out, transport)?;
+    writeln!(out)?;
+    Ok(out)
+}
+
+fn write_transport(out: &mut impl Write, transport: &Transport) -> io::Result<()> {
     match transport {
         Transport::Loopback(port) => write!(out, " --port {port}")?,
         Transport::Stdio(config) => {
@@ -502,15 +504,15 @@ fn render_entry(
         }
         Transport::Companion => write!(out, " --sshpod-agent")?,
     }
-    writeln!(out)?;
-    Ok(out)
+    Ok(())
 }
 
 fn check_banner(
     executable: &Path,
     workspace: &str,
     provider: &str,
-    transport: Transport<'_>,
+    transport: &Transport,
+    read_only: bool,
 ) -> Result<()> {
     let port;
     let mut args = vec!["ssh-proxy", workspace, "--provider", provider];
@@ -528,6 +530,9 @@ fn check_banner(
         Transport::Companion => args.push("--sshpod-agent"),
     }
     args.push("--check");
+    if read_only {
+        args.push("--verify-only");
+    }
     let command = probe::client_command(executable, &args);
     let is_banner = |bytes: &[u8]| {
         bytes.split_inclusive(|b| *b == b'\n').any(|line| {
@@ -576,7 +581,7 @@ fn check_banner(
 
 fn report_probe_failure(
     diagnostics: &str,
-    transport: Transport<'_>,
+    transport: &Transport,
     missing_banner: &str,
 ) -> Result<()> {
     // Preserve typed guard errors from the loopback child. Stderr is diagnostic only.
@@ -614,32 +619,29 @@ fn report_probe_failure(
     bail!("{missing_banner}");
 }
 
-fn executable_path() -> Result<PathBuf> {
-    #[cfg(test)]
-    if let Some(path) = SESSION_TEST_EXECUTABLE.get() {
-        return Ok(path.clone());
-    }
-    let running = std::env::current_exe().context("locate sshpod executable")?;
-    let original = fs::metadata(&running)
-        .context("access the running sshpod executable; restart after upgrading")?;
-    if let Some(invoked) = std::env::args_os().next().map(PathBuf::from)
-        && invoked.is_absolute()
-        && let Ok(candidate) = fs::metadata(&invoked)
-        && (candidate.dev(), candidate.ino()) == (original.dev(), original.ino())
-    {
-        return Ok(invoked);
-    }
-    Ok(running)
-}
-
 // Let the test harness reenter the proxy action from the banner subprocess.
 #[cfg(test)]
 pub(crate) static SESSION_TEST_EXECUTABLE: std::sync::OnceLock<PathBuf> =
     std::sync::OnceLock::new();
 
 fn quote_proxy_argument(path: &str) -> String {
-    // Protect the shell argument and OpenSSH's percent-token expansion independently.
-    format!("'{}'", path.replace('%', "%%").replace('\'', "'\\''"))
+    // OpenSSH validates quotes before the shell sees the command. Its lexer
+    // can reject the shell's single-quote splice or a backslash before a quote.
+    if !path.contains(['\'', '\\']) {
+        return format!("'{}'", path.replace('%', "%%"));
+    }
+    let mut quoted = String::with_capacity(path.len() + 2);
+    quoted.push('"');
+    for ch in path.chars() {
+        match ch {
+            '%' => quoted.push('%'),
+            '"' | '\\' | '$' | '`' => quoted.push('\\'),
+            _ => (),
+        }
+        quoted.push(ch);
+    }
+    quoted.push('"');
+    quoted
 }
 
 fn host_alias(workspace: &str, provider: &str) -> String {
@@ -674,6 +676,16 @@ pub fn proxy_checked(
     port: u16,
     check: bool,
 ) -> Result<()> {
+    proxy_loopback(workspace, provider, port, check, OpenSshTransport::Loopback)
+}
+
+fn proxy_loopback(
+    workspace: &str,
+    provider: Option<&str>,
+    port: u16,
+    check: bool,
+    transport: OpenSshTransport,
+) -> Result<()> {
     ensure!(port != 0, "SSH server port must be between 1 and 65535");
     let store = Store::discover()?;
     let command = [
@@ -688,7 +700,7 @@ pub fn proxy_checked(
         workspace,
         provider,
         Some(&command),
-        OpenSshTransport::Loopback,
+        transport,
         check,
     )
 }
@@ -729,6 +741,49 @@ pub fn proxy_stdio_checked(
     )
 }
 
+/// Probe an OpenSSH transport without creating host keys or staging files.
+///
+/// # Errors
+///
+/// Returns an error if the workspace is unavailable or the SSH probe cannot run.
+pub fn proxy_verify(
+    workspace: &str,
+    provider: Option<&str>,
+    port: Option<u16>,
+    sshd_config: Option<&str>,
+) -> Result<()> {
+    if let Some(port) = port {
+        return proxy_loopback(
+            workspace,
+            provider,
+            port,
+            true,
+            OpenSshTransport::VerifyLoopback,
+        );
+    }
+    if let Some(path) = sshd_config {
+        validate_sshd_config(path)?;
+    }
+    let command = [
+        "/bin/sh",
+        "-c",
+        CONNECT_STDIO,
+        "sshpod-ssh-stdio",
+        sshd_config.unwrap_or_default(),
+        "",
+        "verify",
+    ]
+    .map(str::to_owned);
+    workspace::enter_openssh(
+        &Store::discover()?,
+        workspace,
+        provider,
+        Some(&command),
+        OpenSshTransport::VerifyStdio,
+        true,
+    )
+}
+
 /// Run the embedded SSH server over the workspace's input and output.
 ///
 /// # Errors
@@ -751,7 +806,7 @@ mod tests {
     fn quotes_shell_characters_and_open_ssh_tokens_in_the_binary_path() {
         assert_eq!(
             super::quote_proxy_argument("/path with spaces/sshpod'%.bin"),
-            "'/path with spaces/sshpod'\\''%%.bin'"
+            r#""/path with spaces/sshpod'%%.bin""#
         );
     }
 }

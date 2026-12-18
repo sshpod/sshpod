@@ -52,25 +52,10 @@ pub fn new() -> Command {
             .arg(recover())
             .arg(Arg::new("command").last(true).required(true).num_args(1..).value_name("COMMAND")
                 .help("Command and arguments to run inside the workspace, after --")))
-        .subcommand(openssh_transport(workspace_command("ssh-config", "Manage an OpenSSH entry for an SSH server inside the workspace", false))
-            .arg(Arg::new("stdout").long("stdout").action(ArgAction::SetTrue).conflicts_with("file")
-                .help("Print the raw Host entry to stdout"))
-            .arg(Arg::new("file").long("file").value_name("PATH")
-                .value_parser(clap::value_parser!(std::path::PathBuf))
-                .help("Use this managed SSH config file (default: sshConfigPath or ~/.ssh/sshpod)"))
-            .arg(Arg::new("remove").long("remove").action(ArgAction::SetTrue)
-                .conflicts_with_all(["stdout", "check", "authorize-agent", "authorize-key", "port", "stdio", "sshd-config", "sshpod-agent", "user", "forward-agent"])
-                .help("Remove this workspace and provider's Host entry"))
-            .arg(Arg::new("check").long("check").action(ArgAction::SetTrue).help("Check for an SSH banner and detect the workspace login user if omitted"))
-            .arg(Arg::new("forward-agent").long("forward-agent").action(ArgAction::SetTrue).help("Allow the workspace SSH session to use the client agent"))
-            .arg(Arg::new("user").long("user").value_name("USER").help("OpenSSH login user inside the workspace"))
-            .arg(Arg::new("authorize-agent").long("authorize-agent").action(ArgAction::SetTrue)
-                .help("Authorize public keys from the local SSH agent for the workspace session user"))
-            .arg(Arg::new("authorize-key").long("authorize-key").value_name("PATH").action(ArgAction::Append)
-                .value_parser(clap::value_parser!(std::path::PathBuf))
-                .help("Authorize keys from a local OpenSSH public key file (repeatable)")))
+        .subcommand(ssh_config_command())
         .subcommand(openssh_transport(workspace_command("ssh-proxy", "Carry an OpenSSH connection to the workspace", false))
-            .hide(true).arg(Arg::new("check").long("check").action(ArgAction::SetTrue).help("Use non-interactive SSH to reach the provider for a probe")))
+            .hide(true).arg(Arg::new("check").long("check").action(ArgAction::SetTrue).help("Use non-interactive SSH to reach the provider for a probe"))
+            .arg(Arg::new("verify-only").long("verify-only").hide(true).action(ArgAction::SetTrue).requires("check").conflicts_with("sshpod-agent")))
         .subcommand(session_environment(workspace_command("ssh", "Open a shell in a running workspace", false))
             .arg(Arg::new("start").long("start").action(ArgAction::SetTrue).help("Start or resume the configured target before attaching"))
             .arg(recover().conflicts_with("start")))
@@ -199,6 +184,56 @@ fn allow_setting() -> Arg {
         .action(ArgAction::Append)
         .num_args(1)
         .help("Approve one runtime setting for this invocation; --allow requires --provider")
+}
+
+fn ssh_config_command() -> Command {
+    let write_options = [
+        "stdout",
+        "check",
+        "authorize-agent",
+        "authorize-key",
+        "port",
+        "stdio",
+        "sshd-config",
+        "sshpod-agent",
+        "user",
+        "forward-agent",
+        "no-forward-agent",
+    ];
+    openssh_transport(Command::new("ssh-config")
+        .about("Manage an OpenSSH entry for an SSH server inside the workspace")
+        .arg(Arg::new("workspace").value_name("WORKSPACE").required_unless_present("refresh")
+            .help("Logical workspace name"))
+        .arg(provider_name())
+        .arg(Arg::new("stdout").long("stdout").action(ArgAction::SetTrue).conflicts_with("file")
+            .help("Print a raw Host entry to stdout"))
+        .arg(Arg::new("file").long("file").value_name("PATH")
+            .value_parser(clap::value_parser!(std::path::PathBuf))
+            .help("Use this managed SSH config file (default: remembered file, sshConfigPath, or ~/.ssh/sshpod)"))
+        .arg(Arg::new("remove").long("remove").action(ArgAction::SetTrue)
+            .conflicts_with_all(write_options)
+            .help("Remove this workspace and provider's Host entry"))
+        .arg(Arg::new("refresh").long("refresh").action(ArgAction::SetTrue)
+            .conflicts_with_all(write_options)
+            .conflicts_with_all(["workspace", "provider", "remove", "verify"])
+            .help("Refresh only the ProxyCommand executable in every entry in the selected managed file"))
+        .arg(Arg::new("verify").long("verify").action(ArgAction::SetTrue)
+            .conflicts_with_all(write_options)
+            .conflicts_with("remove")
+            .help("Verify an existing entry and probe the running workspace without writes or authorization"))
+        .arg(Arg::new("check").long("check").action(ArgAction::SetTrue)
+            .help("Check the workspace SSH banner before writing or printing the entry"))
+        .arg(Arg::new("forward-agent").long("forward-agent").action(ArgAction::SetTrue)
+            .help("Allow the workspace SSH session to use the client agent"))
+        .arg(Arg::new("no-forward-agent").long("no-forward-agent").action(ArgAction::SetTrue)
+            .conflicts_with("forward-agent").help("Disable OpenSSH client agent forwarding"))
+        .arg(Arg::new("user").long("user").value_name("USER").help("OpenSSH login user inside the workspace"))
+        .arg(Arg::new("authorize-agent").long("authorize-agent").action(ArgAction::SetTrue)
+            .help("Authorize public keys from the local SSH agent for the workspace session user"))
+        .arg(Arg::new("authorize-key").long("authorize-key").value_name("PATH").action(ArgAction::Append)
+            .value_parser(clap::value_parser!(std::path::PathBuf))
+            .help("Authorize keys from a local OpenSSH public key file (repeatable)")))
+    .long_about("Manage an OpenSSH entry for a workspace. Updates preserve recorded connection options unless you explicitly change them. Use --verify for a read-only check of an existing entry.")
 }
 
 fn openssh_transport(command: Command) -> Command {
@@ -805,7 +840,6 @@ mod tests {
         for (command, flag) in [
             ("ssh-proxy", "--forward-agent"),
             ("ssh-proxy", "--no-forward-agent"),
-            ("ssh-config", "--no-forward-agent"),
             ("forward", "--forward-agent"),
             ("forward", "--no-forward-agent"),
             ("down", "--forward-agent"),

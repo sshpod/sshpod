@@ -50,28 +50,32 @@ refuse_symlinks() {
 
 umask 077
 refuse_symlinks
-mkdir -p "$state_dir" || fail 'Cannot create the OpenSSH --stdio state directory'
-refuse_symlinks
-chmod 700 "$state_dir" || fail 'Cannot secure the OpenSSH --stdio state directory'
-if [ ! -e "$key" ]; then
-    command -v ssh-keygen >/dev/null 2>&1 ||
-        fail 'Install ssh-keygen in the workspace image to generate an OpenSSH --stdio host key'
-    tmp=$(mktemp -d "$state_dir/.hostkey.XXXXXXXX") || fail 'Cannot create a temporary host-key directory'
-    trap 'rm -rf -- "$tmp"' EXIT
-    trap 'exit 1' HUP INT TERM
-    ssh-keygen -q -t ed25519 -N "" -f "$tmp/key" </dev/null >&2 ||
-        fail 'Cannot generate the OpenSSH --stdio host key'
-    chmod 600 "$tmp/key" || fail 'Cannot secure the OpenSSH --stdio host key'
+if [ "${3:-}" = verify ]; then
+    [ -f "$key" ] || fail 'Error: OpenSSH host key has not been initialized; use sshpod ssh-config --check to initialize it'
+else
+    mkdir -p "$state_dir" || fail 'Cannot create the OpenSSH --stdio state directory'
     refuse_symlinks
-    # A hard link publishes a complete key and leaves any competing winner intact.
-    # -T also prevents ln from following a directory at the destination.
-    if ! ln -T "$tmp/key" "$key" 2>/dev/null && [ ! -f "$key" ]; then
-        fail 'Cannot publish the OpenSSH --stdio host key'
+    chmod 700 "$state_dir" || fail 'Cannot secure the OpenSSH --stdio state directory'
+    if [ ! -e "$key" ]; then
+        command -v ssh-keygen >/dev/null 2>&1 ||
+            fail 'Install ssh-keygen in the workspace image to generate an OpenSSH --stdio host key'
+        tmp=$(mktemp -d "$state_dir/.hostkey.XXXXXXXX") || fail 'Cannot create a temporary host-key directory'
+        trap 'rm -rf -- "$tmp"' EXIT
+        trap 'exit 1' HUP INT TERM
+        ssh-keygen -q -t ed25519 -N "" -f "$tmp/key" </dev/null >&2 ||
+            fail 'Cannot generate the OpenSSH --stdio host key'
+        chmod 600 "$tmp/key" || fail 'Cannot secure the OpenSSH --stdio host key'
+        refuse_symlinks
+        # A hard link publishes a complete key and leaves any competing winner intact.
+        # -T also prevents ln from following a directory at the destination.
+        if ! ln -T "$tmp/key" "$key" 2>/dev/null && [ ! -f "$key" ]; then
+            fail 'Cannot publish the OpenSSH --stdio host key'
+        fi
+        rm -rf -- "$tmp" || fail 'Cannot clean up the temporary host-key directory'
+        trap - EXIT HUP INT TERM
     fi
-    rm -rf -- "$tmp" || fail 'Cannot clean up the temporary host-key directory'
-    trap - EXIT HUP INT TERM
+    refuse_symlinks
 fi
-refuse_symlinks
 [ -f "$key" ] && [ -r "$key" ] && [ -s "$key" ] ||
     fail 'The OpenSSH --stdio host key must be a non-empty, readable regular file'
 

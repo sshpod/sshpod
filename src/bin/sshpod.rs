@@ -12,6 +12,54 @@ fn main() -> Result<()> {
     let cancelled = cli::enable_probe_signals();
     match invocation {
         Invocation::Action(action) => run_action(action, cancelled),
+        ssh_config @ (Invocation::SshConfigStdio { .. }
+        | Invocation::SshConfigAuthorize { .. }
+        | Invocation::SshConfigWrite { .. }
+        | Invocation::SshConfigRefresh { .. }
+        | Invocation::SshConfigVerify { .. }
+        | Invocation::SshConfigRemove { .. }) => run_ssh_config(ssh_config),
+        Invocation::SshProxyStdio {
+            workspace,
+            provider,
+            sshd_config,
+            check,
+        } => ssh_config::proxy_stdio_checked(
+            &workspace,
+            provider.as_deref(),
+            sshd_config.as_deref(),
+            check,
+        ),
+        Invocation::SshProxyVerify {
+            workspace,
+            provider,
+            port,
+            sshd_config,
+        } => ssh_config::proxy_verify(
+            &workspace,
+            provider.as_deref(),
+            port,
+            sshd_config.as_deref(),
+        ),
+        companion @ (Invocation::SshConfigAgent { .. }
+        | Invocation::SshProxyAgent { .. }
+        | Invocation::StatusHealth { .. }
+        | Invocation::Monitor { .. }) => run_companion(companion),
+        Invocation::PullWithAgent {
+            workspace,
+            provider,
+            forward_agent,
+            git_ref,
+        } => cli::actions::pull::execute_with_options(
+            &workspace,
+            provider.as_deref(),
+            forward_agent,
+            git_ref.as_deref(),
+        ),
+    }
+}
+
+fn run_ssh_config(invocation: Invocation) -> Result<()> {
+    match invocation {
         Invocation::SshConfigStdio {
             workspace,
             provider,
@@ -58,54 +106,40 @@ fn main() -> Result<()> {
             sshd_config,
             user,
             forward_agent,
+            stdio,
+            companion,
             check,
             authorize_agent,
             authorize_keys,
-        } => ssh_config::execute_managed(
+        } => ssh_config::execute_managed_update(
             &workspace,
             provider.as_deref(),
             &ssh_config::AuthorizationOptions {
                 port,
                 sshd_config: sshd_config.as_deref(),
                 user: user.as_deref(),
-                forward_agent,
+                forward_agent: forward_agent.unwrap_or(false),
                 check,
                 agent: authorize_agent,
                 files: &authorize_keys,
             },
             file.as_deref(),
+            stdio,
+            companion,
+            forward_agent,
         ),
+        Invocation::SshConfigRefresh { file } => ssh_config::refresh_managed(file.as_deref()),
+        Invocation::SshConfigVerify {
+            workspace,
+            provider,
+            file,
+        } => ssh_config::verify_managed(&workspace, provider.as_deref(), file.as_deref()),
         Invocation::SshConfigRemove {
             workspace,
             provider,
             file,
         } => ssh_config::remove_managed(&workspace, provider.as_deref(), file.as_deref()),
-        Invocation::SshProxyStdio {
-            workspace,
-            provider,
-            sshd_config,
-            check,
-        } => ssh_config::proxy_stdio_checked(
-            &workspace,
-            provider.as_deref(),
-            sshd_config.as_deref(),
-            check,
-        ),
-        companion @ (Invocation::SshConfigAgent { .. }
-        | Invocation::SshProxyAgent { .. }
-        | Invocation::StatusHealth { .. }
-        | Invocation::Monitor { .. }) => run_companion(companion),
-        Invocation::PullWithAgent {
-            workspace,
-            provider,
-            forward_agent,
-            git_ref,
-        } => cli::actions::pull::execute_with_options(
-            &workspace,
-            provider.as_deref(),
-            forward_agent,
-            git_ref.as_deref(),
-        ),
+        _ => anyhow::bail!("expected an ssh-config invocation"),
     }
 }
 

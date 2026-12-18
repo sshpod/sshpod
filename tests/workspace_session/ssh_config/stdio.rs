@@ -258,9 +258,9 @@ fn stdio_preserves_custom_path_through_openssh_and_the_remote_shell() -> Result<
     )?;
     let snippet = String::from_utf8(stdout)?;
     assert!(snippet.starts_with("Host demo.remote.sshpod\n  ForwardAgent yes\n  User developer\n"));
-    assert!(snippet.contains("ssh-proxy demo --provider remote --stdio --sshd-config '"));
+    assert!(snippet.contains(r#"ssh-proxy demo --provider remote --stdio --sshd-config ""#));
     assert!(
-        snippet.ends_with("a '\\'' %%h %%r $(touch injected) # config'\n"),
+        snippet.ends_with(concat!(r#"a ' %%h %%r \$(touch injected) # config""#, "\n")),
         "{snippet}"
     );
 
@@ -576,5 +576,52 @@ fn stdio_forwards_safe_workspace_identity_markers_via_setenv() -> Result<()> {
             "{tricky}: {args:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn verification_never_creates_or_chmods_managed_stdio_host_keys() -> Result<()> {
+    let f = fixture()?;
+    let podman = f.0.join("custom podman");
+    let shim = fs::read_to_string(&podman)?.replace(
+        "case \"$1 $2\" in",
+        r#"case "$*" in
+    *sshpod-ssh-check-keys*) exit 0 ;;
+    *sshpod-stage-ssh-environment*|*sshpod-ssh-authorize*) exit 91 ;;
+esac
+case "$1 $2" in"#,
+    );
+    script(&podman, &shim)?;
+    script(
+        &f.0.join("sshd"),
+        "#!/bin/sh\nprintf 'SSH-2.0-fixture\\r\\n'\n",
+    )?;
+    succeeded(
+        f.command("local")
+            .args(["ssh-config", "demo", "--provider", "local"])
+            .output()?,
+    )?;
+    let verify = || {
+        f.command("local")
+            .env_remove("XDG_STATE_HOME")
+            .args(["ssh-config", "--verify", "demo", "--provider", "local"])
+            .output()
+    };
+    let output = verify()?;
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr)?;
+    assert!(
+        error.contains("host key has not been initialized"),
+        "{error}"
+    );
+    let state = f.0.join(".local/state/sshpod-sshd");
+    assert!(!state.exists());
+    fs::create_dir_all(&state)?;
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o755))?;
+    let key = state.join("ssh_host_ed25519_key");
+    fs::write(&key, "fixture key")?;
+    assert!(String::from_utf8(succeeded(verify()?)?)?.contains("received SSH banner"));
+    assert_eq!(fs::metadata(&state)?.mode() & 0o777, 0o755);
+    assert_eq!(fs::read_to_string(key)?, "fixture key");
     Ok(())
 }

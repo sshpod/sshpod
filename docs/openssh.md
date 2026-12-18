@@ -186,8 +186,10 @@ sshpod ssh-config demo --provider vm --port 2222 --user developer --check
 ### Use the host entry
 
 By default, `sshpod ssh-config` writes the workspace and provider's `Host`
-entry to `~/.ssh/sshpod`. Re-running it replaces that entry in place. Add
-this line near the top of `~/.ssh/config` once.
+entry to `~/.ssh/sshpod`. Re-running it updates the entry in place and
+keeps omitted connection settings, including the login user, agent
+forwarding, and server transport. Changes to existing options are reported.
+Add this line near the top of `~/.ssh/config` once.
 
 ```sshconfig
 Include ~/.ssh/sshpod
@@ -208,26 +210,79 @@ sshConfigPath: ~/.ssh/config.d/sshpod
 ```
 
 Use an absolute path or a path starting with `~/` in YAML. An explicit
-`--file PATH` takes precedence and also accepts paths relative to the current
-directory. Use `--stdout` to get a raw `Host` entry for scripts.
+`--file PATH` also accepts paths relative to the current directory. A
+successful write with `--file` remembers that absolute destination for the
+workspace and provider. If you used `--file` before this feature, pass it
+once when updating the entry to remember the destination. An explicit
+`--file` selects that file and leaves copies in other files in place.
+Use `--stdout` to generate a fresh raw `Host` entry for scripts.
+
+A workspace with one recorded target reuses its provider when
+`--provider` is omitted. If several targets have entries, specify the
+provider. For a new entry, sshpod uses the configured provider selection,
+OpenSSH stdio, and `ForwardAgent no`.
+
+```sh
+sshpod ssh-config demo --provider vm --forward-agent
+sshpod ssh-config demo --provider vm --no-forward-agent
+sshpod ssh-config demo --provider vm --stdio
+```
+
+Use `--port PORT` to switch to a loopback relay, `--sshpod-agent` to
+select the embedded server, and `--stdio` to select native OpenSSH with
+the default server configuration. Supply `--sshd-config PATH` to use a
+custom native server configuration.
 
 Run `sshpod ssh-config demo --provider vm --remove` to remove the entry
 without deleting the workspace. Both `sshpod delete` and
-`sshpod delete --purge` also try to clean up the configured or default file.
-For entries written to a separate `--file` destination, pass that path with
-`--remove`. Specify the provider if the workspace binding has already been
-deleted.
+`sshpod delete --purge` also try the remembered, configured, or default file.
+Supply `--file` to remove an entry from another file. Specify the provider
+if the workspace binding has already been deleted.
 
-The entry uses the absolute binary path, so your editor can connect even when
-its PATH differs from your shell's. Regenerate the entry if you move the
-binary or an upgrade removes the referenced executable. The optional `--check`
-verifies that the running workspace's SSH connection receives an identification line
-before generating the entry. The banner probe allows 30 seconds and uses SSH
-BatchMode on remote providers. With `--check`, sshpod also tries to resolve
-the workspace session username when `--user` is omitted. If the lookup fails,
-the entry leaves `User` unset and OpenSSH uses its configured login name.
-Supply `--user` to set it explicitly and skip the lookup. With neither
-`--check` nor an authorization flag, `ssh-config` operates offline.
+### Refresh after moving or upgrading sshpod
+
+sshpod uses the absolute path from the invocation or the first executable
+on `PATH` when it identifies the running binary. This preserves stable
+symlinks and lets an editor connect with a different `PATH`. If neither
+path fits, sshpod uses the running executable's path.
+
+```sh
+sshpod ssh-config --refresh
+sshpod ssh-config --refresh --file ~/.ssh/config.d/sshpod
+```
+
+Refresh uses `sshConfigPath` or `~/.ssh/sshpod` by default. Repeat with
+`--file` for each separate custom managed file. It updates the executable
+token in every marked entry in the selected file, preserving connection
+settings and surrounding text. Start sshpod through its stable symlink or
+its normal `PATH` entry before refreshing. If a marked entry is ambiguous
+or its proxy uses unsupported shell syntax, sshpod reports the error and
+leaves that file untouched. Legacy unmarked snippets are user-managed.
+
+### Check a workspace or verify an entry
+
+```sh
+sshpod ssh-config demo --provider vm --check
+sshpod ssh-config --verify demo --provider vm
+```
+
+`--check` probes the banner before writing or printing an entry. For a
+new entry it also tries to detect the workspace session user if `--user`
+is omitted. If the lookup fails, OpenSSH uses its configured login name.
+With neither `--check` nor an authorization flag, a write operates offline.
+
+`--verify` reads the recorded entry and checks that its ProxyCommand
+executable is available and executable. It uses the running sshpod
+binary to probe the saved target with non-interactive provider SSH. It
+checks the native or loopback SSH banner and, for the default stdio and
+embedded servers, the session user's authorized keys when applicable.
+The native stdio probe uses existing host keys and the container's
+environment without staging a session environment. For the embedded
+server, verification checks workspace access and keys and skips the
+banner because running the server requires staging it. These probes
+leave the SSH configuration, workspace resources, and authorized keys
+untouched. Full client login, including OpenSSH's host-key and identity
+selection, is exercised by connecting to the alias.
 
 ### Authorize client public keys
 
@@ -251,8 +306,9 @@ When a managed entry uses the default stdio server or `--sshpod-agent`,
 `up` after creating a container and `rebuild` check the session user's key
 file and print a reauthorization command when it is empty or missing. Keys
 installed in the discarded container layer need to be authorized again.
-The warning uses the default client configuration. For an entry you wrote
-with `--file`, rerun the authorization command with that same `--file`.
+The warning uses the remembered, configured, or default managed file.
+For an older entry in a separate file, include its `--file` path when
+running the authorization command.
 `ssh-config --check` checks this default file when the login account matches
 the workspace session user. The recovery command preserves the entry's
 login user and agent forwarding settings. Use `--authorize-key PATH` if you

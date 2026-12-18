@@ -76,6 +76,13 @@ pub(super) fn update(
     let Some(updated) = edit(&original)? else {
         return Ok(false);
     };
+    ensure!(
+        updated.len() <= MAX_BYTES,
+        "managed SSH config would exceed 1 MiB"
+    );
+    if updated == original.as_bytes() {
+        return Ok(false);
+    }
     persist(&dir, name, observed.as_ref(), &updated)?;
     Ok(true)
 }
@@ -246,7 +253,14 @@ fn verify_target(dir: &OwnedFd, name: &OsStr, observed: Option<&Stat>) -> Result
     let unchanged = match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(current) => {
             require_regular(&current)?;
-            observed.is_some_and(|observed| same_file(&current, observed))
+            observed.is_some_and(|observed| {
+                same_file(&current, observed)
+                    && current.st_size == observed.st_size
+                    && current.st_mtime == observed.st_mtime
+                    && current.st_mtime_nsec == observed.st_mtime_nsec
+                    && current.st_ctime == observed.st_ctime
+                    && current.st_ctime_nsec == observed.st_ctime_nsec
+            })
         }
         Err(Errno::NOENT) => observed.is_none(),
         Err(error) => return Err(error).context("recheck managed SSH config before replacing it"),

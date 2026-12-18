@@ -26,6 +26,9 @@ pub(crate) struct Config {
     pub(crate) default_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ssh_config_path: Option<String>,
+    /// Explicit client file choices, keyed by generated OpenSSH host alias.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) ssh_config_files: BTreeMap<String, PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dotfiles: Option<Dotfiles>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -616,15 +619,7 @@ impl Config {
         Ok(Some((name, provider)))
     }
 
-    pub(crate) fn validate(&self) -> Result<()> {
-        for (name, provider) in &self.providers {
-            validate_name(name, "provider")?;
-            provider.transport.validate(name)?;
-        }
-        self.default_provider()?;
-        if let Some(agent) = &self.sshpod_agent {
-            agent.validate()?;
-        }
+    fn validate_ssh_config_paths(&self) -> Result<()> {
         if let Some(path) = &self.ssh_config_path {
             ensure!(
                 path.len() <= 1024
@@ -636,6 +631,33 @@ impl Config {
                 "sshConfigPath must name an absolute or ~/ file path of at most 1024 bytes, without control characters or .. components"
             );
         }
+        ensure!(
+            self.ssh_config_files.iter().all(|(alias, path)| {
+                alias.ends_with(".sshpod")
+                    && alias.len() <= 202
+                    && alias
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                    && path.is_absolute()
+                    && path
+                        .to_str()
+                        .is_some_and(|path| !path.chars().any(char::is_control))
+            }),
+            "invalid remembered ssh-config file destination"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        for (name, provider) in &self.providers {
+            validate_name(name, "provider")?;
+            provider.transport.validate(name)?;
+        }
+        self.default_provider()?;
+        if let Some(agent) = &self.sshpod_agent {
+            agent.validate()?;
+        }
+        self.validate_ssh_config_paths()?;
         ensure!(
             self.retained_compose_projects
                 .iter()

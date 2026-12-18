@@ -72,13 +72,31 @@ pub enum Invocation {
         /// OpenSSH login user.
         user: Option<String>,
         /// Enable OpenSSH client agent forwarding.
-        forward_agent: bool,
+        forward_agent: Option<bool>,
+        /// Explicitly select the default OpenSSH stdio transport.
+        stdio: bool,
+        /// Explicitly select the embedded server transport.
+        companion: bool,
         /// Verify the relay before writing.
         check: bool,
         /// Read public keys from the client agent.
         authorize_agent: bool,
         /// Read public keys from these client files.
         authorize_keys: Vec<PathBuf>,
+    },
+    /// Repair executable paths in a managed file.
+    SshConfigRefresh {
+        /// Managed file override.
+        file: Option<PathBuf>,
+    },
+    /// Verify an existing entry without making changes.
+    SshConfigVerify {
+        /// Logical workspace name.
+        workspace: String,
+        /// Optional provider target selection.
+        provider: Option<String>,
+        /// Managed file override.
+        file: Option<PathBuf>,
     },
     /// Remove an entry from the managed file.
     SshConfigRemove {
@@ -99,6 +117,17 @@ pub enum Invocation {
         sshd_config: Option<String>,
         /// Use non-interactive provider SSH for a probe.
         check: bool,
+    },
+    /// Probe a recorded entry without staging or creating workspace files.
+    SshProxyVerify {
+        /// Logical workspace name.
+        workspace: String,
+        /// Optional provider target selection.
+        provider: Option<String>,
+        /// Optional loopback port.
+        port: Option<u16>,
+        /// Optional absolute container path to `sshd_config`.
+        sshd_config: Option<String>,
     },
     /// Generate an OpenSSH entry for the embedded SSH server.
     SshConfigAgent {
@@ -177,21 +206,7 @@ pub fn invocation(matches: &ArgMatches) -> Result<Invocation> {
             json: json(args),
         }),
         Some(("monitor", args)) => monitor_action(args),
-        Some(("ssh-config", args)) if args.get_flag("sshpod-agent") => {
-            Ok(Invocation::SshConfigAgent {
-                workspace: required_string(args, "workspace")?,
-                provider: args.get_one::<String>("provider").cloned(),
-                stdout: args.get_flag("stdout"),
-                file: args.get_one::<PathBuf>("file").cloned(),
-                user: args.get_one::<String>("user").cloned(),
-                forward_agent: args.get_flag("forward-agent"),
-                check: args.get_flag("check"),
-                authorize_agent: args.get_flag("authorize-agent"),
-                authorize_keys: args
-                    .get_many::<PathBuf>("authorize-key")
-                    .map_or_else(Vec::new, |paths| paths.cloned().collect()),
-            })
-        }
+        Some(("ssh-config", args)) => ssh_config(args),
         Some(("ssh-proxy", args)) if args.get_flag("sshpod-agent") => {
             Ok(Invocation::SshProxyAgent {
                 workspace: required_string(args, "workspace")?,
@@ -199,46 +214,14 @@ pub fn invocation(matches: &ArgMatches) -> Result<Invocation> {
                 check: args.get_flag("check"),
             })
         }
-        Some(("ssh-config", args)) if args.get_flag("remove") => Ok(Invocation::SshConfigRemove {
-            workspace: required_string(args, "workspace")?,
-            provider: args.get_one::<String>("provider").cloned(),
-            file: args.get_one::<PathBuf>("file").cloned(),
-        }),
-        Some(("ssh-config", args)) if !args.get_flag("stdout") => Ok(Invocation::SshConfigWrite {
-            workspace: required_string(args, "workspace")?,
-            provider: args.get_one::<String>("provider").cloned(),
-            file: args.get_one::<PathBuf>("file").cloned(),
-            port: args.get_one::<u16>("port").copied(),
-            sshd_config: args.get_one::<String>("sshd-config").cloned(),
-            user: args.get_one::<String>("user").cloned(),
-            forward_agent: args.get_flag("forward-agent"),
-            check: args.get_flag("check"),
-            authorize_agent: args.get_flag("authorize-agent"),
-            authorize_keys: args
-                .get_many::<PathBuf>("authorize-key")
-                .map_or_else(Vec::new, |paths| paths.cloned().collect()),
-        }),
-        Some(("ssh-config", args)) if authorizes_keys(args) => Ok(Invocation::SshConfigAuthorize {
-            workspace: required_string(args, "workspace")?,
-            provider: args.get_one::<String>("provider").cloned(),
-            port: args.get_one::<u16>("port").copied(),
-            sshd_config: args.get_one::<String>("sshd-config").cloned(),
-            user: args.get_one::<String>("user").cloned(),
-            forward_agent: args.get_flag("forward-agent"),
-            check: args.get_flag("check"),
-            authorize_agent: args.get_flag("authorize-agent"),
-            authorize_keys: args
-                .get_many::<PathBuf>("authorize-key")
-                .map_or_else(Vec::new, |paths| paths.cloned().collect()),
-        }),
-        Some(("ssh-config", args)) if uses_stdio(args) => Ok(Invocation::SshConfigStdio {
-            workspace: required_string(args, "workspace")?,
-            provider: args.get_one::<String>("provider").cloned(),
-            sshd_config: args.get_one::<String>("sshd-config").cloned(),
-            user: args.get_one::<String>("user").cloned(),
-            forward_agent: args.get_flag("forward-agent"),
-            check: args.get_flag("check"),
-        }),
+        Some(("ssh-proxy", args)) if args.get_flag("verify-only") => {
+            Ok(Invocation::SshProxyVerify {
+                workspace: required_string(args, "workspace")?,
+                provider: args.get_one::<String>("provider").cloned(),
+                port: args.get_one::<u16>("port").copied(),
+                sshd_config: args.get_one::<String>("sshd-config").cloned(),
+            })
+        }
         Some(("ssh-proxy", args)) if uses_stdio(args) => Ok(Invocation::SshProxyStdio {
             workspace: required_string(args, "workspace")?,
             provider: args.get_one::<String>("provider").cloned(),
@@ -254,6 +237,77 @@ pub fn invocation(matches: &ArgMatches) -> Result<Invocation> {
             })
         }
         _ => handler(matches).map(Invocation::Action),
+    }
+}
+
+fn ssh_config(args: &ArgMatches) -> Result<Invocation> {
+    match () {
+        () if args.get_flag("sshpod-agent") && args.get_flag("stdout") => {
+            Ok(Invocation::SshConfigAgent {
+                workspace: required_string(args, "workspace")?,
+                provider: args.get_one::<String>("provider").cloned(),
+                stdout: args.get_flag("stdout"),
+                file: args.get_one::<PathBuf>("file").cloned(),
+                user: args.get_one::<String>("user").cloned(),
+                forward_agent: args.get_flag("forward-agent"),
+                check: args.get_flag("check"),
+                authorize_agent: args.get_flag("authorize-agent"),
+                authorize_keys: args
+                    .get_many::<PathBuf>("authorize-key")
+                    .map_or_else(Vec::new, |paths| paths.cloned().collect()),
+            })
+        }
+        () if args.get_flag("refresh") => Ok(Invocation::SshConfigRefresh {
+            file: args.get_one::<PathBuf>("file").cloned(),
+        }),
+        () if args.get_flag("verify") => Ok(Invocation::SshConfigVerify {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            file: args.get_one::<PathBuf>("file").cloned(),
+        }),
+        () if args.get_flag("remove") => Ok(Invocation::SshConfigRemove {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            file: args.get_one::<PathBuf>("file").cloned(),
+        }),
+        () if !args.get_flag("stdout") => Ok(Invocation::SshConfigWrite {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            file: args.get_one::<PathBuf>("file").cloned(),
+            port: args.get_one::<u16>("port").copied(),
+            sshd_config: args.get_one::<String>("sshd-config").cloned(),
+            user: args.get_one::<String>("user").cloned(),
+            forward_agent: agent_override(args),
+            stdio: args.get_flag("stdio"),
+            companion: args.get_flag("sshpod-agent"),
+            check: args.get_flag("check"),
+            authorize_agent: args.get_flag("authorize-agent"),
+            authorize_keys: args
+                .get_many::<PathBuf>("authorize-key")
+                .map_or_else(Vec::new, |paths| paths.cloned().collect()),
+        }),
+        () if authorizes_keys(args) => Ok(Invocation::SshConfigAuthorize {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            port: args.get_one::<u16>("port").copied(),
+            sshd_config: args.get_one::<String>("sshd-config").cloned(),
+            user: args.get_one::<String>("user").cloned(),
+            forward_agent: args.get_flag("forward-agent"),
+            check: args.get_flag("check"),
+            authorize_agent: args.get_flag("authorize-agent"),
+            authorize_keys: args
+                .get_many::<PathBuf>("authorize-key")
+                .map_or_else(Vec::new, |paths| paths.cloned().collect()),
+        }),
+        () if uses_stdio(args) => Ok(Invocation::SshConfigStdio {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            sshd_config: args.get_one::<String>("sshd-config").cloned(),
+            user: args.get_one::<String>("user").cloned(),
+            forward_agent: args.get_flag("forward-agent"),
+            check: args.get_flag("check"),
+        }),
+        () => openssh_action("ssh-config", args).map(Invocation::Action),
     }
 }
 
@@ -363,6 +417,10 @@ fn openssh_action(command: &str, args: &ArgMatches) -> Result<Action> {
         "use invocation dispatch for OpenSSH --sshpod-agent"
     );
     let config = command == "ssh-config";
+    ensure!(
+        !config || !(args.get_flag("verify") || args.get_flag("refresh")),
+        "use invocation dispatch for OpenSSH verification or refresh"
+    );
     ensure!(
         !config || !authorizes_keys(args),
         "use invocation dispatch for OpenSSH key authorization"

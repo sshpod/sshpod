@@ -108,7 +108,9 @@ pub(crate) struct OpenSshSetup<'a> {
 #[derive(Clone, Copy)]
 pub(crate) enum OpenSshTransport {
     Loopback,
+    VerifyLoopback,
     Stdio { managed_config: bool },
+    VerifyStdio,
     Agent,
 }
 
@@ -154,16 +156,22 @@ impl<'a> SessionMode<'a> {
         )
     }
 
-    const fn manages_stdio_environment(self) -> bool {
-        matches!(
-            self,
+    const fn openssh_environment(self) -> Option<super::ssh_environment::Launch> {
+        use super::ssh_environment::Launch;
+        match self {
             Self::OpenSsh {
-                transport: OpenSshTransport::Stdio {
-                    managed_config: true
-                },
+                transport:
+                    OpenSshTransport::Stdio {
+                        managed_config: true,
+                    },
                 ..
-            }
-        )
+            } => Some(Launch::Session),
+            Self::OpenSsh {
+                transport: OpenSshTransport::VerifyStdio | OpenSshTransport::VerifyLoopback,
+                ..
+            } => Some(Launch::Verify),
+            _ => None,
+        }
     }
 }
 
@@ -351,7 +359,7 @@ fn open_session(
     if matches!(
         mode,
         SessionMode::OpenSsh {
-            transport: OpenSshTransport::Loopback,
+            transport: OpenSshTransport::Loopback | OpenSshTransport::VerifyLoopback,
             ..
         }
     ) {
@@ -481,9 +489,10 @@ fn run_session(
         workspace,
         setting: ProbeSetting::with_image(config, defaults.probe),
     };
-    if mode.manages_stdio_environment() {
+    if let Some(launch) = mode.openssh_environment() {
         let command = command.context("missing OpenSSH stdio command")?;
-        return super::ssh_environment::run(&probe, folder, &session, command).map(|()| None);
+        return super::ssh_environment::run(&probe, folder, &session, command, launch)
+            .map(|()| None);
     }
     let generation = target.agent.generation(executor, container)?;
     let mut env = session_environment(&probe, user_environment, &session, mode, command.is_some())?;
