@@ -301,6 +301,45 @@ impl<'a> Token<'a> {
     }
 }
 
+/// The short flags of `podman run` that take a value, `-e` among them.
+const VALUE_SHORT_FLAGS: &[u8] = b"acehlmpuvw";
+
+/// Where an environment option keeps its `NAME=value` assignment.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum EnvironmentArgument<'a> {
+    /// In the same element: `--env=NAME=value`, `-eNAME=value`, `-e=NAME=value`.
+    Attached(&'a str),
+    /// In the next element: `--env`, `-e`.
+    Next,
+}
+
+impl<'a> EnvironmentArgument<'a> {
+    /// `None` for any argument that is not an environment option.
+    pub(super) fn classify(element: &'a str) -> Option<Self> {
+        if let Some(long) = element.strip_prefix("--") {
+            let (name, value) = long
+                .split_once('=')
+                .map_or((long, None), |(name, value)| (name, Some(value)));
+            return matches!(name, "env" | "env-merge")
+                .then(|| value.map_or(Self::Next, Self::Attached));
+        }
+        // Podman accepts `-e` after any boolean short flags in one cluster,
+        // such as `-itqe`. A flag that takes a value ends the cluster with
+        // that value. Every other letter is passed over, known to Podman or
+        // not: withholding too much only shortens a diagnostic.
+        let cluster = element.strip_prefix('-')?;
+        let flag = cluster
+            .bytes()
+            .position(|flag| !flag.is_ascii_alphabetic() || VALUE_SHORT_FLAGS.contains(&flag))?;
+        let value = cluster.get(flag..)?.strip_prefix('e')?;
+        Some(if value.is_empty() {
+            Self::Next
+        } else {
+            Self::Attached(value.strip_prefix('=').unwrap_or(value))
+        })
+    }
+}
+
 fn capability(value: &str) -> Result<GrantableCapability, RuntimeErrorKind> {
     // Inspect all tokens before rejecting syntax: Podman accepts comma lists.
     if let Some(setting) = forbidden_capability(value) {
@@ -393,6 +432,14 @@ impl RuntimeOptionsTemplate {
         let mut elements = args.iter().enumerate().peekable();
         while let Some((index, element)) = elements.next() {
             let error = |kind| RuntimeOptionError::new(index, element, kind);
+            // An environment option is rejected below, alone or in a cluster
+            // that is refused for another flag first. Podman takes the next
+            // element as its assignment whatever it looks like, so it must not
+            // be reported on its own, where nothing would mark the value as
+            // one to withhold. Take it before any diagnostic can return.
+            if EnvironmentArgument::classify(element) == Some(EnvironmentArgument::Next) {
+                elements.next();
+            }
             if let Some(result) =
                 self.parse_isolation_argument(index, element, &mut elements, &mut first_network)
             {

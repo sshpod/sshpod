@@ -338,3 +338,61 @@ fn check_rejects_unknown_option_without_reporting_or_requesting_valid_raw_arg() 
     assert!(!text.contains("raw-run-args"), "{text}");
     Ok(())
 }
+
+#[test]
+fn check_and_up_withhold_environment_values_of_rejected_run_args() -> Result<()> {
+    for action in ["check", "up"] {
+        let f = namespace_fixture(json!([
+            "--shm-size=1G",
+            "--env=FIRST_TOKEN=fixture-attached-value",
+            "-e",
+            "SECOND_TOKEN=fixture-separate-value",
+            "-eTHIRD_TOKEN=fixture-short-value",
+            "-qeFOURTH_TOKEN=fixture-cluster-value",
+            "-qe",
+            "FIFTH_TOKEN=fixture-cluster-separate-value",
+            "-Pe",
+            "SIXTH_TOKEN=fixture-publishing-cluster-value"
+        ]))?;
+        let mut command = f.command("local");
+        if action == "check" {
+            command.current_dir(f.0.join("project")).arg("check");
+        } else {
+            command.args(["up", "demo", "--provider", "local"]);
+        }
+        let output = command.output()?;
+        assert!(!output.status.success());
+        let text = format!(
+            "{}{}",
+            String::from_utf8(output.stdout)?,
+            String::from_utf8(output.stderr)?
+        );
+        for expected in [
+            r#"runArgs[1] "--env=FIRST_TOKEN=<redacted>": unknown runtime option"#,
+            r#"runArgs[2] "-e": unknown runtime option"#,
+            r#"runArgs[4] "-eTHIRD_TOKEN=<redacted>": unknown runtime option"#,
+            r#"runArgs[5] "-qeFOURTH_TOKEN=<redacted>": unknown runtime option"#,
+            r#"runArgs[6] "-qe": unknown runtime option"#,
+        ] {
+            assert!(text.contains(expected), "{action}: {text}");
+        }
+        for value in [
+            "fixture-attached-value",
+            "fixture-separate-value",
+            "fixture-short-value",
+            "fixture-cluster-value",
+            "fixture-cluster-separate-value",
+            "fixture-publishing-cluster-value",
+        ] {
+            assert!(!text.contains(value), "{action}: {text}");
+        }
+        assert!(!text.contains("SECOND_TOKEN"), "{action}: {text}");
+        assert!(!text.contains("FIFTH_TOKEN"), "{action}: {text}");
+        assert!(!text.contains("SIXTH_TOKEN"), "{action}: {text}");
+        assert!(
+            text.contains(r#"runArgs[8] "-Pe": runtime setting "port publishing""#),
+            "{action}: {text}"
+        );
+    }
+    Ok(())
+}

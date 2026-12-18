@@ -204,7 +204,7 @@ pub(crate) struct RuntimeOptionError {
 
 impl RuntimeOptionError {
     pub(super) fn new(index: usize, source: &str, kind: RuntimeErrorKind) -> Self {
-        let mut element = redact_runtime_element(source);
+        let mut element = redact_runtime_element(&redact_environment_argument(source));
         if matches!(
             kind,
             RuntimeErrorKind::TooLong
@@ -345,6 +345,22 @@ impl fmt::Display for RuntimeOptionError {
             RuntimeErrorKind::TooLong => f.write_str("runArgs element exceeds 4096 bytes"),
         }
     }
+}
+
+/// Keep the variable name of an `--env`-style argument and drop its value,
+/// as for `containerEnv`: a rejected argument is repeated in the diagnostic.
+fn redact_environment_argument(source: &str) -> std::borrow::Cow<'_, str> {
+    use super::runtime_options::EnvironmentArgument;
+
+    let Some(EnvironmentArgument::Attached(assignment)) = EnvironmentArgument::classify(source)
+    else {
+        return source.into();
+    };
+    let Some((name, _)) = assignment.split_once('=') else {
+        return source.into();
+    };
+    let kept = source.len() - assignment.len() + name.len();
+    format!("{}=<redacted>", source.get(..kept).unwrap_or_default()).into()
 }
 
 // Diagnostics retain source spelling but never environment defaults, including

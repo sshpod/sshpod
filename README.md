@@ -1769,7 +1769,10 @@ resolved values are limited to 4096 bytes. Duplicate single-valued options, miss
 values, and unrecognized options fail with the original element's zero-based index.
 Diagnostics redact environment
 defaults in `localEnv`, `env`, and `containerEnv` expressions and never display
-resolved values. Oversized elements are shown only as a bounded prefix. Variable
+resolved values. A rejected `--env`, `-e`, or `--env-merge` argument is shown
+with its variable name and `<redacted>` in place of the value; an assignment
+written as the next element is not repeated at all. Set container variables
+with `containerEnv`. Oversized elements are shown only as a bounded prefix. Variable
 lookup failures retain their cause; SSH disconnects remain provider errors.
 
 `sshpod check` aggregates these errors with other runtime exclusions and reports

@@ -570,6 +570,111 @@ fn diagnostics_redact_defaults_environment_values_and_callback_errors() -> Resul
 }
 
 #[test]
+fn environment_arguments_keep_their_names_and_withhold_their_values() -> Result<()> {
+    let unknown = |index: usize, element: &str| {
+        format!("runArgs[{index}] {element:?}: unknown runtime option")
+    };
+    let publishing = |index: usize, element: &str| {
+        format!(
+            "runArgs[{index}] {element:?}: runtime setting \"port publishing\" is always rejected; approval cannot enable it."
+        )
+    };
+    for (args, expected) in [
+        (
+            &["--env=TOKEN=fixture-value"][..],
+            vec![unknown(0, "--env=TOKEN=<redacted>")],
+        ),
+        (
+            &["--env-merge=TOKEN=fixture-value=more"],
+            vec![unknown(0, "--env-merge=TOKEN=<redacted>")],
+        ),
+        (
+            &["-eTOKEN=fixture-value"],
+            vec![unknown(0, "-eTOKEN=<redacted>")],
+        ),
+        (
+            &["-e=TOKEN=fixture-value"],
+            vec![unknown(0, "-e=TOKEN=<redacted>")],
+        ),
+        (
+            &["-iteTOKEN=fixture-value"],
+            vec![unknown(0, "-iteTOKEN=<redacted>")],
+        ),
+        // Any boolean flag may precede `-e` in a cluster, not only the
+        // three a session usually has.
+        (
+            &["-qeTOKEN=fixture-value"],
+            vec![unknown(0, "-qeTOKEN=<redacted>")],
+        ),
+        (
+            &["-qie=TOKEN=fixture-value"],
+            vec![unknown(0, "-qie=TOKEN=<redacted>")],
+        ),
+        (
+            &["-qe", "TOKEN=fixture-value", "--unknown"],
+            vec![unknown(0, "-qe"), unknown(2, "--unknown")],
+        ),
+        (&["-itZe", "TOKEN=fixture-value"], vec![unknown(0, "-itZe")]),
+        // A cluster refused for another of its flags still owns the
+        // assignment that follows it.
+        (
+            &["-Pe", "TOKEN=fixture-value", "--unknown"],
+            vec![publishing(0, "-Pe"), unknown(2, "--unknown")],
+        ),
+        (
+            &["-itPe", "-TOKEN=fixture-value"],
+            vec![publishing(0, "-itPe")],
+        ),
+        (
+            &["-PeTOKEN=fixture-value"],
+            vec![publishing(0, "-PeTOKEN=<redacted>")],
+        ),
+        // The assignment in the next element belongs to the option.
+        (
+            &["--env", "TOKEN=fixture-value", "--unknown"],
+            vec![unknown(0, "--env"), unknown(2, "--unknown")],
+        ),
+        // Podman reads the element after the option as its value, even one
+        // that starts with a dash.
+        (
+            &["-e", "TOKEN=fixture-value", "-e", "--unknown"],
+            vec![unknown(0, "-e"), unknown(2, "-e")],
+        ),
+        (
+            &["--env", "-TOKEN=fixture-value", "--unknown"],
+            vec![unknown(0, "--env"), unknown(2, "--unknown")],
+        ),
+        // Nothing to withhold: a name alone, a file path, another option.
+        (&["--env=TOKEN"], vec![unknown(0, "--env=TOKEN")]),
+        (
+            &["--env-file=/run/fixture"],
+            vec![unknown(0, "--env-file=/run/fixture")],
+        ),
+        (&["--label=a=b"], vec![unknown(0, "--label=a=b")]),
+        // A value-taking flag ends its cluster: what follows is its value,
+        // not an environment option, and the next element stands alone.
+        (
+            &["-vexample=/data", "positional"],
+            vec![
+                unknown(0, "-vexample=/data"),
+                "runArgs[1] \"positional\": unexpected positional argument".to_owned(),
+            ],
+        ),
+        (&["-lexample=1"], vec![unknown(0, "-lexample=1")]),
+        (&["-1e=a=b"], vec![unknown(0, "-1e=a=b")]),
+    ] {
+        let actual: Vec<_> = errors(args)?.iter().map(ToString::to_string).collect();
+        assert_eq!(actual, expected, "{args:?}");
+        assert!(!format!("{:?}", errors(args)?).contains("fixture-value"));
+    }
+    // Truncation applies to the redacted text, never to the value.
+    let long = format!("--env={}=fixture-value", "N".repeat(MAX_ELEMENT_BYTES));
+    let error = first_error(&[&long])?;
+    assert!(!format!("{error} {error:?}").contains("fixture-value"));
+    Ok(())
+}
+
+#[test]
 fn schema_normalization_stays_separate_from_runtime_policy() -> Result<()> {
     for (fixture, accepted) in [
         (
