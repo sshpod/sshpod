@@ -28,7 +28,8 @@ pub(crate) fn validate_git_ref(reference: &str) -> Result<()> {
     Ok(())
 }
 
-fn is_commit_id(reference: &str) -> bool {
+/// Whether the text is a full SHA-1 or SHA-256 object name.
+pub(crate) fn is_commit_id(reference: &str) -> bool {
     matches!(reference.len(), 40 | 64) && reference.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 

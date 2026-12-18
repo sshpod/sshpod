@@ -139,10 +139,8 @@ fn save_recorded_branch(
 
 fn validate_recorded_branch(reference: &str) -> Result<()> {
     crate::provider::validate_git_ref(reference)?;
-    let looks_like_commit = matches!(reference.len(), 40 | 64)
-        && reference.bytes().all(|byte| byte.is_ascii_hexdigit());
     ensure!(
-        !(reference.starts_with("refs/") || looks_like_commit),
+        !(reference.starts_with("refs/") || crate::provider::is_commit_id(reference)),
         "--ref expects the short name of the checked-out branch"
     );
     Ok(())

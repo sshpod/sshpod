@@ -23,7 +23,7 @@ pub(crate) use environment::{BoundEnvironment, VariableError};
 pub(crate) use executor::{
     Bounded, CommandOutput, Executor, ProviderUnavailable, WithheldOutput, shell_quote,
 };
-pub(crate) use git_ref::validate_git_ref;
+pub(crate) use git_ref::{is_commit_id, validate_git_ref};
 pub(crate) use git_url::{git_repository_path, is_git_source, validate_network_git_source};
 pub(crate) use private_file::PrivateFile;
 mod effective_ssh;

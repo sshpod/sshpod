@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::provider::{Executor, WithheldOutput, validate_git_ref};
+use crate::provider::{Executor, WithheldOutput, is_commit_id, validate_git_ref};
 
 const READ_CHECKOUT: &str = r#"
 set -eu
@@ -126,8 +126,7 @@ fn checkout_refs(text: &str) -> Option<(&str, &str, &str)> {
 }
 
 fn remote_ref(executor: &Executor, source: &str, reference: &str) -> Option<&'static str> {
-    if matches!(reference.len(), 40 | 64) && reference.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
+    if is_commit_id(reference) {
         return None;
     }
     let mut args = [
