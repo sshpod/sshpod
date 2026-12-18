@@ -163,7 +163,7 @@ pub fn execute_with_options(
             },
         )
     })?;
-    if result.operation == "created and started" {
+    if result.created() {
         super::ssh_config::warn_missing_authorization(&result.workspace, &result.provider);
     }
     report(&result)?;

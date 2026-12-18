@@ -88,6 +88,9 @@ use crate::{
     provider::{Executor, Provider, facts::StorageTarget, validate_name},
 };
 
+/// The operation `up` reports for a container it created.
+pub(crate) const CREATED: &str = "created and started";
+
 #[derive(Debug)]
 pub(crate) struct UpResult {
     pub(crate) workspace: String,
@@ -96,6 +99,13 @@ pub(crate) struct UpResult {
     pub(crate) operation: &'static str,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) legacy: bool,
+}
+
+impl UpResult {
+    /// Whether this `up` created the container, as opposed to resuming it.
+    pub(crate) fn created(&self) -> bool {
+        self.operation == CREATED
+    }
 }
 
 #[derive(Debug)]

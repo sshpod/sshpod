@@ -538,7 +538,7 @@ pub(super) fn start_project(
         next = Some(Hook::OnCreate);
         let (created, user, sample) =
             create_container(checkpoint, executor, project, &mut plan, &name, approval)?;
-        (created, "created and started", user, sample)
+        (created, super::CREATED, user, sample)
     };
     super::secrets::provision(
         executor,

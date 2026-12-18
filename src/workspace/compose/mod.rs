@@ -418,7 +418,7 @@ fn record_binding(
 ) -> Result<(Option<Hook>, &'static str)> {
     let target = checkpoint.target()?;
     let (next, operation) = match current {
-        None => (Some(Hook::OnCreate), "created and started"),
+        None => (Some(Hook::OnCreate), crate::workspace::CREATED),
         Some(c) if c.is_stopped() => (target.pending_hook.or(Some(Hook::PostStart)), "started"),
         Some(c) => {
             ensure!(
