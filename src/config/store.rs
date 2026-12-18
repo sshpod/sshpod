@@ -8,7 +8,7 @@ use std::{
     fmt::Write as _,
     fs,
     io::{Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
@@ -309,7 +309,7 @@ impl Config {
 }
 
 fn read_creation_key(path: &Path) -> Result<Option<[u8; 32]>> {
-    use rustix::fs::{Mode, OFlags, open};
+    use rustix::fs::{FileType, Mode, OFlags, fstat, open};
 
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW;
     let file = match open(path, flags, Mode::empty()).map_err(std::io::Error::from) {
@@ -317,11 +317,10 @@ fn read_creation_key(path: &Path) -> Result<Option<[u8; 32]>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).context("open private creation details key"),
     };
-    let metadata = file.metadata()?;
+    let stat = fstat(&file)?;
     ensure!(
-        metadata.is_file()
-            && !Mode::from_raw_mode(metadata.permissions().mode())
-                .intersects(Mode::RWXG | Mode::RWXO),
+        FileType::from_raw_mode(stat.st_mode).is_file()
+            && !Mode::from_raw_mode(stat.st_mode).intersects(Mode::RWXG | Mode::RWXO),
         "creation details key must be a private regular file"
     );
     let mut contents = Vec::new();
@@ -445,4 +444,32 @@ fn set_private_directory_permissions(path: &Path, newly_created: bool) -> Result
 #[cfg(not(unix))]
 fn set_private_directory_permissions(_path: &Path, _newly_created: bool) -> Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use super::*;
+    use crate::config::TempDir;
+
+    #[test]
+    fn creation_details_key_requires_a_private_regular_file() -> Result<()> {
+        let directory = TempDir::new()?;
+        let store = Store::new(directory.path().join("config.yaml"));
+        let path = directory.path().join("creation-details-key");
+        assert_eq!(store.creation_key(false)?, None);
+        let key = store.creation_key(true)?;
+        assert_eq!(store.creation_key(false)?, key);
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640))?;
+        assert!(store.creation_key(false).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o604))?;
+        assert!(store.creation_key(false).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        let alias = directory.path().join("key-alias");
+        symlink(&path, &alias)?;
+        assert!(read_creation_key(&alias).is_err());
+        Ok(())
+    }
 }
