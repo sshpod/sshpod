@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 
 use super::{
     agent::Policy,
-    checkout_path, container, load_project,
+    checkout_path, load_project,
     runtime_policy::{ApprovalCommand, RuntimeApproval},
     selection::Prompt,
 };
@@ -38,7 +38,7 @@ pub(crate) fn pull(
         .context("sshpod pull requires a workspace cloned from a Git URL")?;
     super::rebuild::require_idle(&settings, workspace, &target.provider_name)?;
     let executor = Executor::new(&target.provider_name, &target.provider);
-    let container = running_checkout_container(&executor, workspace, &target)?;
+    let container = super::session::running_container(&executor, workspace, &target)?;
 
     let checkout = checkout_path(&executor, workspace, &target)?;
     let root = target.workspace_root(&executor, checkout.clone())?;
@@ -144,23 +144,6 @@ fn validate_recorded_branch(reference: &str) -> Result<()> {
         "--ref expects the short name of the checked-out branch"
     );
     Ok(())
-}
-
-fn running_checkout_container(
-    executor: &Executor,
-    workspace: &str,
-    target: &super::ResolvedTarget,
-) -> Result<podman::ManagedContainer> {
-    let container::TargetContainer { name, current, .. } =
-        container::resolve(executor, workspace, target.name_record())?;
-    let container = current
-        .with_context(|| format!("workspace container {name} is missing; run sshpod up first"))?;
-    ensure!(
-        container.status == "running",
-        "container {name} is {}; run sshpod up first",
-        container.status
-    );
-    Ok(container)
 }
 
 struct PullEnvironment {

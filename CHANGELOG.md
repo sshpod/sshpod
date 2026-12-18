@@ -22,6 +22,8 @@ may be combined or rewritten as the prototype evolves.
   link resolves to, such as `/usr/bin/podman` for `/bin/podman`, in `doctor`.
 - Name the lock directory to remove when `pull` finds a lock an interrupted
   pull left behind, and release the lock when the client disconnects mid-pull.
+- Give the full `sshpod up WORKSPACE --provider NAME` command when `pull` or
+  `forward` finds the container missing or stopped.
 - Withhold the value of a rejected `--env`, `-e`, or `--env-merge` `runArgs`
   entry in `check`, `up`, and `rebuild` diagnostics. The variable name remains.
 - Stop `doctor` from advising to enable `podman-restart.service` when the

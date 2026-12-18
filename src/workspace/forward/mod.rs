@@ -3,9 +3,9 @@ mod settings;
 
 use std::io::Write;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 
-use super::{container, load_target_project, resolve_configured_target};
+use super::{load_target_project, resolve_configured_target};
 use crate::{
     config::Store,
     podman,
@@ -32,15 +32,7 @@ pub(crate) fn forward(
     let target = resolve_configured_target(&settings, workspace, provider)?;
     super::rebuild::require_idle(&settings, workspace, &target.provider_name)?;
     let executor = Executor::new(&target.provider_name, &target.provider);
-    let container::TargetContainer { name, current, .. } =
-        container::resolve(&executor, workspace, target.name_record())?;
-    let container = current
-        .with_context(|| format!("workspace container {name} is missing; run sshpod up first"))?;
-    ensure!(
-        container.status == "running",
-        "container {name} is {}; run sshpod up first",
-        container.status
-    );
+    let container = super::session::running_container(&executor, workspace, &target)?;
     podman::require_relay_network(&executor, &container)?;
     let project = load_target_project(&executor, workspace, &target)?;
     let config = project.config();
