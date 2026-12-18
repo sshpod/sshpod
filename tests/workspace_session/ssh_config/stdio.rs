@@ -72,6 +72,17 @@ case "$1 $2" in"#,
         &f.0.join("stat"),
         "#!/bin/sh\n[ \"$1 $2 $3\" = '-f -c %T' ] || exit 96\nprintf '%s\\n' \"${STAGE_FILESYSTEM:-tmpfs}\"\n",
     )?;
+    // The staging directory lives in the test host's real /dev/shm or /tmp.
+    // A probe that kills the session leaves it there, so note each one for
+    // the fixture to remove when it is dropped.
+    script(
+        &f.0.join("mktemp"),
+        &format!(
+            "#!/bin/sh\ndirectory=$('{}' \"$@\") || exit\ncase \"$directory\" in */sshpod-stdio.*) printf '%s\\n' \"$directory\" >>'{}' ;; esac\nprintf '%s\\n' \"$directory\"\n",
+            provider_fixture::host_tool("mktemp")?.display(),
+            f.0.join(crate::STAGED_DIRECTORIES).display()
+        ),
+    )?;
     Ok(f)
 }
 

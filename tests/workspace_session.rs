@@ -142,9 +142,24 @@ fn hashed_demo_name(target: &str) -> &'static str {
 }
 const GIT: &str = "[user]\n\tsigningkey = ssh-ed25519 fixture-public\n[gpg \"ssh\"]\n\tprogram = /usr/bin/ssh-keygen\n\tallowedSignersFile = ~/.config/git/signers\n";
 
+/// Where a fixture notes the OpenSSH staging directories its sessions made
+/// outside the fixture directory.
+const STAGED_DIRECTORIES: &str = "staged-directories";
+
 struct Fixture(PathBuf);
 impl Drop for Fixture {
     fn drop(&mut self) {
+        // Only the directories the staging script names are removed.
+        let staged = fs::read_to_string(self.0.join(STAGED_DIRECTORIES)).unwrap_or_default();
+        for directory in staged.lines().map(Path::new) {
+            let named = directory
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("sshpod-stdio."));
+            if named && directory.is_absolute() {
+                let _ = fs::remove_dir_all(directory);
+            }
+        }
         let _ = fs::remove_dir_all(&self.0);
     }
 }
