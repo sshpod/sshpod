@@ -114,7 +114,8 @@ fn secret_command() -> Command {
                 Arg::new("client")
                     .value_name("CLIENT_FILE")
                     .required(true)
-                    .value_parser(clap::value_parser!(std::path::PathBuf)),
+                    .value_parser(clap::value_parser!(std::path::PathBuf))
+                    .help("Local file to deliver on startup"),
             )
             .arg(destination.clone()),
         )
@@ -276,6 +277,7 @@ fn openssh_transport(command: Command) -> Command {
 fn output_format() -> Arg {
     Arg::new("output")
         .long("output")
+        .value_name("FORMAT")
         .value_parser(["text", "json"])
         .help("Select human-readable text or JSON output")
 }
@@ -309,11 +311,11 @@ fn monitor_command() -> Command {
     )
     .arg(threshold(
         "memory-threshold",
-        "Alert at this percentage of the memory limit",
+        "Alert at this percentage of the memory limit, or of provider memory without a limit",
     ))
     .arg(threshold(
         "cpu-threshold",
-        "Alert at this percentage of the CPU quota",
+        "Alert at this percentage of the CPU quota, or of provider CPUs without a quota",
     ))
     .arg(threshold(
         "disk-threshold",
@@ -405,7 +407,12 @@ fn provider_command() -> Command {
         .subcommand(
             Command::new("show")
                 .about("Show provider settings, SSH configuration and workspace state")
-                .arg(Arg::new("name").value_name("NAME").required(true))
+                .arg(
+                    Arg::new("name")
+                        .value_name("NAME")
+                        .required(true)
+                        .help("Provider to show"),
+                )
                 .arg(output_format())
                 .arg(
                     Arg::new("check")
@@ -447,7 +454,7 @@ fn provider_command() -> Command {
                     Arg::new("ssh-arg")
                         .long("ssh-arg")
                         .value_name("ARG")
-                        .help("OpenSSH argument to store; may be repeated")
+                        .help("OpenSSH argument to store (repeatable)")
                         .action(ArgAction::Append)
                         .allow_hyphen_values(true),
                 ),
