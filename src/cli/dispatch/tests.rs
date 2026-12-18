@@ -387,6 +387,7 @@ fn pull_agent_overrides_require_invocation_dispatch() -> anyhow::Result<()> {
                 provider: None,
                 forward_agent: expected,
                 git_ref: None,
+                allow: Vec::new(),
             }
         );
     }

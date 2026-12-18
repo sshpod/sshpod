@@ -61,6 +61,7 @@ pub fn new() -> Command {
             .arg(recover().conflicts_with("start")))
         .subcommand(workspace_command("logs", "Read the latest local workspace provisioning log", false))
         .subcommand(workspace_command("pull", "Fast-forward the checked-out branch of a running managed workspace", false)
+            .arg(allow_setting())
             .arg(Arg::new("git-ref").long("ref").value_name("BRANCH")
                 .help("Record the current branch as the workspace ref after fast-forwarding it from origin")))
         .subcommand(secret_command())

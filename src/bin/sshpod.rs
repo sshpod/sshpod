@@ -49,11 +49,13 @@ fn main() -> Result<()> {
             provider,
             forward_agent,
             git_ref,
-        } => cli::actions::pull::execute_with_options(
+            allow,
+        } => cli::actions::pull::execute_with_allow(
             &workspace,
             provider.as_deref(),
             forward_agent,
             git_ref.as_deref(),
+            &allow,
         ),
     }
 }

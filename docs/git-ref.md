@@ -99,8 +99,11 @@ termination leaves `.git/sshpod-pull.lock` behind, confirm that no pull is
 active before removing the empty lock directory.
 
 Pull uses the same bounded, verified configuration reader and recorded session
-identity as attachment. It checks runtime settings and current provider grants,
-including recorded Feature requests, and verifies the provider engine and
+identity as attachment. It checks runtime settings and recorded Feature requests
+against provider grants and any `--allow SETTING` approvals supplied for the
+current pull. For example, use
+`sshpod pull demo --provider vm --allow selinux-label-disable` for a one-time
+approval. Additional elevated settings still require approval. Pull verifies the provider engine and
 container network when `appPort` is requested, before running Git. Invalid or
 unreadable configuration stops pull; use `ssh --recover` to repair an invalid
 configuration when the container has a recorded recovery identity.

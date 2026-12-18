@@ -145,8 +145,39 @@ fn pull_authorizes_recorded_feature_requests_with_provider_grants() -> Result<()
     );
     assert_ne!(recorded, original);
     script(&podman, &recorded)?;
-    f.rejects("sshpod pull requires a provider grant")?;
+    f.rejects("rerun sshpod pull with --allow cap-add:CHOWN")?;
     assert!(!f.checkout.join(".git/FETCH_HEAD").exists());
+    let settings_path = f.fixture.0.join("sshpod/config.yaml");
+    let before = fs::read(&settings_path)?;
+    let pull_once = || {
+        f.fixture
+            .command("remote")
+            .env("CHECKOUT", &f.checkout)
+            .args([
+                "pull",
+                "demo",
+                "--provider",
+                "remote",
+                "--allow",
+                "cap-add:CHOWN",
+            ])
+            .output()
+    };
+    let output = pull_once()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read(&settings_path)?, before);
+    fs::write(
+        f.checkout.join(".devcontainer.json"),
+        r#"{"image":"alpine","capAdd":["NET_ADMIN"]}"#,
+    )?;
+    let output = pull_once()?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8(output.stderr)?.contains("cap-add:NET_ADMIN"));
+    fixture_git(&f.checkout, &["restore", ".devcontainer.json"])?;
     let settings = f.fixture.0.join("sshpod/config.yaml");
     let original = fs::read_to_string(&settings)?;
     fs::write(

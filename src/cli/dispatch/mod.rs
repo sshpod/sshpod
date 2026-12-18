@@ -189,6 +189,8 @@ pub enum Invocation {
         forward_agent: Option<bool>,
         /// Record this checked-out branch after updating it.
         git_ref: Option<String>,
+        /// Runtime settings explicitly approved for this pull.
+        allow: Vec<String>,
     },
 }
 
@@ -228,12 +230,17 @@ pub fn invocation(matches: &ArgMatches) -> Result<Invocation> {
             sshd_config: args.get_one::<String>("sshd-config").cloned(),
             check: args.get_flag("check"),
         }),
-        Some(("pull", args)) if agent_override(args).is_some() || args.contains_id("git-ref") => {
+        Some(("pull", args))
+            if agent_override(args).is_some()
+                || args.contains_id("git-ref")
+                || args.contains_id("allow") =>
+        {
             Ok(Invocation::PullWithAgent {
                 workspace: required_string(args, "workspace")?,
                 provider: args.get_one::<String>("provider").cloned(),
                 forward_agent: agent_override(args),
                 git_ref: args.get_one::<String>("git-ref").cloned(),
+                allow: allow_entries(args)?,
             })
         }
         _ => handler(matches).map(Invocation::Action),
@@ -338,8 +345,12 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
         Some(("up", arguments)) => workspace_action(arguments, true),
         Some(("down", arguments)) => workspace_action(arguments, false),
         Some(("delete", args)) => delete_action(args),
-        Some(("pull", args)) if agent_override(args).is_some() || args.contains_id("git-ref") => {
-            bail!("use invocation dispatch for pull agent forwarding or ref overrides")
+        Some(("pull", args))
+            if agent_override(args).is_some()
+                || args.contains_id("git-ref")
+                || args.contains_id("allow") =>
+        {
+            bail!("use invocation dispatch for pull approval, agent forwarding or ref overrides")
         }
         Some(("pull", args)) => Ok(Action::Pull {
             workspace: required_string(args, "workspace")?,

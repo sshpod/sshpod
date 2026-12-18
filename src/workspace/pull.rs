@@ -21,6 +21,7 @@ pub(crate) fn pull(
     provider: Option<&str>,
     forward_agent: Option<bool>,
     git_ref: Option<&str>,
+    allow: &AllowList,
 ) -> Result<()> {
     validate_name(workspace, "workspace")?;
     if let Some(reference) = git_ref {
@@ -67,7 +68,7 @@ pub(crate) fn pull(
         &settings,
         store,
         &target.provider_name,
-        &AllowList::new(),
+        allow,
         ApprovalCommand::Pull,
     )?;
     let options = super::runtime::authorize_runtime(&project, &approval, &target.provider_name)?;

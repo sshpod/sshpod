@@ -40,11 +40,32 @@ pub fn execute_with_options(
     forward_agent: Option<bool>,
     git_ref: Option<&str>,
 ) -> Result<()> {
+    execute_with_allow(workspace, provider, forward_agent, git_ref, &[])
+}
+
+/// Fast-forward a workspace with explicit grants for this invocation.
+///
+/// # Errors
+///
+/// Returns an error for invalid or insufficient grants or a failed pull.
+pub fn execute_with_allow(
+    workspace: &str,
+    provider: Option<&str>,
+    forward_agent: Option<bool>,
+    git_ref: Option<&str>,
+    allow: &[String],
+) -> Result<()> {
+    anyhow::ensure!(
+        allow.is_empty() || provider.is_some(),
+        "--allow requires --provider"
+    );
+    let allow = crate::config::parse_allow(allow)?;
     workspace::pull(
         &Store::discover()?,
         workspace,
         provider,
         forward_agent,
         git_ref,
+        &allow,
     )
 }

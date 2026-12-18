@@ -110,16 +110,9 @@ impl fmt::Display for ApprovalError {
                     if index > 0 {
                         writeln!(f)?;
                     }
-                    if matches!(command, ApprovalCommand::Pull) {
-                        write!(
-                            f,
-                            "  {setting}: add \"{setting}\" to providers.{provider}.allow in {}; sshpod pull requires a provider grant.",
-                            config_path.display()
-                        )?;
-                        continue;
-                    }
                     let instruction = match command {
-                        ApprovalCommand::Create | ApprovalCommand::Pull => "use",
+                        ApprovalCommand::Create => "use",
+                        ApprovalCommand::Pull => "rerun sshpod pull with",
                         ApprovalCommand::Attach => "rerun with sshpod up ...",
                     };
                     write!(
