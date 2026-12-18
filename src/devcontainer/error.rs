@@ -366,27 +366,36 @@ fn redact_environment_argument(source: &str) -> std::borrow::Cow<'_, str> {
 // Diagnostics retain source spelling but never environment defaults, including
 // incomplete expressions that cannot be resolved.
 pub(crate) fn redact_runtime_element(source: &str) -> String {
-    let mut redacted = String::new();
+    let mut redacted = String::with_capacity(source.len());
     let mut remaining = source;
+    // One pass: text is copied up to each expression, and an environment
+    // expression is consumed whole, so no byte is examined twice.
     while let Some(start) = remaining.find("${") {
-        let (before, expression) = remaining.split_at(start);
+        let (before, expression) = remaining.split_at(start + "${".len());
         redacted.push_str(before);
-        let end = expression.find('}').unwrap_or(expression.len());
-        let body = &expression["${".len()..end];
-        if let Some((scope, (name, _))) = body
-            .split_once(':')
-            .filter(|(scope, _)| super::variables::ENVIRONMENT_SCOPES.contains(scope))
-            .and_then(|(scope, args)| args.split_once(':').map(|args| (scope, args)))
-        {
-            redacted.push_str("${");
-            redacted.push_str(scope);
-            redacted.push(':');
-            redacted.push_str(name);
-            redacted.push_str(":\u{2026}");
-        } else {
-            redacted.push_str(&expression[..end]);
+        remaining = expression;
+        let Some((scope, body)) = super::variables::ENVIRONMENT_SCOPES
+            .iter()
+            .find_map(|scope| Some((scope, expression.strip_prefix(scope)?.strip_prefix(':')?)))
+        else {
+            // An expression sshpod does not know can wrap one that carries
+            // a default: its contents are scanned like any other text.
+            continue;
+        };
+        // The default runs to the brace that closes this expression, not to
+        // the first one, which may close an expression nested in it.
+        let end = closing_brace(body);
+        let arguments = &body[..end.unwrap_or(body.len())];
+        redacted.push_str(scope);
+        redacted.push(':');
+        match arguments.split_once(':') {
+            Some((name, _)) => {
+                redacted.push_str(name);
+                redacted.push_str(":\u{2026}");
+            }
+            None => redacted.push_str(arguments),
         }
-        remaining = &expression[end..];
+        remaining = &body[arguments.len()..];
         if let Some(rest) = remaining.strip_prefix('}') {
             redacted.push('}');
             remaining = rest;
@@ -396,10 +405,102 @@ pub(crate) fn redact_runtime_element(source: &str) -> String {
     redacted
 }
 
+/// The byte offset of the brace that closes an expression whose body starts
+/// at `body`, skipping the braces of expressions nested in it.
+fn closing_brace(body: &str) -> Option<usize> {
+    let bytes = body.as_bytes();
+    let mut depth = 0_usize;
+    let mut index = 0;
+    while let Some(byte) = bytes.get(index) {
+        match byte {
+            b'$' if bytes.get(index + 1) == Some(&b'{') => {
+                depth += 1;
+                index += 1;
+            }
+            b'}' if depth == 0 => return Some(index),
+            b'}' => depth -= 1,
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DevContainerError, ValidationErrors};
+    use super::{DevContainerError, ValidationErrors, redact_runtime_element};
     use std::path::PathBuf;
+
+    #[test]
+    fn environment_defaults_stay_hidden_inside_expressions_sshpod_does_not_know() {
+        for (source, expected) in [
+            (
+                "--x=${localEnv:NAME:fixture-default}",
+                "--x=${localEnv:NAME:\u{2026}}",
+            ),
+            // The first closing brace belongs to the inner expression.
+            (
+                "--x=${unknown:${localEnv:NAME:fixture-default}}",
+                "--x=${unknown:${localEnv:NAME:\u{2026}}}",
+            ),
+            (
+                "--x=${${env:NAME:fixture-default}",
+                "--x=${${env:NAME:\u{2026}}",
+            ),
+            (
+                "--x=${a${b${containerEnv:NAME:fixture-default}}} tail",
+                "--x=${a${b${containerEnv:NAME:\u{2026}}}} tail",
+            ),
+            (
+                "--x=${unknown:${localEnv:NAME:fixture-default",
+                "--x=${unknown:${localEnv:NAME:\u{2026}",
+            ),
+            ("--x=${unknown:plain}", "--x=${unknown:plain}"),
+            ("--x=${", "--x=${"),
+            // A default ends at its own closing brace, not at the first one.
+            (
+                "--x=${localEnv:NAME:${unknown}fixture-default} tail",
+                "--x=${localEnv:NAME:\u{2026}} tail",
+            ),
+            (
+                "--x=${env:NAME:a${b:${c}}fixture-default}${env:OTHER}",
+                "--x=${env:NAME:\u{2026}}${env:OTHER}",
+            ),
+            (
+                "--x=${localEnv:${unknown}:fixture-default}",
+                "--x=${localEnv:${unknown}:\u{2026}}",
+            ),
+            (
+                "--x=${localEnv:NAME:${unknown}fixture-default",
+                "--x=${localEnv:NAME:\u{2026}",
+            ),
+            ("--x=${localEnv:NAME}", "--x=${localEnv:NAME}"),
+            (
+                "--x=${localEnv:é:fixture-default}é",
+                "--x=${localEnv:é:\u{2026}}é",
+            ),
+        ] {
+            let redacted = redact_runtime_element(source);
+            assert_eq!(redacted, expected, "{source}");
+            assert!(!redacted.contains("fixture-default"), "{source}");
+        }
+    }
+
+    #[test]
+    fn redaction_reads_a_malformed_element_once() {
+        // Each of these made an earlier scan start over at every expression.
+        for unit in ["${", "${a", "${localEnv:", "${localEnv:A:${", "${env:A:b}"] {
+            let source = unit.repeat((1 << 20) / unit.len());
+            let started = std::time::Instant::now();
+            let redacted = redact_runtime_element(&source);
+            assert!(redacted.starts_with("${"), "{unit}");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "{unit}: {:?}",
+                started.elapsed()
+            );
+        }
+    }
 
     #[test]
     fn configuration_errors_escape_and_bound_paths_without_changing_typed_paths() {

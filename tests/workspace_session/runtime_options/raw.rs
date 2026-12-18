@@ -396,3 +396,41 @@ fn check_and_up_withhold_environment_values_of_rejected_run_args() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn check_keeps_values_out_of_malformed_run_args_diagnostics() -> Result<()> {
+    for (run_args, expected) in [
+        // The brackets are missing: the whole argument is one string.
+        (
+            json!("--env=TOKEN=fixture-scalar-value"),
+            "invalid type: string, expected",
+        ),
+        // The first closing brace ends the inner expression, not the outer.
+        (
+            json!(["--shm-size=${unknown:${localEnv:FIXTURE_UNSET:fixture-nested-value}}"]),
+            "${localEnv:FIXTURE_UNSET:\u{2026}}",
+        ),
+        // A default runs to its own closing brace, past a nested expression.
+        (
+            json!(["--shm-size=${localEnv:FIXTURE_UNSET:${unknown}fixture-nested-value}"]),
+            "${localEnv:FIXTURE_UNSET:\u{2026}}",
+        ),
+    ] {
+        let f = namespace_fixture(run_args)?;
+        let output = f
+            .command("local")
+            .current_dir(f.0.join("project"))
+            .arg("check")
+            .output()?;
+        assert!(!output.status.success());
+        let text = format!(
+            "{}{}",
+            String::from_utf8(output.stdout)?,
+            String::from_utf8(output.stderr)?
+        );
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains("fixture-scalar-value"), "{text}");
+        assert!(!text.contains("fixture-nested-value"), "{text}");
+    }
+    Ok(())
+}

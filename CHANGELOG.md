@@ -22,6 +22,8 @@ may be combined or rewritten as the prototype evolves.
 - Name a string found where another type is expected by its type only in
   configuration errors. A `runArgs` or `mounts` value written without its
   brackets was repeated in full.
+- Withhold an environment default in `runArgs` diagnostics when it sits inside
+  an unrecognized `${...}` expression or itself contains one.
 - Suggest `--forward-agent` when `pull` cannot fetch from an SSH remote and no
   SSH agent was forwarded.
 - Show `Git ref: none recorded` in `status` for a workspace cloned without
