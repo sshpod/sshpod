@@ -510,7 +510,7 @@ fn path_invocation_keeps_the_version_manager_symlink() -> Result<()> {
             .env("PATH", &latest)
             .args(["ssh-config", "demo", "--provider", "local"])
             .args(extra);
-        cmd.output()
+        output_of_copied_binary(&mut cmd)
     };
     success(invocation(&[])?)?;
     let file = f.0.join(".ssh/sshpod");
@@ -528,13 +528,30 @@ fn path_invocation_keeps_the_version_manager_symlink() -> Result<()> {
     success(invocation(&[])?)?;
     assert_eq!(fs::read_to_string(&file)?, written);
 
-    success(
+    success(output_of_copied_binary(
         f.command_with("local", Command::new(next.join("sshpod")))
-            .args(["ssh-config", "demo", "--provider", "local"])
-            .output()?,
-    )?;
+            .args(["ssh-config", "demo", "--provider", "local"]),
+    )?)?;
     assert_eq!(fs::read_to_string(&file)?, written);
     Ok(())
+}
+
+/// Runs a binary this test has just copied. A parallel test that forks while
+/// the copy is being written holds its write descriptor until it executes its
+/// own program, and Linux refuses to execute a file that is open for writing.
+fn output_of_copied_binary(command: &mut Command) -> std::io::Result<Output> {
+    let mut attempts = 0;
+    loop {
+        match command.output() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 200 =>
+            {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
 }
 
 #[test]
