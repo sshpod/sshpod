@@ -62,6 +62,24 @@ enum Mode {
 }
 
 #[test]
+fn a_string_of_the_wrong_type_is_named_without_its_contents() {
+    let text = |error: Option<super::Error>| error.map(|error| error.to_string());
+    for error in [
+        text(from_str::<Vec<String>>(r#""--env=TOKEN=fixture-value""#, &options()).err()),
+        text(from_str::<Option<u8>>(r#""fixture-value""#, &options()).err()),
+        text(from_str::<Typed>(r#"{"name": ["fixture-value"]}"#, &options()).err()),
+    ] {
+        let error = error.unwrap_or_default();
+        assert!(error.starts_with("invalid type: "), "{error}");
+        assert!(!error.contains("fixture-value"), "{error}");
+    }
+    assert_eq!(
+        text(from_str::<Vec<String>>(r#""fixture-value""#, &options()).err()).as_deref(),
+        Some("invalid type: string, expected a sequence on line 1 column 1")
+    );
+}
+
+#[test]
 fn errors_name_the_line_and_column_of_the_offending_value() {
     let error = from_str::<Typed>("{\n  \"name\": 5\n}", &options()).err();
     assert_eq!(error.as_ref().map(super::Error::position), Some((2, 11)));

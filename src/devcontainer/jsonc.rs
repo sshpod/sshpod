@@ -55,6 +55,37 @@ impl de::Error for Error {
             position: None,
         }
     }
+
+    // serde repeats an unexpected value in its message. A string in the
+    // wrong place can be a whole `runArgs` or `mounts` value written without
+    // its brackets, so these two name its kind and never its contents.
+    fn invalid_type(unexpected: de::Unexpected<'_>, expected: &dyn de::Expected) -> Self {
+        Self::custom(format_args!(
+            "invalid type: {}, expected {expected}",
+            Kind(unexpected)
+        ))
+    }
+
+    fn invalid_value(unexpected: de::Unexpected<'_>, expected: &dyn de::Expected) -> Self {
+        Self::custom(format_args!(
+            "invalid value: {}, expected {expected}",
+            Kind(unexpected)
+        ))
+    }
+}
+
+/// An unexpected value as serde describes it, without the text of a string.
+struct Kind<'a>(de::Unexpected<'a>);
+
+impl fmt::Display for Kind<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            de::Unexpected::Str(_) => formatter.write_str("string"),
+            de::Unexpected::Char(_) => formatter.write_str("character"),
+            de::Unexpected::Bytes(_) => formatter.write_str("byte array"),
+            other => other.fmt(formatter),
+        }
+    }
 }
 
 impl fmt::Display for Error {

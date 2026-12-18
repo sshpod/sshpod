@@ -19,6 +19,9 @@ may be combined or rewritten as the prototype evolves.
   disabled service is reported as `skip` beside the unit warning.
 - Confirm the public keys `ssh-config --authorize-agent` and `--authorize-key`
   install, with their count and source, also when the managed entry is unchanged.
+- Name a string found where another type is expected by its type only in
+  configuration errors. A `runArgs` or `mounts` value written without its
+  brackets was repeated in full.
 - Suggest `--forward-agent` when `pull` cannot fetch from an SSH remote and no
   SSH agent was forwarded.
 - Show `Git ref: none recorded` in `status` for a workspace cloned without
