@@ -48,19 +48,7 @@ pub(super) fn run(
     folder: &str,
     session: &BTreeMap<String, Option<String>>,
     command: &[String],
-    launch: Launch,
 ) -> Result<()> {
-    if matches!(launch, Launch::Verify) {
-        return crate::podman::session(
-            target.executor,
-            target.container,
-            folder,
-            target.user,
-            &BTreeMap::new(),
-            command,
-            crate::podman::SessionIo::Binary,
-        );
-    }
     let payload = stdio(session)?;
     crate::podman::session_with_ssh_environment(
         target.executor,

@@ -472,8 +472,26 @@ fn run_session(
     if let SessionMode::OpenSshSetup(setup) = mode {
         return setup_openssh_session(executor, &container.id, user.as_deref(), setup);
     }
-    let defaults = podman::container_image_defaults(executor, container)?;
     let folder = &*session_folder(executor, container, config, source, workspace)?;
+    if matches!(
+        mode.openssh_environment(),
+        Some(super::ssh_environment::Launch::Verify)
+    ) {
+        // The verification launch passes no environment, so the image
+        // defaults and remoteEnv are not looked up for it.
+        let command = command.context("missing OpenSSH stdio command")?;
+        return podman::session(
+            executor,
+            &container.id,
+            folder,
+            user.as_deref(),
+            &BTreeMap::new(),
+            command,
+            podman::SessionIo::Binary,
+        )
+        .map(|()| None);
+    }
+    let defaults = podman::container_image_defaults(executor, container)?;
     let mut session = resolved_remote_environment(
         executor,
         &container.id,
@@ -495,10 +513,9 @@ fn run_session(
         workspace,
         setting: ProbeSetting::with_image(config, defaults.probe),
     };
-    if let Some(launch) = mode.openssh_environment() {
+    if mode.openssh_environment().is_some() {
         let command = command.context("missing OpenSSH stdio command")?;
-        return super::ssh_environment::run(&probe, folder, &session, command, launch)
-            .map(|()| None);
+        return super::ssh_environment::run(&probe, folder, &session, command).map(|()| None);
     }
     let generation = target.agent.generation(executor, container)?;
     let mut env = session_environment(&probe, user_environment, &session, mode, command.is_some())?;
