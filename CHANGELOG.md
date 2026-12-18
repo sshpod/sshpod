@@ -21,6 +21,8 @@ may be combined or rewritten as the prototype evolves.
   install, with their count and source, also when the managed entry is unchanged.
 - Suggest `--forward-agent` when `pull` cannot fetch from an SSH remote and no
   SSH agent was forwarded.
+- Show `Git ref: none recorded` in `status` for a workspace cloned without
+  `--ref`, instead of omitting the line. `pull --ref BRANCH` records one.
 - Warn when an OpenSSH stdio session stages its `remoteEnv` values on the
   container's disk because `/dev/shm` is not writable and `/tmp` is not a tmpfs.
 

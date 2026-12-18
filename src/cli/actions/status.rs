@@ -50,6 +50,10 @@ pub fn execute_with_health(
     print_status(workspace, &status, secrets, true)
 }
 
+/// Shown for a managed checkout that was cloned without `--ref`.
+const NO_RECORDED_REF: &str =
+    "none recorded (sshpod pull --ref BRANCH records the checked-out branch)";
+
 fn print_status(workspace: &str, status: &Status, secrets: bool, health: bool) -> Result<()> {
     let mut additional = status
         .secret_mappings
@@ -321,6 +325,9 @@ fn status_rows<'a>(
             .git_checkout_ref
             .as_deref()
             .or(status.git_ref.as_deref())
+            // A clone made without --ref follows whatever branch is checked
+            // out. Say so: the ref warnings below never apply to it.
+            .or(status.git_branch.as_deref().map(|_| NO_RECORDED_REF))
             .map(|value| ("Git ref", value)),
     )
     .chain(

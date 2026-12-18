@@ -493,3 +493,54 @@ fn a_failed_ssh_fetch_without_an_agent_suggests_forwarding_one() -> Result<()> {
     assert_eq!(f.head()?, head);
     Ok(())
 }
+
+#[test]
+fn status_says_when_a_clone_has_no_recorded_ref() -> Result<()> {
+    let f = PullFixture::new()?;
+    let status = |format: &str| -> Result<String> {
+        let report = f
+            .fixture
+            .command("remote")
+            .args(["status", "demo", "--provider", "remote", "--output", format])
+            .output()?;
+        ensure!(
+            report.status.success(),
+            "{}",
+            String::from_utf8_lossy(&report.stderr)
+        );
+        Ok(String::from_utf8(report.stdout)?)
+    };
+    // Cloned without --ref: neither the checkout nor the binding names one.
+    let text = status("text")?;
+    assert!(
+        text.contains(
+            "Git ref: none recorded (sshpod pull --ref BRANCH records the checked-out branch)"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("Git branch: main"), "{text}");
+    assert!(!text.contains("Origin ref"), "{text}");
+    assert!(!text.contains("Git warning"), "{text}");
+    let report: serde_json::Value = serde_json::from_str(&status("json")?)?;
+    assert_eq!(report.get("git_ref"), Some(&json!(null)));
+    assert_eq!(report.get("git_checkout_ref"), Some(&json!(null)));
+    assert_eq!(report.get("git_branch"), Some(&json!("main")));
+    assert_eq!(report.get("git_warnings"), Some(&json!([])));
+
+    // Recording the branch replaces the notice with the ref itself.
+    let pull = f
+        .fixture
+        .command("remote")
+        .env("CHECKOUT", &f.checkout)
+        .args(["pull", "demo", "--provider", "remote", "--ref", "main"])
+        .output()?;
+    ensure!(
+        pull.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pull.stderr)
+    );
+    let text = status("text")?;
+    assert!(text.contains("Git ref: main"), "{text}");
+    assert!(!text.contains("none recorded"), "{text}");
+    Ok(())
+}

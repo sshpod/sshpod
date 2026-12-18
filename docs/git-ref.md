@@ -78,7 +78,17 @@ checkout's verified record without switching Git branches or cloning, even
 when the workspace container is stopped or absent.
 
 `sshpod status` reports the recorded ref and the current branch separately.
-It uses the provider's credentials for a bounded, noninteractive lookup of
+A workspace cloned from a URL without `--ref` records no ref: it follows
+whatever branch is checked out, and a later clone would use the origin's
+default branch again. Status then shows `Git ref: none recorded` beside the
+current branch, with no `Origin ref` line, and the ref warnings do not apply.
+sshpod does not record the default branch on its own, because that would turn
+"follow the default" into a pin the user never asked for and warn whenever
+they switch branches. Run `sshpod pull demo --provider vm --ref main` to
+record the checked-out branch when you want it compared with the origin. In
+JSON, `git_ref` and `git_checkout_ref` are null for such a workspace.
+
+For a recorded ref, status uses the provider's credentials for a bounded, noninteractive lookup of
 named refs on the configured origin. New checkouts and `pull --ref` record the
 selected ref namespace, so a tag cannot mask a deleted branch. Older
 checkouts infer the branch from a surviving local or tracking ref when
