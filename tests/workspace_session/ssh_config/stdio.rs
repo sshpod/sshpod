@@ -114,7 +114,8 @@ fn stdio_delivers_resolved_remote_environment_without_shell_expansion() -> Resul
         &f.0.join("sshd"),
         r#"#!/bin/sh
 if [ "$1" = -T ]; then
-    [ -z "${LEGACY_PARSER:-}" ] || exit 1
+    [ -z "${BROKEN_SSHD:-}" ] || exit 255
+    [ -z "${LEGACY_PARSER:-}" ] || { printf '%s\n' 'setenv SSHPOD_SSHD_TEST=a\"b'; exit 0; }
     printf '%s\n' 'setenv SSHPOD_SSHD_TEST=a"b'
     exit 0
 fi
@@ -154,7 +155,18 @@ printf '%s\0' "$@"
             .env("LEGACY_PARSER", "1")
             .output()?;
         assert!(!failure.status.success());
-        assert!(String::from_utf8(failure.stderr)?.contains("OpenSSH 8.7 or newer"));
+        assert!(
+            String::from_utf8(failure.stderr)?
+                .contains("Escaped remoteEnv values require OpenSSH 8.7 or newer")
+        );
+        // An sshd that cannot run its own test mode is not an old parser.
+        let failure = command(&f, provider, "ssh-proxy")
+            .env("BROKEN_SSHD", "1")
+            .output()?;
+        assert!(!failure.status.success());
+        assert!(String::from_utf8(failure.stderr)?.contains(
+            "Cannot check how the workspace sshd reads escaped remoteEnv values: sshd -T failed"
+        ));
     }
     Ok(())
 }

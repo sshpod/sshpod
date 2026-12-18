@@ -121,8 +121,11 @@ if [ -n "$overlay" ]; then
     # Check the parser with a fixed value so diagnostics never disclose remoteEnv.
     case $overlay in
         *\\*)
-            "$sshd" -T -f /dev/null -o "HostKey=$key" -o 'SetEnv="SSHPOD_SSHD_TEST=a\"b"' 2>/dev/null |
-                grep -Fqx 'setenv SSHPOD_SSHD_TEST=a"b' ||
+            # A failed test run is not a parser result: sshd may be unable to
+            # start at all, as without its privilege separation directory.
+            parsed=$("$sshd" -T -f /dev/null -o "HostKey=$key" -o 'SetEnv="SSHPOD_SSHD_TEST=a\"b"' 2>/dev/null) ||
+                fail 'Cannot check how the workspace sshd reads escaped remoteEnv values: sshd -T failed. Run it in the workspace to see why; escaped values also need OpenSSH 8.7 or newer for stdio'
+            printf '%s\n' "$parsed" | grep -Fqx 'setenv SSHPOD_SSHD_TEST=a"b' ||
                 fail 'Escaped remoteEnv values require OpenSSH 8.7 or newer for stdio'
             ;;
     esac
