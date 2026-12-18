@@ -72,8 +72,14 @@ use the environment configured by their server administrator. The embedded
 `remoteEnv` through its process environment.
 
 The generated stdio server stages single-line assignments over a separate
-private stream and removes the configuration when the session closes. It
-keeps using the workspace's resolved `HOME`, `XDG_STATE_HOME`, and `PATH` to
+private stream and removes the configuration when the session closes.
+An SSH provider may open a second connection for staging. Use key-based
+authentication or connection sharing to avoid a second password prompt.
+The temporary directory is private. If shared memory is unavailable and
+the container is killed during a session, the fallback under `/tmp` may
+survive until the container is rebuilt.
+
+The launcher uses the workspace's resolved `HOME`, `XDG_STATE_HOME`, and `PATH` to
 start the server, so an existing host-key volume remains in use. The encoded
 environment is bounded to 120 KiB. Quote or backslash escapes require the
 OpenSSH 8.7+ parser. Because OpenSSH splits configuration files at literal
