@@ -163,6 +163,13 @@ impl<'a> SessionMode<'a> {
         )
     }
 
+    const fn verifies_openssh(self) -> bool {
+        matches!(
+            self.openssh_environment(),
+            Some(super::ssh_environment::Launch::Verify)
+        )
+    }
+
     const fn openssh_environment(self) -> Option<super::ssh_environment::Launch> {
         use super::ssh_environment::Launch;
         match self {
@@ -473,23 +480,8 @@ fn run_session(
         return setup_openssh_session(executor, &container.id, user.as_deref(), setup);
     }
     let folder = &*session_folder(executor, container, config, source, workspace)?;
-    if matches!(
-        mode.openssh_environment(),
-        Some(super::ssh_environment::Launch::Verify)
-    ) {
-        // The verification launch passes no environment, so the image
-        // defaults and remoteEnv are not looked up for it.
-        let command = command.context("missing OpenSSH stdio command")?;
-        return podman::session(
-            executor,
-            &container.id,
-            folder,
-            user.as_deref(),
-            &BTreeMap::new(),
-            command,
-            podman::SessionIo::Binary,
-        )
-        .map(|()| None);
+    if mode.verifies_openssh() {
+        return verify_openssh(executor, &container.id, folder, user.as_deref(), command);
     }
     let defaults = podman::container_image_defaults(executor, container)?;
     let mut session = resolved_remote_environment(
@@ -527,9 +519,7 @@ fn run_session(
             folder,
             release: companion_config,
         };
-        return session
-            .execute(command, mode.monitor_options(), env)
-            .map(|()| None);
+        return companion(&session, mode.monitor_options(), command, env);
     }
     podman::warn_exposed(podman::assigned_environment(&env));
     let shell: Vec<String>;
@@ -565,6 +555,41 @@ fn run_session(
         &env,
         command,
         mode.io(),
+    )
+    .map(|()| None)
+}
+
+fn companion(
+    session: &CompanionSession<'_>,
+    monitor: Option<&crate::companion::telemetry::monitor::Options>,
+    command: Option<&[String]>,
+    env: BTreeMap<String, Option<String>>,
+) -> Result<Option<String>> {
+    match monitor {
+        Some(options) => session.monitor(options, env),
+        None => session.run(command.context("missing sshpod-agent command")?, env),
+    }
+    .map(|()| None)
+}
+
+/// The verification launch passes no environment, so the image defaults and
+/// remoteEnv are not looked up for it.
+fn verify_openssh(
+    executor: &Executor,
+    container: &str,
+    folder: &str,
+    user: Option<&str>,
+    command: Option<&[String]>,
+) -> Result<Option<String>> {
+    let command = command.context("missing OpenSSH stdio command")?;
+    podman::session(
+        executor,
+        container,
+        folder,
+        user,
+        &BTreeMap::new(),
+        command,
+        podman::SessionIo::Binary,
     )
     .map(|()| None)
 }

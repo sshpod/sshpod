@@ -43,19 +43,11 @@ impl CompanionSession<'_> {
         )?)
     }
 
-    pub(super) fn execute(
+    pub(super) fn run(
         &self,
-        command: Option<&[String]>,
-        monitor: Option<&telemetry::monitor::Options>,
-        env: BTreeMap<String, Option<String>>,
+        command: &[String],
+        mut env: BTreeMap<String, Option<String>>,
     ) -> Result<()> {
-        match monitor {
-            Some(options) => self.monitor(options, env),
-            None => self.run(command.context("missing sshpod-agent command")?, env),
-        }
-    }
-
-    fn run(&self, command: &[String], mut env: BTreeMap<String, Option<String>>) -> Result<()> {
         env.insert(WORKSPACE_FOLDER.into(), Some(self.folder.to_owned()));
         podman::warn_exposed(podman::assigned_environment(&env));
         let staged = self.stage()?;
@@ -73,7 +65,7 @@ impl CompanionSession<'_> {
         self.cleanup_on_failure(&staged, result)
     }
 
-    fn monitor(
+    pub(super) fn monitor(
         &self,
         options: &crate::companion::telemetry::monitor::Options,
         mut env: BTreeMap<String, Option<String>>,
