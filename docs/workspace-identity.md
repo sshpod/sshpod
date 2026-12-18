@@ -13,7 +13,15 @@ permissions on a host directory. The tmpfs covers image content under
 path disables the automatic mount.
 
 Worktrees created directly in the tmpfs are temporary. They disappear when
-the container stops, including during a rebuild. For persistent worktrees,
+the container stops, including during a rebuild. Commit or copy changes you
+want to keep before stopping the container. Git keeps linked-worktree
+registrations in the main checkout, so a missing temporary worktree can still
+reserve its branch. Use `git worktree list` to inspect the registrations and
+`git worktree prune --dry-run --expire now` to preview which entries Git will
+remove. Run `git worktree prune --expire now` only after confirming that each
+listed entry is obsolete. Reattach any persistent volume before pruning.
+
+For persistent worktrees,
 mount a dedicated named volume under `/workspaces` and create worktrees in it.
 For example, when the container and session run as the same non-root user:
 

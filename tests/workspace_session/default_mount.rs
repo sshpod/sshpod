@@ -62,6 +62,10 @@ fn only_the_lone_conventional_checkout_gets_a_writable_worktree_parent() -> Resu
                 Some("type=volume,source=fixture-data,destination=/workspaces//./extra"),
                 false,
             ),
+            (
+                Some("type=volume,source=fixture-worktrees,target=/workspaces/branches,U=true"),
+                false,
+            ),
         ] {
             let f = mount_fixture()?;
             fs::write(

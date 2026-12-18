@@ -17,7 +17,8 @@ may be combined or rewritten as the prototype evolves.
   tag. Adopt the current branch with `pull --ref BRANCH` or reconcile a stale
   binding with `up --ref REF` when the checkout already records that ref.
 - Allow sibling worktrees under `/workspaces` for standalone containers
-  with one checkout mounted directly there.
+  with one checkout mounted directly there. Direct siblings are temporary.
+  Use a dedicated named volume for worktrees that need to survive a rebuild.
 - Add `provider show` with SSH settings, workspace state, JSON, and optional
   readiness checks. Include `ssh_args` in the provider list JSON.
 
