@@ -50,7 +50,10 @@ pub(in crate::provider) fn run(
             Ok(_) => (),
             Err(error) => return Err(error).context("poll provider telemetry"),
         }
-        let count = stdout.read(&mut chunk).context("read provider telemetry")?;
+        let count = match stdout.read(&mut chunk) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result.context("read provider telemetry")?,
+        };
         if count == 0 {
             break;
         }
@@ -85,5 +88,56 @@ pub(in crate::provider) fn run(
             "provider telemetry did not finish"
         );
         thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collects_samples_across_reads_and_checks_the_exit_status() -> Result<()> {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "printf first; sleep 0.05; printf '\\nsecond\\n'; exit 7",
+        ]);
+        let mut samples = Vec::new();
+        let status = run(
+            command,
+            ProcessGroup::Isolated,
+            Duration::from_secs(2),
+            16,
+            |sample| {
+                samples.push(sample.to_owned());
+                Ok(())
+            },
+        )?;
+        assert_eq!(samples, [b"first\n".as_slice(), b"second\n".as_slice()]);
+        assert_eq!(status.code(), Some(7));
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_oversize_and_partial_samples_and_idle_commands() {
+        for (script, diagnostic) in [
+            ("printf 'too-long\\n'", "exceeds its size limit"),
+            ("printf bad", "incomplete provider telemetry"),
+            ("exec sleep 10", "provider telemetry timed out"),
+        ] {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            let result = run(
+                command,
+                ProcessGroup::Isolated,
+                Duration::from_millis(200),
+                4,
+                |_| Ok(()),
+            );
+            assert!(
+                result.is_err_and(|error| error.to_string().contains(diagnostic)),
+                "{script}"
+            );
+        }
     }
 }
