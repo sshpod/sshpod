@@ -306,6 +306,15 @@ parents under trusted control. Authorization works on local and SSH
 providers. Add `--check` to verify the server before installation and use
 BatchMode for the provider.
 
+After a successful installation sshpod confirms how many distinct keys it
+sent and where they came from, for example
+`Authorized 2 public keys from the local SSH agent for workspace "demo" on provider "vm"`.
+The line appears even when the managed entry itself is unchanged and reported
+as `Kept`, such as after a rebuild. Keys the workspace already had are counted
+too: the line states what is authorized now, and never prints key material.
+With `--stdout` it goes to standard error, so standard output holds only the
+entry.
+
 When a managed entry uses the default stdio server or `--sshpod-agent`,
 `up` after creating a container and `rebuild` check the session user's key
 file and print a reauthorization command when it is empty or missing. Keys

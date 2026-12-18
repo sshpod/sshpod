@@ -25,7 +25,34 @@ pub(super) enum KeyPolicy {
     Companion,
 }
 
-pub(super) fn collect(agent: bool, files: &[PathBuf], policy: KeyPolicy) -> Result<String> {
+/// Validated public keys for the installer, and how many distinct keys each
+/// source contributed. A key in both is counted for the files.
+pub(super) struct Collected {
+    pub(super) payload: String,
+    files: usize,
+    agent: usize,
+}
+
+impl Collected {
+    /// What was sent for authorization: counts and sources, never key material.
+    pub(super) fn summary(&self) -> String {
+        let total = self.files + self.agent;
+        let keys = if total == 1 {
+            "public key"
+        } else {
+            "public keys"
+        };
+        match (self.files, self.agent) {
+            (_, 0) => format!("{total} {keys} from --authorize-key"),
+            (0, _) => format!("{total} {keys} from the local SSH agent"),
+            (files, agent) => format!(
+                "{total} {keys} ({files} from --authorize-key, {agent} from the local SSH agent)"
+            ),
+        }
+    }
+}
+
+pub(super) fn collect(agent: bool, files: &[PathBuf], policy: KeyPolicy) -> Result<Collected> {
     ensure!(
         files.len() <= KEY_LIMIT,
         "pass at most {KEY_LIMIT} --authorize-key files"
@@ -44,6 +71,7 @@ pub(super) fn collect(agent: bool, files: &[PathBuf], policy: KeyPolicy) -> Resu
         let bytes = read_file(path).with_context(source)?;
         keys.add(&bytes).with_context(source)?;
     }
+    let from_files = keys.identities.len();
     if agent {
         keys.add(&agent_keys()?)
             .context("validate public keys from the local SSH agent")?;
@@ -54,7 +82,11 @@ pub(super) fn collect(agent: bool, files: &[PathBuf], policy: KeyPolicy) -> Resu
     );
     // The installer commits only after this empty terminator arrives.
     keys.payload.push('\n');
-    Ok(keys.payload)
+    Ok(Collected {
+        files: from_files,
+        agent: keys.identities.len() - from_files,
+        payload: keys.payload,
+    })
 }
 
 fn read_file(path: &Path) -> Result<Vec<u8>> {
@@ -225,6 +257,25 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
+
+    #[test]
+    fn summary_names_counts_and_sources_only() {
+        let summary = |files, agent| {
+            Collected {
+                payload: "ssh-ed25519 AAAAAAAAAAAAAAAA\n\n".into(),
+                files,
+                agent,
+            }
+            .summary()
+        };
+        assert_eq!(summary(0, 1), "1 public key from the local SSH agent");
+        assert_eq!(summary(2, 0), "2 public keys from --authorize-key");
+        assert_eq!(
+            summary(1, 2),
+            "3 public keys (1 from --authorize-key, 2 from the local SSH agent)"
+        );
+        assert!(!summary(1, 2).contains("AAAA"));
+    }
 
     #[test]
     fn companion_accepts_its_five_key_types_and_rejects_security_keys() -> Result<()> {

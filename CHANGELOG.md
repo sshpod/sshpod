@@ -17,6 +17,8 @@ may be combined or rewritten as the prototype evolves.
 - Stop `doctor` from advising to enable `podman-restart.service` when the
   installed unit starts only `always` containers, as before Podman 5.8.0. The
   disabled service is reported as `skip` beside the unit warning.
+- Confirm the public keys `ssh-config --authorize-agent` and `--authorize-key`
+  install, with their count and source, also when the managed entry is unchanged.
 
 ## [0.8.2] - 2026-12-18
 

@@ -150,7 +150,7 @@ pub(super) fn write(
     let user = options
         .user
         .or_else(|| existing.as_ref().and_then(|entry| entry.user.as_deref()));
-    let detected = prepare_entry(
+    let prepared = prepare_entry(
         &store,
         workspace,
         &selected,
@@ -158,6 +158,7 @@ pub(super) fn write(
         effective_transport,
         user.is_none(),
     )?;
+    let detected = prepared.user;
     let (entry, option_updates) = if let Some(existing) = &existing {
         existing.update(
             executable,
@@ -194,6 +195,11 @@ pub(super) fn write(
         },
     )?;
     let mut out = io::stdout().lock();
+    // An unchanged entry is otherwise all this command reports, although
+    // the workspace's authorized_keys may just have been repopulated.
+    if let Some(authorized) = &prepared.authorized {
+        writeln!(out, "{authorized}")?;
+    }
     if let Some((previous, _)) = previous {
         writeln!(
             out,

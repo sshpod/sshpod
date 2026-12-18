@@ -342,7 +342,10 @@ fn execute_native(
     execute_entry(workspace, provider, options, destination, transport)
 }
 
-fn entry_keys(options: &AuthorizationOptions<'_>, transport: &Transport) -> Result<Option<String>> {
+fn entry_keys(
+    options: &AuthorizationOptions<'_>,
+    transport: &Transport,
+) -> Result<Option<ssh_authorize::Collected>> {
     if !options.agent && options.files.is_empty() {
         return Ok(None);
     }
@@ -379,7 +382,7 @@ fn execute_entry(
     let provider = workspace::configured_connection_provider(&config, workspace, provider)?;
     let executable = executable::path()?;
     let path = executable::text(&executable)?;
-    let detected = prepare_entry(
+    let prepared = prepare_entry(
         &store,
         workspace,
         &provider,
@@ -387,6 +390,11 @@ fn execute_entry(
         &transport,
         options.user.is_none(),
     )?;
+    // Standard output carries only the entry.
+    if let Some(authorized) = &prepared.authorized {
+        progress::emit(Level::Info, format_args!("{authorized}"));
+    }
+    let detected = prepared.user;
     let alias = host_alias(workspace, &provider);
     let entry = render_entry(
         &alias,
@@ -401,6 +409,14 @@ fn execute_entry(
     Ok(())
 }
 
+/// What preparing an entry established in the workspace.
+struct Prepared {
+    /// The detected login user, when detection was requested.
+    user: Option<String>,
+    /// A confirmation of the public keys installed, without key material.
+    authorized: Option<String>,
+}
+
 fn prepare_entry(
     store: &Store,
     workspace: &str,
@@ -408,7 +424,7 @@ fn prepare_entry(
     options: &AuthorizationOptions<'_>,
     transport: &Transport,
     detect_user: bool,
-) -> Result<Option<String>> {
+) -> Result<Prepared> {
     let user = options.user;
     let check = options.check;
     let keys = entry_keys(options, transport)?;
@@ -434,7 +450,9 @@ fn prepare_entry(
                 detect_user,
                 verify_keys,
                 expected_user: user,
-                authorization: keys.as_ref().map(|keys| (AUTHORIZE, keys.as_bytes())),
+                authorization: keys
+                    .as_ref()
+                    .map(|keys| (AUTHORIZE, keys.payload.as_bytes())),
             },
         );
         if keys.is_some() {
@@ -460,7 +478,15 @@ fn prepare_entry(
     {
         check_banner(executable, workspace, provider, transport, false)?;
     }
-    Ok(detected)
+    Ok(Prepared {
+        user: detected,
+        authorized: keys.map(|keys| {
+            format!(
+                "Authorized {} for workspace {workspace:?} on provider {provider:?}",
+                keys.summary()
+            )
+        }),
+    })
 }
 
 fn render_entry(

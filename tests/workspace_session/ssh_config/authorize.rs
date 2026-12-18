@@ -547,3 +547,80 @@ fn check_adds_a_detected_login_when_the_recorded_user_is_unset() -> Result<()> {
     assert!(fs::read_to_string(path)?.contains("  User developer\n"));
     Ok(())
 }
+
+#[test]
+fn reports_authorized_keys_without_key_material_even_when_the_entry_is_kept() -> Result<()> {
+    let f = fixture()?;
+    script(
+        &f.0.join("ssh-add"),
+        &format!("#!/bin/sh\nprintf '%s\\n' '{FIRST} agent' '{THIRD} agent'\n"),
+    )?;
+    let pubfile = f.0.join("extra.pub");
+    fs::write(&pubfile, format!("{SECOND} file\n{FIRST} again\n"))?;
+    let keys = f.0.join(".ssh/authorized_keys");
+    let managed = |extra: &[&std::ffi::OsStr]| -> Result<(String, String)> {
+        let output = f
+            .command("local")
+            .args(["ssh-config", "demo", "--provider", "local"])
+            .args(["--forward-agent", "--authorize-agent", "--check"])
+            .args(extra)
+            .env_remove("XDG_STATE_HOME")
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok((
+            String::from_utf8(output.stdout)?,
+            String::from_utf8(output.stderr)?,
+        ))
+    };
+    let from_agent = "Authorized 2 public keys from the local SSH agent for workspace \"demo\" on provider \"local\"\n";
+    let (stdout, _) = managed(&[])?;
+    let file = f.0.join(".ssh/sshpod");
+    assert_eq!(
+        stdout,
+        format!(
+            "{from_agent}Wrote OpenSSH host \"demo.local.sshpod\" to {}\n",
+            file.display()
+        )
+    );
+
+    // A rebuilt container has lost the keys while the entry is unchanged.
+    fs::remove_file(&keys)?;
+    let (stdout, stderr) = managed(&[])?;
+    assert_eq!(
+        stdout,
+        format!(
+            "{from_agent}Kept OpenSSH host \"demo.local.sshpod\" to {}\n",
+            file.display()
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(&keys)?,
+        format!("{FIRST} agent\n{THIRD} agent\n")
+    );
+
+    let (both, both_errors) = managed(&["--authorize-key".as_ref(), pubfile.as_os_str()])?;
+    assert!(
+        both.starts_with(
+            "Authorized 3 public keys (2 from --authorize-key, 1 from the local SSH agent) for workspace"
+        ),
+        "{both}"
+    );
+    for text in [&stdout, &stderr, &both, &both_errors] {
+        for key in ["AAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBB", "CCCCCCCCCCCCCCCC"] {
+            assert!(!text.contains(key), "{text}");
+        }
+    }
+
+    // A printed entry keeps standard output for the entry alone.
+    let output = config(&f, "local")
+        .args(["--check", "--authorize-agent"])
+        .output()?;
+    let report = String::from_utf8(output.stderr.clone())?;
+    assert!(report.contains(from_agent.trim_end()), "{report}");
+    assert!(!entry(output, "local", Some("developer"))?.contains("Authorized"));
+    Ok(())
+}
