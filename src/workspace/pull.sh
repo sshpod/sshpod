@@ -22,8 +22,11 @@ command -v git >/dev/null || die 'Install Git in the workspace image to use sshp
 
 umask 077
 lock=.git/sshpod-pull.lock
-mkdir "$lock" 2>/dev/null ||
-    die 'Cannot lock the checkout for sshpod pull. Check permissions and whether another pull is active.'
+if ! mkdir "$lock" 2>/dev/null; then
+    [ -d "$lock" ] ||
+        die 'Cannot lock the checkout for sshpod pull: .git/sshpod-pull.lock could not be created. Check the permissions of the .git directory in the checkout.'
+    die 'Cannot lock the checkout for sshpod pull. Another pull may be active. If none is, an interrupted pull left the empty directory .git/sshpod-pull.lock in the checkout: remove it and pull again.'
+fi
 private_ref=
 cleanup() {
     if [ -n "$private_ref" ]; then
@@ -38,6 +41,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+# dash skips the EXIT trap when an untrapped signal ends it. PIPE arrives when
+# the client is gone and a message cannot be written.
+trap 'exit 141' PIPE
 
 origin_matches() {
     # Preserve trailing newlines so empty or duplicate values cannot match.

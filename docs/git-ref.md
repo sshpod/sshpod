@@ -111,8 +111,8 @@ If the branch is detached or has diverged, use Git in the workspace to choose
 how to proceed. If another process is writing to the checkout, wait for it to
 finish before pulling. The command checks for changes again after fetching,
 and Git checks for paths it would overwrite during the update. If a forced
-termination leaves `.git/sshpod-pull.lock` behind, confirm that no pull is
-active before removing the empty lock directory.
+termination leaves `.git/sshpod-pull.lock` behind, the next pull says so:
+confirm that no pull is active before removing the empty lock directory.
 
 Pull uses the same bounded, verified configuration reader and recorded session
 identity as attachment. It checks runtime settings and recorded Feature requests

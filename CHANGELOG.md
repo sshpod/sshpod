@@ -20,6 +20,8 @@ may be combined or rewritten as the prototype evolves.
   session checks escaped `remoteEnv` values, instead of asking for OpenSSH 8.7.
 - Accept a `podman-restart.service` that names Podman by the path its symbolic
   link resolves to, such as `/usr/bin/podman` for `/bin/podman`, in `doctor`.
+- Name the lock directory to remove when `pull` finds a lock an interrupted
+  pull left behind, and release the lock when the client disconnects mid-pull.
 - Withhold the value of a rejected `--env`, `-e`, or `--env-merge` `runArgs`
   entry in `check`, `up`, and `rebuild` diagnostics. The variable name remains.
 - Stop `doctor` from advising to enable `podman-restart.service` when the

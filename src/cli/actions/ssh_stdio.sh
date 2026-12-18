@@ -61,7 +61,7 @@ else
             fail 'Install ssh-keygen in the workspace image to generate an OpenSSH --stdio host key'
         tmp=$(mktemp -d "$state_dir/.hostkey.XXXXXXXX") || fail 'Cannot create a temporary host-key directory'
         trap 'rm -rf -- "$tmp"' EXIT
-        trap 'exit 1' HUP INT TERM
+        trap 'exit 1' HUP INT TERM PIPE
         ssh-keygen -q -t ed25519 -N "" -f "$tmp/key" </dev/null >&2 ||
             fail 'Cannot generate the OpenSSH --stdio host key'
         chmod 600 "$tmp/key" || fail 'Cannot secure the OpenSSH --stdio host key'
@@ -72,7 +72,7 @@ else
             fail 'Cannot publish the OpenSSH --stdio host key'
         fi
         rm -rf -- "$tmp" || fail 'Cannot clean up the temporary host-key directory'
-        trap - EXIT HUP INT TERM
+        trap - EXIT HUP INT TERM PIPE
     fi
     refuse_symlinks
 fi

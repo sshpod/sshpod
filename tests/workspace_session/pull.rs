@@ -550,3 +550,79 @@ fn status_says_when_a_clone_has_no_recorded_ref() -> Result<()> {
     assert!(!text.contains("none recorded"), "{text}");
     Ok(())
 }
+
+#[test]
+fn a_pull_whose_client_is_gone_releases_its_lock() -> Result<()> {
+    use std::{
+        os::unix::fs::PermissionsExt as _,
+        process::{Command, Stdio},
+    };
+
+    let f = Fixture::new()?;
+    let checkout = f.0.join("lock checkout");
+    fs::create_dir(&checkout)?;
+    fixture_git(&checkout, &["init", "-q"])?;
+    let checkout = fs::canonicalize(checkout)?;
+    // Nobody reads the diagnostics: the script meets a closed pipe when it
+    // reports that the checkout has no matching origin, after taking the lock.
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let status = Command::new("/bin/sh")
+        .args([
+            "-c",
+            include_str!("../../src/workspace/pull.sh"),
+            "sshpod-pull",
+        ])
+        .arg(&checkout)
+        .arg("https://git.example.invalid/fixture.git")
+        .current_dir(&checkout)
+        .stdout(Stdio::null())
+        .stderr(writer)
+        .status()?;
+    assert!(!status.success());
+    assert!(!checkout.join(".git/sshpod-pull.lock").exists());
+
+    // A lock that did stay behind is named, so it can be removed.
+    fs::create_dir(checkout.join(".git/sshpod-pull.lock"))?;
+    let output = Command::new("/bin/sh")
+        .args([
+            "-c",
+            include_str!("../../src/workspace/pull.sh"),
+            "sshpod-pull",
+        ])
+        .arg(&checkout)
+        .arg("https://git.example.invalid/fixture.git")
+        .current_dir(&checkout)
+        .output()?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(
+        stderr.contains("left the empty directory .git/sshpod-pull.lock in the checkout"),
+        "{stderr}"
+    );
+
+    // Without a lock to remove, the advice is about what stopped its creation.
+    fs::remove_dir(checkout.join(".git/sshpod-pull.lock"))?;
+    let metadata = checkout.join(".git");
+    fs::set_permissions(&metadata, fs::Permissions::from_mode(0o500))?;
+    let output = Command::new("/bin/sh")
+        .args([
+            "-c",
+            include_str!("../../src/workspace/pull.sh"),
+            "sshpod-pull",
+        ])
+        .arg(&checkout)
+        .arg("https://git.example.invalid/fixture.git")
+        .current_dir(&checkout)
+        .output();
+    fs::set_permissions(&metadata, fs::Permissions::from_mode(0o700))?;
+    let output = output?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(
+        stderr.contains("could not be created. Check the permissions of the .git directory"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("remove it"), "{stderr}");
+    Ok(())
+}
