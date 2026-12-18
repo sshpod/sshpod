@@ -20,6 +20,12 @@ impl RestartPolicy {
     pub(crate) const fn disabled(self) -> bool {
         matches!(self, Self::No)
     }
+
+    /// The policy as stored and fingerprinted: the default is left out, so
+    /// configurations and containers from before the setting stay unchanged.
+    pub(crate) fn recorded(self) -> Option<Self> {
+        (!self.disabled()).then_some(self)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -126,7 +132,7 @@ impl From<ProviderConfig> for StoredProvider {
         match value.transport {
             Provider::Local { podman } => Self::Local {
                 forward_agent: value.forward_agent,
-                restart: (!value.restart.disabled()).then_some(value.restart),
+                restart: value.restart.recorded(),
                 podman,
                 allow: value.allow,
             },
@@ -136,7 +142,7 @@ impl From<ProviderConfig> for StoredProvider {
                 ssh_args,
             } => Self::Ssh {
                 forward_agent: value.forward_agent,
-                restart: (!value.restart.disabled()).then_some(value.restart),
+                restart: value.restart.recorded(),
                 host,
                 podman,
                 ssh_args,

@@ -482,7 +482,7 @@ impl<'a> CreationPlan<'a> {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
-            restart: (!self.restart.disabled()).then_some(self.restart),
+            restart: self.restart.recorded(),
         })?)
     }
 
