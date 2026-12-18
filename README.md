@@ -878,6 +878,15 @@ one only when `~/.local/share/sshpod/workspaces` on the provider is not writable
 by group or others; sshpod creates it that way, and `chmod go-w` fixes an older one.
 See [checkout ownership and recovery](docs/workspace-identity.md#checkout-ownership-and-recovery).
 
+### Sibling worktrees
+
+A new standalone container whose checkout is mounted at `/workspaces/<name>`
+gets a writable tmpfs at `/workspaces`, limited to 1 GiB, so
+`git worktree add ../branch` works for the session user. The tmpfs lasts as
+long as the container. Mount a named volume under `/workspaces` for worktrees
+that must persist. See
+[sibling worktrees](docs/workspace-identity.md#sibling-worktrees).
+
 ### Session secrets
 
 To deliver a client file before container hooks, save a mapping on a trusted

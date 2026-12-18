@@ -126,6 +126,10 @@ sshpod status demo --secrets --output json
 sshpod secret rm demo --to /run/secrets/app
 ```
 
+Both commands confirm what they did on standard output, without file names or
+contents: `Published 2 files to "/run/secrets/app" on workspace "demo"` and
+`Removed the managed files at "/run/secrets/app" on workspace "demo"`.
+
 - **Put** publishes `config` and `token` as files in `/run/secrets/app`.
   Supply 1–64 regular files, up to 1 MiB combined. Empty and binary files are
   valid. Use relative or absolute client paths without parent traversal or
