@@ -40,6 +40,23 @@ sshpod doctor --output json | jq -r '.podman_version'
   For running containers, `started_at` is an RFC 3339 timestamp, uptime is an
   estimate based on the client clock, and `health` is Podman’s health-check
   status. These three fields are null for stopped or unavailable observations.
+- `status --health` adds `workspace_health`: the workspace agent's health
+  snapshot with `schema_version`, `captured_at`, `workspace`, `memory`, `cpu`,
+  `disk`, and `issues`. A metric that could not be read is null, and the whole
+  field is null unless the container is running.
+- `monitor` prints one JSON object per sample, each on its own line: the same
+  snapshot as the agent reported it, with fields the client adds.
+  `pressure_percent.memory` and `pressure_percent.cpu` compare the working set
+  and the CPU rate with the workspace's limit or quota, or with provider
+  capacity when it has none, and are null when that cannot be computed.
+  `host_capacity` holds the provider's `cpus` and `memory_bytes`.
+  `cpu_usage_hundredths_of_a_core` is the CPU rate since the previous sample,
+  or null without one. For a workspace without a memory limit or CPU quota,
+  `alerts` gains an entry with `metric`, `percent`, and `threshold_percent`
+  when the metric is at or above its threshold against provider capacity in
+  two consecutive samples, or in the single sample of `--once`, and at most
+  once in five minutes per metric. An empty `alerts` array therefore does not
+  mean the metric is below its threshold.
 - When configured, `secret_mappings` lists the target's `client` and `to`
   paths. This is configuration, not confirmation of delivery.
 - Only `status --secrets` includes `secrets`. Each [session secret generation](session-secrets.md)
