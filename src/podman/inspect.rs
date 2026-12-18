@@ -143,12 +143,13 @@ impl Label {
     }
 }
 
+/// The longest `sshpod.creation-details` label value sshpod writes or reads.
+pub(crate) const CREATION_DETAILS_LIMIT: usize = 12 * 1024;
+
 /// Every label `inspect` reads, in the order it destructures them. The
 /// projection is built from this list, so the parser cannot read a label the
 /// projection omits: a missing one silently reads as absent, which once
 /// disabled every agent generation on a real provider.
-pub(crate) const CREATION_DETAILS_LIMIT: usize = 12 * 1024;
-
 const LABELS: [Label; 14] = [
     Label::any("sshpod.managed"),
     Label::any("sshpod.provider"),
