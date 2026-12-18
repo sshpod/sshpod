@@ -129,16 +129,12 @@ pub enum Invocation {
         /// Optional absolute container path to `sshd_config`.
         sshd_config: Option<String>,
     },
-    /// Generate an OpenSSH entry for the embedded SSH server.
+    /// Print an OpenSSH entry for the embedded SSH server.
     SshConfigAgent {
         /// Logical workspace name.
         workspace: String,
         /// Optional provider target selection.
         provider: Option<String>,
-        /// Print the entry instead of updating a managed file.
-        stdout: bool,
-        /// Managed file override.
-        file: Option<PathBuf>,
         /// OpenSSH login user.
         user: Option<String>,
         /// Enable OpenSSH client agent forwarding.
@@ -247,8 +243,6 @@ fn ssh_config(args: &ArgMatches) -> Result<Invocation> {
             Ok(Invocation::SshConfigAgent {
                 workspace: required_string(args, "workspace")?,
                 provider: args.get_one::<String>("provider").cloned(),
-                stdout: args.get_flag("stdout"),
-                file: args.get_one::<PathBuf>("file").cloned(),
                 user: args.get_one::<String>("user").cloned(),
                 forward_agent: args.get_flag("forward-agent"),
                 check: args.get_flag("check"),

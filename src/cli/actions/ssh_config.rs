@@ -118,7 +118,6 @@ pub fn execute_checked(
             agent: false,
             files: &[],
         },
-        EntryDestination::Stdout,
     )
 }
 
@@ -148,7 +147,6 @@ pub fn execute_stdio_checked(
             agent: false,
             files: &[],
         },
-        EntryDestination::Stdout,
     )
 }
 
@@ -189,26 +187,7 @@ pub fn execute_authorized(
         options.agent || !options.files.is_empty(),
         "no public keys found; load a key into the local SSH agent or pass a populated --authorize-key file"
     );
-    execute_native(workspace, provider, options, EntryDestination::Stdout)
-}
-
-/// Upsert an OpenSSH entry in the selected managed file.
-///
-/// # Errors
-///
-/// Returns an error if the entry cannot be generated or the managed file cannot be updated safely.
-pub fn execute_managed(
-    workspace: &str,
-    provider: Option<&str>,
-    options: &AuthorizationOptions<'_>,
-    file: Option<&Path>,
-) -> Result<()> {
-    execute_native(
-        workspace,
-        provider,
-        options,
-        EntryDestination::Managed(file),
-    )
+    execute_native(workspace, provider, options)
 }
 
 /// Remove the selected target's entry from the managed file, if present.
@@ -284,15 +263,6 @@ pub(super) fn warn_missing_authorization(workspace: &str, provider: &str) {
     }
 }
 
-/// Destination for the generated OpenSSH entry.
-#[derive(Clone, Copy)]
-pub enum EntryDestination<'a> {
-    /// Print a raw Host entry.
-    Stdout,
-    /// Update the configured managed file, with an optional path override.
-    Managed(Option<&'a Path>),
-}
-
 /// Generate an OpenSSH entry for the embedded sshpod-agent server.
 ///
 /// # Errors
@@ -303,26 +273,18 @@ pub fn execute_companion(
     workspace: &str,
     provider: Option<&str>,
     options: &AuthorizationOptions<'_>,
-    destination: EntryDestination<'_>,
 ) -> Result<()> {
     ensure!(
         options.port.is_none() && options.sshd_config.is_none(),
         "--sshpod-agent conflicts with --port and --sshd-config"
     );
-    execute_entry(
-        workspace,
-        provider,
-        options,
-        destination,
-        Transport::Companion,
-    )
+    execute_entry(workspace, provider, options, &Transport::Companion)
 }
 
 fn execute_native(
     workspace: &str,
     provider: Option<&str>,
     options: &AuthorizationOptions<'_>,
-    destination: EntryDestination<'_>,
 ) -> Result<()> {
     ensure!(
         options.port.is_none() || options.sshd_config.is_none(),
@@ -339,7 +301,7 @@ fn execute_native(
         Transport::Stdio(Some(path)) => validate_sshd_config(path)?,
         Transport::Stdio(None) | Transport::Companion => {}
     }
-    execute_entry(workspace, provider, options, destination, transport)
+    execute_entry(workspace, provider, options, &transport)
 }
 
 fn entry_keys(
@@ -361,19 +323,8 @@ fn execute_entry(
     workspace: &str,
     provider: Option<&str>,
     options: &AuthorizationOptions<'_>,
-    destination: EntryDestination<'_>,
-    transport: Transport,
+    transport: &Transport,
 ) -> Result<()> {
-    if let EntryDestination::Managed(file) = destination {
-        return operations::write(
-            workspace,
-            provider,
-            options,
-            file,
-            Some(transport),
-            Some(options.forward_agent),
-        );
-    }
     if let Some(user) = options.user {
         validate_name(user, "SSH user")?;
     }
@@ -387,7 +338,7 @@ fn execute_entry(
         workspace,
         &provider,
         options,
-        &transport,
+        transport,
         options.user.is_none(),
     )?;
     // Standard output carries only the entry.
@@ -401,7 +352,7 @@ fn execute_entry(
         path,
         workspace,
         &provider,
-        &transport,
+        transport,
         options.user.or(detected.as_deref()),
         options.forward_agent,
     )?;

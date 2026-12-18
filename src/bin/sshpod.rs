@@ -166,8 +166,6 @@ fn run_companion(invocation: Invocation) -> Result<()> {
         Invocation::SshConfigAgent {
             workspace,
             provider,
-            stdout,
-            file,
             user,
             forward_agent,
             check,
@@ -184,11 +182,6 @@ fn run_companion(invocation: Invocation) -> Result<()> {
                 check,
                 agent: authorize_agent,
                 files: &authorize_keys,
-            },
-            if stdout {
-                ssh_config::EntryDestination::Stdout
-            } else {
-                ssh_config::EntryDestination::Managed(file.as_deref())
             },
         ),
         Invocation::SshProxyAgent {

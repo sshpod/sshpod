@@ -127,8 +127,6 @@ fn companion_transport_requires_invocation_dispatch() -> anyhow::Result<()> {
         Invocation::SshConfigAgent {
             workspace: "demo".into(),
             provider: Some("remote".into()),
-            stdout: true,
-            file: None,
             user: None,
             forward_agent: false,
             check: true,

@@ -16,7 +16,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
-    cli::actions::ssh_config::{self, AuthorizationOptions, EntryDestination},
+    cli::actions::ssh_config::{self, AuthorizationOptions},
     companion::cache,
     config::TempDir,
     provider::probe,
@@ -330,7 +330,6 @@ fn cli_worker() -> Result<()> {
                     agent: false,
                     files: if action == "authorize" { &files } else { &[] },
                 },
-                EntryDestination::Stdout,
             )
         }
         "proxy" | "probe" => {
