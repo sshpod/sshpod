@@ -43,6 +43,9 @@ may be combined or rewritten as the prototype evolves.
 - Name a string found where another type is expected by its type only in
   configuration errors. A `runArgs` or `mounts` value written without its
   brackets was repeated in full.
+- Leave a string that is not one of a property's keywords out of configuration
+  errors as well: the error gives its location and the accepted values.
+- Say why a mount is reported by position in the drift explanation.
 - Withhold an environment default in `runArgs` diagnostics when it sits inside
   an unrecognized `${...}` expression or itself contains one.
 - Suggest `--forward-agent` when `pull` cannot fetch from an SSH remote and no

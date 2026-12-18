@@ -66,6 +66,17 @@ impl de::Error for Error {
         ))
     }
 
+    // The same holds for a string that is not one of a property's keywords.
+    // The location says where it is; the message lists what is accepted.
+    fn unknown_variant(_: &str, expected: &'static [&'static str]) -> Self {
+        let accepted = match expected {
+            [] => "no value".to_owned(),
+            [only] => format!("`{only}`"),
+            many => format!("one of `{}`", many.join("`, `")),
+        };
+        Self::custom(format_args!("unknown value, expected {accepted}"))
+    }
+
     fn invalid_value(unexpected: de::Unexpected<'_>, expected: &dyn de::Expected) -> Self {
         Self::custom(format_args!(
             "invalid value: {}, expected {expected}",

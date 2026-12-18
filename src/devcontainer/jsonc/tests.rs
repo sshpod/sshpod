@@ -61,6 +61,13 @@ enum Mode {
     Sized(u8),
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Keyword {
+    First,
+    SecondOne,
+}
+
 #[test]
 fn a_string_of_the_wrong_type_is_named_without_its_contents() {
     let text = |error: Option<super::Error>| error.map(|error| error.to_string());
@@ -76,6 +83,11 @@ fn a_string_of_the_wrong_type_is_named_without_its_contents() {
     assert_eq!(
         text(from_str::<Vec<String>>(r#""fixture-value""#, &options()).err()).as_deref(),
         Some("invalid type: string, expected a sequence on line 1 column 1")
+    );
+    // A keyword that is not one of the property's own is not repeated either.
+    assert_eq!(
+        text(from_str::<Keyword>(r#""fixture-value""#, &options()).err()).as_deref(),
+        Some("unknown value, expected one of `first`, `secondOne` on line 1 column 1")
     );
 }
 
