@@ -26,6 +26,8 @@ may be combined or rewritten as the prototype evolves.
 - Keep OpenSSH stdio sessions with `remoteEnv` working when `/dev/shm` in the
   workspace is full: the environment is staged under `/tmp` instead of failing
   the connection.
+- Remove the staged OpenSSH stdio session environment when the client
+  disconnects before the session starts, also under `dash`.
 - Warn when an OpenSSH stdio session stages its `remoteEnv` values on the
   container's disk because `/dev/shm` is not writable and `/tmp` is not a tmpfs.
 

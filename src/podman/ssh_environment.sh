@@ -7,7 +7,9 @@ cleanup() {
     [ -z "$directory" ] || rm -rf -- "$directory"
 }
 trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
+# dash skips the EXIT trap when an untrapped signal ends it. PIPE arrives when
+# the client is gone before the directory is reported.
+trap 'exit 1' HUP INT TERM PIPE
 # Podman gives every container a tmpfs at /dev/shm, so the values normally
 # never reach a disk. It can be full or absent. Refusing then would cut off
 # OpenSSH when the workspace most needs a login, so fall back to /tmp, and

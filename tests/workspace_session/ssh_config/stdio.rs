@@ -776,3 +776,58 @@ fn stdio_falls_back_when_shared_memory_cannot_hold_the_environment() -> Result<(
     assert!(!full.exists());
     Ok(())
 }
+
+#[test]
+fn staging_removes_the_environment_when_the_client_is_gone() -> Result<()> {
+    use std::io::Write;
+
+    let f = Fixture::new()?;
+    let tools = f.0.join("staging-tools");
+    fs::create_dir(&tools)?;
+    let created = f.0.join("staging-directories");
+    script(
+        &tools.join("mktemp"),
+        &format!(
+            "#!/bin/sh\ndirectory=$('{}' \"$@\") || exit\nprintf '%s\\n' \"$directory\" >>'{}'\nprintf '%s\\n' \"$directory\"\n",
+            provider_fixture::host_tool("mktemp")?.display(),
+            created.display()
+        ),
+    )?;
+    let mut search = vec![tools];
+    search.extend(std::env::split_paths(
+        &std::env::var_os("PATH").context("missing PATH")?,
+    ));
+    let payload = b"\n\n\n\"FIXTURE_TOKEN=fixture-staged-value\" \n";
+    // Nobody reads the reply: the script meets a closed pipe when it reports
+    // its directory, after the values are already staged.
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let mut stager = Command::new("/bin/sh")
+        .args([
+            "-c",
+            include_str!("../../../src/podman/ssh_environment.sh"),
+            "sshpod-stage-ssh-environment",
+            &payload.len().to_string(),
+        ])
+        .env("PATH", std::env::join_paths(search)?)
+        .stdin(Stdio::piped())
+        .stdout(writer)
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut input = stager.stdin.take().context("staging stdin")?;
+    input.write_all(payload)?;
+    let status = stager.wait()?;
+    drop(input);
+    assert!(!status.success());
+    let created = fs::read_to_string(created)?;
+    let leftover: Vec<_> = created
+        .lines()
+        .filter(|directory| Path::new(directory).exists())
+        .collect();
+    for directory in &leftover {
+        fs::remove_dir_all(directory)?;
+    }
+    assert_ne!(created, "");
+    assert!(leftover.is_empty(), "{leftover:?}");
+    Ok(())
+}
