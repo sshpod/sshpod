@@ -6,6 +6,7 @@ mod extensions;
 mod lock;
 mod model;
 mod provider;
+pub(crate) use provider::ProviderConfig;
 mod receipts;
 mod store;
 mod subdir;

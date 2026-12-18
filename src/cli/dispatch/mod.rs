@@ -521,6 +521,11 @@ fn provider_action(matches: &ArgMatches) -> Result<Action> {
     match matches.subcommand() {
         Some(("list", args)) if json(args) => Ok(Action::Json(Inspection::Providers)),
         Some(("list", _)) => Ok(Action::ProviderList),
+        Some(("show", arguments)) => Ok(Action::ProviderShow {
+            name: required_string(arguments, "name")?,
+            json: json(arguments),
+            check: arguments.get_flag("check"),
+        }),
         Some(("add", arguments)) => Ok(Action::ProviderAdd {
             name: required_string(arguments, "name")?,
             provider_type: required_string(arguments, "type")?,

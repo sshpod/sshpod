@@ -205,6 +205,15 @@ pub enum Action {
     },
     /// Show configured providers.
     ProviderList,
+    /// Show settings and runtime observations for one provider.
+    ProviderShow {
+        /// Provider name in the local configuration.
+        name: String,
+        /// Print JSON output.
+        json: bool,
+        /// Run provider readiness checks.
+        check: bool,
+    },
     /// Add a local or SSH provider.
     ProviderAdd {
         /// Provider name in the local configuration.

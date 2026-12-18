@@ -13,6 +13,8 @@ may be combined or rewritten as the prototype evolves.
   `status`, and adopt the checked-out branch with `pull --ref BRANCH`.
 - Allow sibling worktrees under `/workspaces` for standalone containers
   with one checkout mounted directly there.
+- Add `provider show` with SSH settings, workspace state, JSON, and optional
+  readiness checks. Include `ssh_args` in the provider list JSON.
 
 ## [0.7.0] - 2026-12-16
 

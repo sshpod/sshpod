@@ -321,6 +321,9 @@ fn auxiliary_action(action: Action) -> Result<()> {
             provider,
         } => cli::actions::down::execute(&workspace, provider.as_deref()),
         Action::ProviderList => cli::actions::provider::list(),
+        Action::ProviderShow { name, json, check } => {
+            cli::actions::provider::show(&name, json, check)
+        }
         Action::ProviderAdd {
             name,
             provider_type,

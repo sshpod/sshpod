@@ -176,6 +176,7 @@ fn providers() -> Result<Value> {
                     "type": provider.transport.kind(),
                     "host": provider.transport.host(),
                     "podman": provider.transport.podman(),
+                    "ssh_args": provider.transport.ssh_args(),
                     "allow": provider.allow,
                     "default": config.default_provider.as_deref() == Some(name),
                 })

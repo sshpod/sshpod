@@ -98,16 +98,7 @@ pub(super) fn execute_for_requirements(
     );
     let mut out = io::stdout().lock();
     if json {
-        let report = serde_json::json!({
-            "provider": name,
-            "checks": checks,
-            "facts": {
-                "cpus": host.cpus,
-                "memory_bytes": host.memory_bytes,
-                "available_storage_bytes": host.storage_bytes,
-            },
-            "runtime": runtime.json(),
-        });
+        let report = json_report(name, &checks, &host, &runtime);
         serde_json::to_writer(&mut out, &report)?;
         writeln!(out)?;
     } else {
@@ -134,6 +125,34 @@ pub(super) fn execute_for_requirements(
         "provider readiness checks failed"
     );
     Ok(())
+}
+
+pub(super) fn inspection_json(name: &str, provider: &Provider) -> (serde_json::Value, bool) {
+    let (checks, Facts { host, runtime }) = inspect(
+        &Executor::new(name, provider).noninteractive(),
+        Requirements::default(),
+        &storage_target(provider),
+    );
+    let passed = checks.iter().all(|row| row.status != Outcome::Fail);
+    (json_report(name, &checks, &host, &runtime), passed)
+}
+
+fn json_report(
+    name: &str,
+    checks: &[CheckResult],
+    host: &HostFacts,
+    runtime: &RuntimeFacts,
+) -> serde_json::Value {
+    serde_json::json!({
+        "provider": name,
+        "checks": checks,
+        "facts": {
+            "cpus": host.cpus,
+            "memory_bytes": host.memory_bytes,
+            "available_storage_bytes": host.storage_bytes,
+        },
+        "runtime": runtime.json(),
+    })
 }
 
 /// Measure where a checkout would live without a workspace: the current

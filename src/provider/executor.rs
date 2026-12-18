@@ -230,52 +230,68 @@ impl Executor {
                         shell_quote(directory)
                     );
                 }
-                let mut args = Vec::new();
-                if self.noninteractive {
-                    args.extend(
-                        [
-                            "-o",
-                            "BatchMode=yes",
-                            "-o",
-                            "ConnectTimeout=5",
-                            "-o",
-                            "StrictHostKeyChecking=yes",
-                            "-o",
-                            "UpdateHostKeys=no",
-                            "-o",
-                            "PermitLocalCommand=no",
-                            "-o",
-                            "ClearAllForwardings=yes",
-                        ]
-                        .map(str::to_owned),
-                    );
-                } else if prompts == Prompts::Refused {
-                    // Placed before sshArgs: OpenSSH keeps the first value.
-                    args.extend(["-o", "BatchMode=yes"].map(str::to_owned));
-                }
-                args.extend(ssh_args.iter().cloned());
-                // Bound dead transports (including relays with no traffic).
-                // Explicit sshArgs take precedence over these defaults.
-                args.extend(
-                    [
-                        "-oConnectTimeout=10",
-                        "-oServerAliveInterval=15",
-                        "-oServerAliveCountMax=3",
-                    ]
-                    .map(str::to_owned),
-                );
-                args.extend([
-                    if tty { "-t" } else { "-T" }.to_owned(),
-                    "--".to_owned(),
-                    host.clone(),
-                    remote,
-                ]);
+                let mut args = self.ssh_connection_args(host, ssh_args, tty, prompts);
+                args.push(remote);
                 CommandSpec {
                     program: "ssh".to_owned(),
                     args,
                 }
             }
         }
+    }
+
+    /// The regular non-TTY connection prefix, before an operation's remote command.
+    pub(crate) fn ssh_connection(&self) -> Option<Vec<String>> {
+        let Provider::Ssh { host, ssh_args, .. } = &self.provider else {
+            return None;
+        };
+        Some(self.ssh_connection_args(host, ssh_args, false, Prompts::Allowed))
+    }
+
+    fn ssh_connection_args(
+        &self,
+        host: &str,
+        configured: &[String],
+        tty: bool,
+        prompts: Prompts,
+    ) -> Vec<String> {
+        let mut args = Vec::new();
+        if self.noninteractive {
+            args.extend(
+                [
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "ConnectTimeout=5",
+                    "-o",
+                    "StrictHostKeyChecking=yes",
+                    "-o",
+                    "UpdateHostKeys=no",
+                    "-o",
+                    "PermitLocalCommand=no",
+                    "-o",
+                    "ClearAllForwardings=yes",
+                ]
+                .map(str::to_owned),
+            );
+        } else if prompts == Prompts::Refused {
+            // Placed before sshArgs: OpenSSH keeps the first value.
+            args.extend(["-o", "BatchMode=yes"].map(str::to_owned));
+        }
+        args.extend_from_slice(configured);
+        // Bound dead transports; explicit sshArgs take precedence.
+        args.extend(
+            [
+                "-oConnectTimeout=10",
+                "-oServerAliveInterval=15",
+                "-oServerAliveCountMax=3",
+                if tty { "-t" } else { "-T" },
+                "--",
+                host,
+            ]
+            .map(str::to_owned),
+        );
+        args
     }
 
     /// Give an attached container subprocess a binary, full-duplex stream.

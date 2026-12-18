@@ -25,6 +25,8 @@ pub(crate) use executor::{
 pub(crate) use git_ref::validate_git_ref;
 pub(crate) use git_url::{git_repository_path, is_git_source, validate_network_git_source};
 pub(crate) use private_file::PrivateFile;
+mod effective_ssh;
+pub(crate) use effective_ssh::EffectiveSsh;
 
 /// A concrete place where sshpod invokes Podman.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -50,6 +52,12 @@ pub(crate) enum Provider {
 }
 
 impl Provider {
+    pub(crate) fn ssh_args(&self) -> &[String] {
+        match self {
+            Self::Local { .. } => &[],
+            Self::Ssh { ssh_args, .. } => ssh_args,
+        }
+    }
     pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Local { .. } => "local",

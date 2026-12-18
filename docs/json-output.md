@@ -1,5 +1,14 @@
 # JSON output
 
+`sshpod provider list --output json` includes `ssh_args` for each provider.
+Use `sshpod provider show NAME --output json` for one provider's settings,
+the non-TTY SSH command prefix, selected `ssh -G` fields, and its bound
+workspace targets. The command prefix excludes the operation's remote command
+and can differ for interactive terminals and noninteractive probes.
+For local providers, the SSH command and effective settings are null.
+With `--check`, the `doctor` field includes the readiness report in the same
+JSON document, and failed readiness checks still return a failure exit status.
+
 Use `--output json` with `list`, `status`, `provider list`, or `doctor`.
 Each successful command prints one JSON value to stdout. Progress and errors go
 to stderr. The default output remains the terminal table or redirected text.

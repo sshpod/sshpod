@@ -366,6 +366,18 @@ fn provider_command() -> Command {
                 .arg(output_format()),
         )
         .subcommand(
+            Command::new("show")
+                .about("Show provider settings, SSH configuration and workspace state")
+                .arg(Arg::new("name").value_name("NAME").required(true))
+                .arg(output_format())
+                .arg(
+                    Arg::new("check")
+                        .long("check")
+                        .action(ArgAction::SetTrue)
+                        .help("Run provider readiness checks"),
+                ),
+        )
+        .subcommand(
             Command::new("add")
                 .about("Add a local or SSH provider")
                 .arg(

@@ -1,5 +1,8 @@
 //! List, register, and remove provider definitions in the local configuration.
 
+mod show;
+pub use show::execute as show;
+
 use std::{
     io::{self, Write},
     path::PathBuf,

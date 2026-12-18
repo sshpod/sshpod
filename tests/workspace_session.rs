@@ -48,6 +48,8 @@ mod user_env_probe;
 
 #[path = "workspace_session/provider_environment.rs"]
 mod provider_environment;
+#[path = "workspace_session/provider_show.rs"]
+mod provider_show;
 
 #[path = "workspace_session/image_metadata.rs"]
 mod image_metadata;

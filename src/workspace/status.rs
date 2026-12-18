@@ -620,11 +620,24 @@ pub(super) fn requested_ports(runtime: &super::project::RuntimeState) -> Option<
 
 pub(crate) fn list(store: &Store) -> Result<Vec<WorkspaceStatus>> {
     let config = store.load()?;
+    Ok(list_configured(&config, None))
+}
+
+pub(crate) fn list_configured(config: &Config, provider: Option<&str>) -> Vec<WorkspaceStatus> {
     let mut workspaces = Vec::new();
     for (workspace_name, workspace) in &config.workspaces {
         let mut targets = Vec::new();
         for (provider_name, target) in &workspace.targets {
-            let state = observe_target(&config, workspace_name, provider_name, target);
+            if provider.is_some_and(|name| provider_name != name) {
+                continue;
+            }
+            let state = observe_target(
+                config,
+                workspace_name,
+                provider_name,
+                target,
+                provider.is_some(),
+            );
             targets.push(TargetStatus {
                 provider: provider_name.clone(),
                 state,
@@ -632,12 +645,14 @@ pub(crate) fn list(store: &Store) -> Result<Vec<WorkspaceStatus>> {
                 setup_pending: !matches!(SetupState::from_target(target), SetupState::Complete),
             });
         }
-        workspaces.push(WorkspaceStatus {
-            workspace: workspace_name.clone(),
-            targets,
-        });
+        if provider.is_none() || !targets.is_empty() {
+            workspaces.push(WorkspaceStatus {
+                workspace: workspace_name.clone(),
+                targets,
+            });
+        }
     }
-    Ok(workspaces)
+    workspaces
 }
 
 fn observe_target(
@@ -645,11 +660,17 @@ fn observe_target(
     workspace: &str,
     provider_name: &str,
     binding: &WorkspaceTarget,
+    noninteractive: bool,
 ) -> ObservedState {
     let Some(provider) = config.provider(provider_name) else {
         return ObservedState::Error;
     };
     let executor = Executor::new(provider_name, provider);
+    let executor = if noninteractive {
+        executor.noninteractive()
+    } else {
+        executor
+    };
     if let Err(error) = podman::check_available(&executor) {
         return if error.is::<ProviderUnavailable>() {
             ObservedState::Unreachable

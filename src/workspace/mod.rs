@@ -64,8 +64,8 @@ pub(crate) use session::{
 pub(crate) use source::{CHECKOUT_PARENT, source_input};
 use source::{CheckoutRival, checkout_path, prepare_source};
 pub(crate) use status::{
-    ObservedState, SetupState, Status, TargetStatus, WorkspaceStatus, list, status,
-    status_with_health,
+    ObservedState, SetupState, Status, TargetStatus, WorkspaceStatus, list, list_configured,
+    status, status_with_health,
 };
 pub(crate) use substitution::customizations;
 pub(crate) use user_env::ProbeSetting;
