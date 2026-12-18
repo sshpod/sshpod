@@ -132,12 +132,13 @@ Even with `--force`, sshpod keeps the checkout and reports why in these cases:
 into it.** sshpod cannot discover hand-made host bind mounts or symlinks from
 outside the checkout into it. It does not trace intermediate symlink hops.
 
-The Linux provider needs procfs mount IDs, inode birth times
-reported by `stat`, Python 3, `timeout`, the configured Podman executable, and
-unless `--force` is given Git and the POSIX tools of the Git check. Every tool
-is found on the login `PATH`, so GNU and BusyBox userlands both work. A missing
-tool is named in an error before anything is stopped or removed; install it
-and retry. Each inventory check uses one bounded Podman call per kind.
+The Linux provider needs procfs mount IDs, inode birth times reported by
+`stat`, Python 3 (`python3`), `timeout`, and the configured Podman executable.
+Without `--force`, it also needs Git and the POSIX tools of the Git check.
+Every tool is found on the login `PATH`, so GNU and BusyBox userlands both work.
+`doctor --provider` reports Python 3 availability. If a tool is missing, the
+purge names it before stopping or removing anything. Install it and retry.
+Each inventory check uses one bounded Podman call per kind.
 If the initial inventory fails, is malformed, or exceeds a limit, such as
 4096 containers, the purge stops before teardown and names the cause.
 

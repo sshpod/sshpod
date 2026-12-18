@@ -431,17 +431,7 @@ fn report(
             "install realpath with -m support",
         ));
         if has("linger") || has("linger-disabled") {
-            let enabled = has("linger");
-            checks.push(CheckResult {
-                check: "Login lingering",
-                status: if enabled { Outcome::Pass } else { Outcome::Warn },
-                detail: if enabled {
-                    "enabled for the SSH login account"
-                } else {
-                    "disabled; for workspaces that must survive logout, ask the provider administrator to run sudo loginctl enable-linger USER"
-                }
-                .into(),
-            });
+            checks.push(login_lingering(has("linger")));
         }
     }
     checks.push(row(
@@ -455,6 +445,13 @@ fn report(
             "optional dependency for Feature builds"
         },
     ));
+    checks.push(row(
+        has("python3"),
+        connected && (finished || has("python3-failed")),
+        true,
+        "Python 3",
+        "optional dependency for delete --purge",
+    ));
     if requirements.compose {
         checks.push(runtime_check(
             "compose",
@@ -463,6 +460,22 @@ fn report(
         ));
     }
     checks
+}
+
+fn login_lingering(enabled: bool) -> CheckResult {
+    let (status, detail) = if enabled {
+        (Outcome::Pass, "enabled for the SSH login account")
+    } else {
+        (
+            Outcome::Warn,
+            "disabled; for workspaces that must survive logout, ask the provider administrator to run sudo loginctl enable-linger USER",
+        )
+    };
+    CheckResult {
+        check: "Login lingering",
+        status,
+        detail: detail.into(),
+    }
 }
 
 fn row(

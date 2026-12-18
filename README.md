@@ -459,6 +459,9 @@ sshpod status myproject --provider sandbox  # state, checkout, Git ref, subdirec
 sshpod logs myproject --provider sandbox    # timeline of the latest up or rebuild
 ```
 
+Provider readiness reports the optional Dev Container CLI for Feature builds
+and Python 3 for `delete --purge`. A missing optional tool shows `skip`.
+
 For more detail during a startup attempt, run `up` with debug logging. This
 can build and start the workspace.
 
@@ -881,7 +884,8 @@ remaining target binding.
 
 Use `sshpod delete myproject --provider sandbox --purge` to irreversibly remove
 a standalone managed Git checkout on either provider when sshpod has its
-creation receipt. User-supplied local directories, explicit remote paths,
+creation receipt. Checkout purge requires `python3` and `timeout` on the
+provider's PATH. User-supplied local directories, explicit remote paths,
 Compose and legacy checkouts, shared checkouts,
 and all volumes are kept. Dirty, unpublished or unverifiable work requires
 typing `yes` at the controlling terminal. With no terminal the operation aborts.

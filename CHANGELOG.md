@@ -7,6 +7,8 @@ may be combined or rewritten as the prototype evolves.
 ## Unreleased
 
 ### Changed
+- Report Python 3 availability in provider readiness checks, with a skip
+  pointing to `delete --purge` when `python3` is missing.
 - Break the Rust library API for pull and OpenSSH actions. Pull retains
   `execute` and `execute_with_allow`. This removes `execute_with_agent` and
   `execute_with_options`. OpenSSH removes `execute_managed` and

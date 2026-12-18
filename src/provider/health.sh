@@ -75,6 +75,8 @@ else
     printf 'mv-failed\n'
 fi
 if available devcontainer; then printf 'devcontainer\n'; else printf 'devcontainer-failed\n'; fi
+# Checkout purge also resolves python3 with command -v in the provider shell.
+if available python3; then printf 'python3\n'; else printf 'python3-failed\n'; fi
 sshpod_runtime=unknown
 sshpod_version=
 if sshpod_check_version "$1" "${7:-}"; then

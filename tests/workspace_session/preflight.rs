@@ -6,7 +6,10 @@ use std::fs;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
-use super::{Fixture, ROOTLESS_INFO, RUNTIME_FORMAT, projecting_podman, script};
+use super::{
+    Fixture, ROOTLESS_INFO, RUNTIME_FORMAT, projecting_podman, provider_fixture, script,
+    successful_stdout,
+};
 
 #[path = "preflight/interrupt.rs"]
 mod interrupt;
@@ -337,6 +340,7 @@ exec /bin/sh -c "$4"
         ("flock", "fail"),
         ("mv -nT", "pass"),
         ("Dev Container CLI", "skip"),
+        ("Python 3", "skip"),
     ] {
         assert!(
             checks.iter().any(
@@ -346,6 +350,65 @@ exec /bin/sh -c "$4"
             "{check} should be {status}: {report}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn readiness_reports_python3_as_an_optional_provider_tool() -> Result<()> {
+    let f = Fixture::new()?;
+    f.configure_linux_ssh()?;
+    projecting_podman(&f, ROOTLESS_INFO, "--version")?;
+    let path = provider_fixture::path_without(&f, "python3")?;
+    let ssh = f.0.join("ssh");
+    let calls = f.0.join("ssh-calls");
+    script(
+        &ssh,
+        &fs::read_to_string(&ssh)?.replacen(
+            "#!/bin/sh\n",
+            "#!/bin/sh\necho call >> \"$HOME/ssh-calls\"\n",
+            1,
+        ),
+    )?;
+    let python = "#!/bin/sh\necho unexpectedly executed > \"$HOME/python-executed\"\n";
+    script(&f.0.join("python"), python)?;
+    for (status, detail) in [
+        ("skip", "optional dependency for delete --purge"),
+        ("pass", "available"),
+    ] {
+        if status == "pass" {
+            script(&f.0.join("python3"), python)?;
+        }
+        for provider in ["local", "remote"] {
+            let run = |args: &[&str]| {
+                successful_stdout(f.command(provider).env("PATH", &path).args(args).output()?)
+            };
+            fs::write(&calls, "")?;
+            let text = run(&["doctor", "--provider", provider])?;
+            let line = format!("{status}  {:<22} {detail}", "Python 3");
+            assert!(text.lines().any(|row| row == line), "{text}");
+            let report = run(&["doctor", "--provider", provider, "--output", "json"])?;
+            let report: Value = serde_json::from_str(&report)?;
+            let checks = report
+                .get("checks")
+                .and_then(Value::as_array)
+                .context("missing checks")?;
+            let expected = serde_json::json!({
+                "check": "Python 3", "status": status, "detail": detail,
+            });
+            assert!(checks.contains(&expected), "{report}");
+            if provider == "remote" {
+                assert_eq!(fs::read_to_string(&calls)?, "call\ncall\n");
+                let checked = run(&["provider", "show", provider, "--check", "--output", "json"])?;
+                let checked: Value = serde_json::from_str(&checked)?;
+                let checks = checked
+                    .pointer("/doctor/checks")
+                    .and_then(Value::as_array)
+                    .context("missing provider show checks")?;
+                assert!(checks.contains(&expected), "{checked}");
+            }
+        }
+    }
+    assert!(!f.0.join("python-executed").exists());
     Ok(())
 }
 

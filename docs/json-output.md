@@ -189,6 +189,8 @@ sshpod doctor --output json | jq -r '.podman_version'
   it returns `provider`, `checks`, `facts`, and `runtime`. Each check has
   `check`, `status` (`pass`, `warn`, `fail`, or `skip`), and `detail`. Failed
   required checks produce JSON and a nonzero exit status; `warn` never does.
+  The optional `Python 3` check reports `pass` if `python3` is on the
+  provider's PATH or `skip` if it is missing.
   `facts` holds `cpus`, `memory_bytes`, and `available_storage_bytes`, each an
   integer or `null` when unknown. Facts are inventory only and never affect
   the exit status.

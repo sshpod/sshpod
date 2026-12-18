@@ -17,9 +17,11 @@ Missing checkout tools are optional on a local provider, which can bind a
 directory directly. The SSH connection check uses an existing trusted host key
 and non-interactive authentication. The report includes each check and returns a nonzero exit
 status if a required check fails. A `warn` result is advisory and never
-changes the exit status. Unavailable prerequisites and optional tools such as
-the Dev Container CLI appear as skipped. Plain `doctor` retains the local
-Podman version check.
+changes the exit status. Unavailable prerequisites appear as skipped. The
+optional `Dev Container CLI` (for Feature builds) and `Python 3` (for
+`delete --purge`) checks pass when the tool is on the provider's PATH and
+show `skip` when it is missing. Plain `doctor` retains the local Podman version
+check.
 
 ## Runtime checks
 
