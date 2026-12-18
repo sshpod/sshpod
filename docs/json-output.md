@@ -9,7 +9,8 @@ For local providers, the SSH command and effective settings are null.
 With `--check`, the `doctor` field includes the readiness report in the same
 JSON document, and failed readiness checks still return a failure exit status.
 
-Use `--output json` with `list`, `status`, `provider list`, or `doctor`.
+Use `--output json` with `list`, `status`, `monitor`, `provider list`,
+`provider show`, or `doctor`.
 
 The Git fields in `status` distinguish the saved binding (`git_ref`) from
 the recorded checkout ref (`git_checkout_ref`) and the current checkout
@@ -29,7 +30,8 @@ sshpod doctor --output json | jq -r '.podman_version'
 - `list` returns an array of workspaces with `workspace` and `targets`. Each
   target includes `provider`, `state`, `source`, and `setup_pending`.
 - `status` returns `workspace`, `provider`, `container`, `state`, `source`,
-  `devcontainer`, `git_ref`, `subdir`, `subdir_error`, `pending_hook`, `setup`,
+  `devcontainer`, `git_ref`, `git_checkout_ref`, `git_branch`,
+  `git_remote_ref`, `git_warnings`, `subdir`, `subdir_error`, `pending_hook`, `setup`,
   `recovery`, `security_options`, and
   `observed_capability_additions`, `network_mode`, `recorded_raw_run_args`,
   `requested_ports`, `published_ports`, `remote_user`, `remote_user_source`,

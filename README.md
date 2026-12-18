@@ -281,8 +281,9 @@ proxy jumps, and hostnames remain in `~/.ssh/config`; sshpod invokes the system
 sshpod's runtime approval framework applies when creating or replacing a
 standalone workspace container, preventing silent or unintended container
 privilege elevation. Approval comes only from the client's provider configuration
-or a temporary command-line grant. `pull` also checks provider grants before
-updating a checkout; it has no temporary `--allow` option. Repository configuration, image metadata,
+or a temporary command-line grant. `pull` also checks provider grants, plus any
+`--allow` grants given for that run, before updating a checkout. Repository
+configuration, image metadata,
 Features, and saved workspace checkpoints do not themselves grant approval.
 
 `providers.<p>.allow` is only as trustworthy as the host account. Local
@@ -306,8 +307,8 @@ providers:
 ```
 
 Provider grants apply to every workspace using that provider. Alternatively,
-repeat `--allow <SETTING>` on `up` or `rebuild`, always with an explicit
-`--provider`:
+repeat `--allow <SETTING>` on `up`, `rebuild`, or `pull`, always with an
+explicit `--provider`:
 
 ```sh
 sshpod up demo --provider vm --allow selinux-label-disable --allow seccomp-unconfined
@@ -992,15 +993,15 @@ arguments lists workspaces in text format.
 # Workspaces
 sshpod
 sshpod list [--output text|json]
-sshpod up <workspace> [--provider <name>] [--config <path>] [--repo <url>] [--ref <ref>] [--subdir <path>]
-sshpod up <git-url> [--provider <name>] [--config <path>] [--name <workspace>] [--ref <ref>] [--subdir <path>]
+sshpod up <workspace> [--provider <name>] [--config <path>] [--repo <url>] [--ref <ref>] [--subdir <path>] [--allow <setting>]... [--forward-agent | --no-forward-agent]
+sshpod up <git-url> [--provider <name>] [--config <path>] [--name <workspace>] [--ref <ref>] [--subdir <path>] [--allow <setting>]... [--forward-agent | --no-forward-agent]
 sshpod down <workspace> [--provider <name>]
-sshpod rebuild <workspace> [--provider <name>]
+sshpod rebuild <workspace> [--provider <name>] [--allow <setting>]... [--forward-agent | --no-forward-agent]
 sshpod delete <workspace> [--provider <name>] [--purge [--force]]
 sshpod status <workspace> [--health] [--secrets] [--provider <name>] [--output text|json]
 sshpod monitor <workspace> [--provider <name>] [--once] [--output text|json] [--interval <seconds>] [--memory-threshold <pct>] [--cpu-threshold <pct>] [--disk-threshold <pct>] [--inode-threshold <pct>] [--herdr-machine <id-or-label>] [--herdr-workspace <id>]
 sshpod logs <workspace> [--provider <name>]
-sshpod pull <workspace> [--provider <name>] [--forward-agent | --no-forward-agent]
+sshpod pull <workspace> [--provider <name>] [--ref <branch>] [--allow <setting>]... [--forward-agent | --no-forward-agent]
 
 # Sessions
 sshpod secret map <workspace> <client-file> --to <container-file> [--provider <name>]
@@ -1008,8 +1009,8 @@ sshpod secret unmap <workspace> --to <container-file> [--provider <name>]
 sshpod secret maps <workspace> [--provider <name>]
 sshpod secret put <workspace> <client-path>... --to <container-dir> [--provider <name>]
 sshpod secret rm <workspace> --to <container-dir> [--provider <name>]
-sshpod ssh <workspace> [--provider <name>] [--start | --recover] [--env <NAME[=VALUE]>]... [--env-file <path>]...
-sshpod exec <workspace> [--provider <name>] [--recover] [--env <NAME[=VALUE]>]... [--env-file <path>]... -- <command> [args...]
+sshpod ssh <workspace> [--provider <name>] [--start | --recover] [--forward-agent | --no-forward-agent] [--git-identity] [--env <NAME[=VALUE]>]... [--env-file <path>]...
+sshpod exec <workspace> [--provider <name>] [--recover] [--forward-agent | --no-forward-agent] [--git-identity] [--env <NAME[=VALUE]>]... [--env-file <path>]... -- <command> [args...]
 sshpod forward <workspace> [--provider <name>] [--close-wait <seconds>] [[LOCAL:]REMOTE]
 sshpod ssh-config <workspace> [--provider <name>] [--port <port> | --sshpod-agent | [--stdio] [--sshd-config <path>]] [--user <user>] [--check] [--forward-agent | --no-forward-agent] [--authorize-agent] [--authorize-key <path>]... [--stdout | --file <path>]
 sshpod ssh-config --verify <workspace> [--provider <name>] [--file <path>]
@@ -1019,6 +1020,7 @@ sshpod customizations <workspace> [--provider <name>] [--tool <name>]
 
 # Providers and diagnostics
 sshpod provider list [--output text|json]
+sshpod provider show <name> [--check] [--output text|json]
 sshpod provider add <name> --type local [--podman <command>]
 sshpod provider add <name> --type ssh --host <ssh-config-host> [--podman <command>] [--ssh-arg <arg>]...
 sshpod provider delete <name>
@@ -1030,8 +1032,9 @@ Configuration is YAML at `$XDG_CONFIG_HOME/sshpod/config.yaml`. If
 `XDG_CONFIG_HOME` is unset, empty, or relative, sshpod falls back to
 `$HOME/.config/sshpod/config.yaml`. Reading configuration does not create either
 the file or its directory; commands that write configuration create the directory
-when needed. Use `--output json` with `list`, `status`, `provider list`, and
-`doctor` for [scripts](docs/json-output.md).
+when needed. Use `--output json` with `list`, `status`, `monitor`,
+`provider list`, `provider show`, and `doctor` for
+[scripts](docs/json-output.md).
 
 ```yaml
 ---
