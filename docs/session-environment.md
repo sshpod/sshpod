@@ -195,14 +195,14 @@ variable in only one place, or guard the profile assignment, for example
 `sshpod exec` on an SSH provider neither runs the probe nor applies its
 values: the command owns stdin, and no private transport exists for the
 values. The command runs directly, as it did before `userEnvProbe` was
-supported, with its own stdin, stdout, stderr, and exit status. With an
-explicitly set mode other than `none`, sshpod warns:
+supported, with its own stdin, stdout, stderr, and exit status. Set
+`SSHPOD_LOG_LEVEL=debug` to show why the probe is skipped:
 
 ```text
 userEnvProbe loginShell is not applied to sshpod exec on SSH providers; hooks and interactive sessions use it
 ```
 
-The default mode does not warn. To have startup files set up such a command,
+To have startup files set up such a command,
 run it through a login shell yourself, for example
 `sshpod exec demo -- bash -lc 'tool --version'`.
 
@@ -227,8 +227,9 @@ without the probed environment, and hooks run with the environment they had
 before probing existed. Set `userEnvProbe` explicitly to make a failure fatal,
 or to `none` to skip the probe.
 
-Errors and warnings never contain probe output or variable values, and the
-probe's stderr is discarded unread. The captured variables are kept in
+When a value cannot travel privately, debug logging lists the skipped variable
+names and reasons. Errors and diagnostics omit probe output and values.
+The probe's stderr is discarded unread. The captured variables are kept in
 sshpod's memory for one command and never cached beyond it, never logged,
 and never applied to client or provider processes. They reach a hook or local
 session through the same private delivery as `remoteEnv`: locally an unlinked

@@ -109,5 +109,19 @@ pub fn execute_with_transfer_hook(
     {
         writeln!(io::stderr().lock(), "warning: {SKIPPED}")?;
     }
+    let mut out = io::stdout().lock();
+    if let Some(paths) = paths {
+        let noun = if paths.len() == 1 { "file" } else { "files" };
+        writeln!(
+            out,
+            "Published {} {noun} to {to:?} on workspace {workspace:?}",
+            paths.len()
+        )?;
+    } else {
+        writeln!(
+            out,
+            "Removed the managed files at {to:?} on workspace {workspace:?}"
+        )?;
+    }
     Ok(())
 }

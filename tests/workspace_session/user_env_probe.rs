@@ -168,14 +168,13 @@ fn probed_values_reach_hooks_and_local_sessions_below_remote_env_and_session_ove
             }),
         )?;
         fs::write(f.0.join("user-env-probe"), PROFILE)?;
-        let up = success(&mut command(&f, provider, "up"))?;
+        let up = success(command(&f, provider, "up").env("SSHPOD_LOG_LEVEL", "debug"))?;
         assert_no_canary(&up);
         let stderr = String::from_utf8_lossy(&up.stderr);
         assert!(
-            stderr.contains("userEnvProbe: 1 variable(s) not applied"),
+            stderr.contains(r#"userEnvProbe variables not applied: "MULTI" (line break)"#),
             "{stderr}"
         );
-        assert!(!stderr.contains("MULTI"), "{stderr}");
         assert!(
             stderr.contains("SSHPOD is set by sshpod; the session setting is ignored"),
             "{stderr}"
@@ -462,7 +461,7 @@ fn a_default_probe_failure_warns_once_and_runs_hooks_with_todays_environment() -
 }
 
 #[test]
-fn ssh_exec_never_probes_and_warns_only_for_an_explicit_mode() -> Result<()> {
+fn ssh_exec_skips_the_probe_and_reports_it_only_at_debug_level() -> Result<()> {
     const REPLY: &str = r#"printf '%s|' "$@"; cat; exit 7"#;
     const WARNING: &str = "userEnvProbe interactiveShell is not applied to sshpod exec on SSH providers; hooks and interactive sessions use it";
     let input = "input line\n".repeat(2000);
@@ -497,11 +496,7 @@ fn ssh_exec_never_probes_and_warns_only_for_an_explicit_mode() -> Result<()> {
             "{mode:?}"
         );
         assert_eq!(probes(&f), before, "{mode:?}");
-        if mode == Some("interactiveShell") {
-            assert_eq!(stderr.matches(WARNING).count(), 1, "{stderr}");
-        } else {
-            assert!(!stderr.contains("userEnvProbe"), "{mode:?}: {stderr}");
-        }
+        assert!(!stderr.contains("userEnvProbe"), "{mode:?}: {stderr}");
         let args = fs::read_to_string(f.0.join("exec-args"))?;
         assert!(
             args.ends_with(&format!(
@@ -510,6 +505,19 @@ fn ssh_exec_never_probes_and_warns_only_for_an_explicit_mode() -> Result<()> {
             "{args}"
         );
         assert!(!args.contains("exec \"$@\""), "{args}");
+        if mode == Some("interactiveShell") {
+            let debug = success(
+                command(&f, "remote", "exec")
+                    .env("SSHPOD_LOG_LEVEL", "debug")
+                    .args(["--", "true"]),
+            )?;
+            assert_eq!(
+                String::from_utf8_lossy(&debug.stderr)
+                    .matches(WARNING)
+                    .count(),
+                1
+            );
+        }
     }
     Ok(())
 }

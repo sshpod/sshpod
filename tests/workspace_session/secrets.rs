@@ -998,3 +998,20 @@ fn interruption_either_side_of_rename_preserves_current_and_recovers_inactive() 
     }
     Ok(())
 }
+
+#[test]
+fn put_and_remove_confirm_the_destination_without_printing_file_contents() -> Result<()> {
+    let f = fixture()?;
+    let help = check(
+        f.command("local")
+            .args(["secret", "put", "--help"])
+            .output()?,
+        true,
+    )?;
+    assert!(help.contains("Local file to publish"));
+    let published = check(put(&f, "local").output()?, true)?;
+    assert!(published.contains("Published 2 files") && published.contains("/s/app"));
+    let removed = check(remove(&f).output()?, true)?;
+    assert!(removed.contains("Removed the managed files") && removed.contains("/s/app"));
+    Ok(())
+}

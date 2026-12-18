@@ -355,18 +355,39 @@ impl UserEnvCache {
 /// Keep only variables sshpod delivers privately. Values the private file
 /// cannot hold would otherwise become visible process arguments.
 fn deliverable(mut captured: BTreeMap<String, String>) -> BTreeMap<String, String> {
-    captured.retain(|name, _| {
-        !WORKSPACE_MARKERS.contains(&name.as_str()) && !PROBE_PROCESS.contains(&name.as_str())
+    let mut skipped = Vec::new();
+    let mut total = 0;
+    captured.retain(|name, value| {
+        if WORKSPACE_MARKERS.contains(&name.as_str()) || PROBE_PROCESS.contains(&name.as_str()) {
+            return false;
+        }
+        if podman::fits_private_file(name, value) {
+            return true;
+        }
+        total += 1;
+        if skipped.len() < 12 {
+            let reason = if value.contains(['\n', '\r']) {
+                "line break"
+            } else if value.contains('\0') {
+                "NUL"
+            } else {
+                "too long for private delivery"
+            };
+            skipped.push(format!(
+                "{} ({reason})",
+                crate::diagnostics::bounded_quote(name)
+            ));
+        }
+        false
     });
-    let before = captured.len();
-    captured.retain(|name, value| podman::fits_private_file(name, value));
-    let dropped = before - captured.len();
-    if dropped > 0 {
+    if total != 0 {
+        let remaining = total - skipped.len();
+        if remaining != 0 {
+            skipped.push(format!("{remaining} more"));
+        }
         progress::emit(
-            Level::Warn,
-            format_args!(
-                "userEnvProbe: {dropped} variable(s) not applied because their values contain a line break or NUL or are too long to keep out of process arguments"
-            ),
+            Level::Debug,
+            format_args!("userEnvProbe variables not applied: {}", skipped.join(", ")),
         );
     }
     captured
@@ -419,24 +440,14 @@ pub(super) fn hook_environment(
 
 /// `sshpod exec` on an SSH provider neither runs nor applies the probe: its
 /// stdin belongs to the command, and no private transport exists for the
-/// values. Only an explicit mode warns.
+/// values. Debug logging exposes this diagnostic without cluttering scripts.
 pub(super) fn skip_for_ssh_exec(setting: ProbeSetting, provider: &str) {
-    if setting.shell().is_none() {
-        return;
-    }
-    let mode = setting.mode.as_str();
-    if setting.source == ProbeSource::Explicit {
-        progress::emit(
-            Level::Warn,
-            format_args!(
-                "userEnvProbe {mode} is not applied to sshpod exec on SSH providers; hooks and interactive sessions use it"
-            ),
-        );
-    } else {
+    if setting.shell().is_some() {
         progress::emit(
             Level::Debug,
             format_args!(
-                "[{provider}] userEnvProbe {mode} (default) is not applied to sshpod exec on SSH providers"
+                "[{provider}] userEnvProbe {} is not applied to sshpod exec on SSH providers; hooks and interactive sessions use it",
+                setting.mode.as_str(),
             ),
         );
     }

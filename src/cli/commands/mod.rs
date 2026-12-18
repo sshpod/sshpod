@@ -141,6 +141,7 @@ fn secret_command() -> Command {
             .arg(
                 Arg::new("paths")
                     .value_name("CLIENT_PATH")
+                    .help("Local file to publish into the workspace destination (repeatable)")
                     .num_args(1..)
                     .required(true)
                     .value_parser(clap::value_parser!(std::path::PathBuf)),
