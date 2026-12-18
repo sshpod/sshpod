@@ -37,7 +37,10 @@ pub(crate) use image::{
 };
 pub(crate) use liveness::{Liveness, Logs, Outcome, Sample, StartupError, logs_hint};
 pub(crate) use mapping_info::mapping_facts;
-pub(crate) use openssh::{NoAuthorizedKeys, install_ssh_keys, ssh_login_user, verify_ssh_keys};
+pub(crate) use openssh::{
+    NoAuthorizedKeys, install_ssh_keys, session_with_ssh_environment, ssh_login_user,
+    verify_ssh_keys,
+};
 pub(crate) use ports::{
     BindScope, EngineLocation, PortBinding, PublishedPort, engine_location, published_ports,
     publishes_ports,

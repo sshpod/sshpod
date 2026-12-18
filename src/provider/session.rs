@@ -3,7 +3,10 @@
 //! to unrelated forks. Keep terminal I/O and the foreground process group,
 //! forward signals addressed only to sshpod, and preserve the client's status.
 
-use std::{os::unix::process::ExitStatusExt, process::Command};
+use std::{
+    os::unix::process::ExitStatusExt,
+    process::{Command, ExitStatus},
+};
 
 use anyhow::{Context, Result};
 use rustix::{
@@ -22,17 +25,27 @@ const STATUS_INTERVAL: Timespec = Timespec {
 };
 
 pub(super) fn run(command: Command, file: Inherited) -> Result<()> {
+    exit(supervise(
+        command,
+        Some(file),
+        &[SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH],
+    )?)
+}
+
+pub(super) fn wait(command: Command) -> Result<ExitStatus> {
     supervise(
         command,
-        file,
+        None,
         &[SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH],
     )
 }
 
-fn supervise(mut command: Command, file: Inherited, watched: &[i32]) -> Result<()> {
+fn supervise(mut command: Command, file: Option<Inherited>, watched: &[i32]) -> Result<ExitStatus> {
     // Install before spawning so even an immediately exiting child wakes us.
     let mut signals = signals::session_forwarding(watched)?;
-    file.attach(&mut command);
+    if let Some(file) = file {
+        file.attach(&mut command);
+    }
     let mut child = command.spawn().context("start session client")?;
     drop(command);
     let result = (|| {
@@ -69,14 +82,17 @@ fn supervise(mut command: Command, file: Inherited, watched: &[i32]) -> Result<(
             }
         }
     })();
-    let status = match result {
-        Ok(status) => status,
+    match result {
+        Ok(status) => Ok(status),
         Err(error) => {
             let _killed = child.kill();
             let _reaped = child.wait();
-            return Err(error);
+            Err(error)
         }
-    };
+    }
+}
+
+pub(crate) fn exit(status: ExitStatus) -> Result<()> {
     if let Some(signal) = status.signal() {
         signal_hook::low_level::emulate_default_handler(signal)?;
     }
@@ -94,7 +110,7 @@ mod tests {
     use anyhow::Result;
     use rustix::process::Signal;
 
-    use super::{run, supervise};
+    use super::{exit, run, supervise};
     use crate::provider::{PrivateFile, probe};
 
     const SCRIPT: &str = "SSHPOD_PRIVATE_SESSION_TEST";
@@ -115,7 +131,7 @@ mod tests {
         let mut command = Command::new("sh");
         command.args(["-c", &script, "sh"]).args(args);
         if std::env::var_os(MISSED_WAKEUP).is_some() {
-            supervise(command, file, &[])
+            exit(supervise(command, Some(file), &[])?)
         } else {
             run(command, file)
         }

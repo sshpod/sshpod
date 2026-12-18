@@ -43,10 +43,26 @@ pub(super) fn fixture() -> Result<Fixture> {
  shift
  if [ "$4" = sshpod-ssh-stdio ]; then
     program=$(printf '%s' "$3" | sed 's|/usr/sbin/sshd|"$HOME/usr-sbin/sshd"|g; s|/sbin/sshd|"$HOME/sbin/sshd"|g; s|/dev/shm/sshpod-sshd-config.|"$HOME"/sshpod-sshd-config.|g')
-    set -- "$1" "$2" "$program" "$4" "$5"
+    shift 3
+    set -- /bin/sh -c "$program" "$@"
  fi
 "#,
         &shim[end..]
+    );
+    let shim = shim.replace(
+        "case \"$1 $2\" in",
+        r#"case "$*" in
+    *SSHPOD_TEST_PRIVATE*) touch "$HOME/env-visible-in-argv" ;;
+esac
+if [ "$1 $2 $3 $4" = 'exec -i --workdir /' ]; then
+    case "$*" in
+        *sshpod-stage-ssh-environment*)
+            if [ "$5" = --user ]; then shift 2; fi
+            shift 5
+            exec "$@" ;;
+    esac
+fi
+case "$1 $2" in"#,
     );
     script(&podman, &shim)?;
     Ok(f)
@@ -90,44 +106,95 @@ fn stdio_delivers_resolved_remote_environment_without_shell_expansion() -> Resul
     fs::write(state.join("ssh_host_ed25519_key"), b"placeholder-key")?;
     script(
         &f.0.join("sshd"),
-        "#!/bin/sh\nif [ \"$3\" != /dev/null ]; then cat \"$3\"; fi\nprintf '%s\\0' \"$@\"\n",
+        r#"#!/bin/sh
+if [ "$1" = -T ]; then
+    [ -z "${LEGACY_PARSER:-}" ] || exit 1
+    printf '%s\n' 'setenv SSHPOD_SSHD_TEST=a"b'
+    exit 0
+fi
+[ "$3" = /dev/null ] || cat "$3"
+printf '%s\0' "$@"
+"#,
     )?;
     let long = "é".repeat(23_000);
     let tricky = "'\"=$HOME $(touch injected) \\ ";
-    for value in [tricky.to_owned(), format!("{tricky}\nlast\n")] {
+    for provider in ["local", "remote"] {
         fs::write(
             f.0.join("project/.devcontainer.json"),
             serde_json::to_vec(&serde_json::json!({
                 "image": "alpine",
                 "workspaceFolder": "/work tree",
                 "remoteUser": "developer",
-                "remoteEnv": {"EMPTY": "", "VALUE": value, "LONG": long, "GONE": null},
+                "remoteEnv": {"EMPTY": "", "VALUE": tricky, "LONG": long, "GONE": null, "SSHPOD_TEST_PRIVATE": "opaque"},
                 "containerEnv": {"CONTAINER_ONLY": "ignored"}
             }))?,
         )?;
-        let out = succeeded(command(&f, "local", "ssh-proxy").output()?)?;
+        let out = succeeded(command(&f, provider, "ssh-proxy").output()?)?;
         let out = std::str::from_utf8(&out)?;
         let assignments = format!(
-            "\"EMPTY=\" \"LONG={long}\" \"VALUE={}\"",
-            value.replace('\\', "\\\\").replace('"', "\\\"")
+            "\"EMPTY=\" \"LONG={long}\" \"SSHPOD_TEST_PRIVATE=opaque\" \"VALUE={}\" ",
+            tricky.replace('\\', "\\\\").replace('"', "\\\"")
         );
-        if value.contains('\n') {
-            ensure!(
-                out.split('\0')
-                    .any(|arg| arg == format!("SetEnv={assignments}")),
-                "missing multiline SetEnv"
-            );
-        } else {
-            ensure!(
-                out.starts_with(&format!("SetEnv {assignments}\n")),
-                "missing private SetEnv"
-            );
-            assert!(!out.split('\0').any(|arg| arg.starts_with("SetEnv=")));
-        }
+        ensure!(
+            out.starts_with(&format!("SetEnv {assignments}\n")),
+            "missing private SetEnv"
+        );
+        assert!(!out.split('\0').any(|arg| arg.starts_with("SetEnv=")));
         assert!(!out.contains("CONTAINER_ONLY"));
         assert!(!out.contains("GONE"));
         assert!(!f.0.join("injected").exists());
+        assert!(!f.0.join("env-visible-in-argv").exists(), "{provider}");
+        let failure = command(&f, provider, "ssh-proxy")
+            .env("LEGACY_PARSER", "1")
+            .output()?;
+        assert!(!failure.status.success());
+        assert!(String::from_utf8(failure.stderr)?.contains("OpenSSH 8.7 or newer"));
     }
+    Ok(())
+}
+
+#[test]
+fn stdio_rejects_multiline_environment_before_launching_a_process_with_it() -> Result<()> {
+    let f = fixture()?;
+    fs::write(
+        f.0.join("project/.devcontainer.json"),
+        r#"{"image":"alpine","workspaceFolder":"/work tree","remoteUser":"developer","remoteEnv":{"SSHPOD_TEST_PRIVATE":"first\nlast","OTHER":"synthetic"}}"#,
+    )?;
+    let output = command(&f, "local", "ssh-proxy").output()?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8(output.stderr)?.contains("multiline remoteEnv"));
+    assert!(!f.0.join("relay-executions").exists());
+    Ok(())
+}
+
+#[test]
+fn stdio_uses_remote_state_directory_for_host_identity_and_cleans_private_files() -> Result<()> {
+    let f = fixture()?;
+    let state = f.0.join("alternate");
+    fs::create_dir_all(state.join("sshpod-sshd"))?;
+    let key = state.join("sshpod-sshd/ssh_host_ed25519_key");
+    fs::write(&key, "placeholder")?;
+    fs::write(
+        f.0.join("project/.devcontainer.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "image":"alpine", "workspaceFolder":"/work tree", "remoteUser":"developer",
+            "remoteEnv":{"XDG_STATE_HOME":state}
+        }))?,
+    )?;
+    script(
+        &f.0.join("sshd"),
+        "#!/bin/sh\nprintf '%s\\n' \"$3\" \"$5\"\n",
+    )?;
+    let output = String::from_utf8(succeeded(command(&f, "local", "ssh-proxy").output()?)?)?;
+    let (staged, host_key) = output
+        .trim_end()
+        .split_once('\n')
+        .ok_or_else(|| anyhow::anyhow!("missing config/key output"))?;
+    assert_eq!(host_key, format!("HostKey={}", key.display()));
+    let directory = Path::new(staged)
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("test fixture missing staging directory"))?;
+    assert!(!directory.exists());
     Ok(())
 }
 

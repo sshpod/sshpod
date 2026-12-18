@@ -332,6 +332,15 @@ impl Executor {
         Err(error).with_context(|| format!("could not open session on provider {:?}", self.name))
     }
 
+    /// Keep the client process available to retire a private staging lease.
+    pub(crate) fn wait_for_binary_session(&self, args: &[String]) -> Result<ExitStatus> {
+        let spec = self.transport(&self.provider.podman(), args, None, false, Prompts::Allowed);
+        let mut command = Command::new(spec.program);
+        command.args(spec.args);
+        super::session::wait(command)
+            .with_context(|| format!("could not open session on provider {:?}", self.name))
+    }
+
     /// A local session reads the private file through an inherited descriptor
     /// that is already unlinked, so nothing remains on disk once sshpod execs.
     /// SSH sessions own stdin and cannot receive a file this way.

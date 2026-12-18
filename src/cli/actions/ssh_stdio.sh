@@ -4,6 +4,21 @@ fail() {
     exit 1
 }
 
+overlay=
+stage=${2:-}
+if [ -n "$stage" ]; then
+    [ -d "$stage" ] && [ ! -L "$stage" ] &&
+        [ -f "$stage/environment" ] && [ ! -L "$stage/environment" ] ||
+        fail 'Cannot read the private OpenSSH stdio environment'
+    {
+        IFS= read -r home && IFS= read -r state && IFS= read -r path &&
+            IFS= read -r overlay
+    } <"$stage/environment" || fail 'Incomplete private OpenSSH stdio environment'
+    case $home in +*) HOME=${home#+}; export HOME ;; -) unset HOME ;; esac
+    case $state in +*) XDG_STATE_HOME=${state#+}; export XDG_STATE_HOME ;; -) unset XDG_STATE_HOME ;; esac
+    case $path in +*) PATH=${path#+}; export PATH ;; -) unset PATH ;; esac
+fi
+
 if [ -f /usr/sbin/sshd ] && [ -x /usr/sbin/sshd ]; then
     sshd=/usr/sbin/sshd
 elif [ -f /sbin/sshd ] && [ -x /sbin/sshd ]; then
@@ -96,28 +111,22 @@ if [ -n "${SSHPOD:-}" ]; then
     esac
 fi
 
-# A file keeps ordinary resolved values out of sshd's arguments. OpenSSH
-# reads config files line by line, so a literal line break needs -o instead.
 config=/dev/null
-case ${SSHPOD_SSHD_SETENV:-} in
-    '') ;;
-    *) set_env="${set_env:+$set_env }$SSHPOD_SSHD_SETENV" ;;
-esac
-if [ -n "${SSHPOD_SSHD_SETENV:-}" ]; then
-    case $set_env in
-        *'
-'*) ;;
-        *)
-            tmp=$(mktemp /dev/shm/sshpod-sshd-config.XXXXXXXX) || fail 'Cannot stage the OpenSSH stdio environment in /dev/shm'
-            trap 'rm -f -- "$tmp"' EXIT
-            trap 'exit 1' HUP INT TERM
-            printf 'SetEnv %s\n' "$set_env" >"$tmp" || fail 'Cannot write the OpenSSH stdio environment'
-            config=$tmp
-            set_env=
+if [ -n "$overlay" ]; then
+    # Older OpenSSH builds silently misparse escaped quotes and backslashes.
+    # Check the parser with a fixed value so diagnostics never disclose remoteEnv.
+    case $overlay in
+        *\\*)
+            "$sshd" -T -f /dev/null -o "HostKey=$key" -o 'SetEnv="SSHPOD_SSHD_TEST=a\"b"' 2>/dev/null |
+                grep -Fqx 'setenv SSHPOD_SSHD_TEST=a"b' ||
+                fail 'Escaped remoteEnv values require OpenSSH 8.7 or newer for stdio'
             ;;
     esac
+    config=$stage/config
+    printf 'SetEnv %s%s\n' "${set_env:+$set_env }" "$overlay" >"$config" ||
+        fail 'Cannot write the private OpenSSH stdio configuration'
+    set_env=
 fi
-unset SSHPOD_SSHD_SETENV
 
 set -- -i -f "$config" \
     -o "HostKey=$key" \
@@ -133,7 +142,4 @@ set -- -i -f "$config" \
 if [ -n "$set_env" ]; then
     set -- "$@" -o "SetEnv=$set_env"
 fi
-if [ "$config" = /dev/null ]; then
-    exec "$sshd" "$@"
-fi
-"$sshd" "$@"
+exec "$sshd" "$@"

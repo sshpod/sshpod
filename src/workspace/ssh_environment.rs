@@ -4,34 +4,66 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, ensure};
 
-pub(super) fn stdio(
+pub(super) fn run(
+    target: &super::user_env::ProbeTarget<'_>,
+    folder: &str,
     session: &BTreeMap<String, Option<String>>,
-) -> Result<BTreeMap<String, Option<String>>> {
-    let mut set_env = String::new();
+    command: &[String],
+) -> Result<()> {
+    let payload = stdio(session)?;
+    crate::podman::session_with_ssh_environment(
+        target.executor,
+        target.container,
+        folder,
+        target.user,
+        command,
+        payload.as_bytes(),
+    )
+}
+
+fn stdio(session: &BTreeMap<String, Option<String>>) -> Result<String> {
+    if session.is_empty() {
+        return Ok(String::new());
+    }
     for (name, value) in crate::podman::assigned_environment(session) {
         ensure!(
             !name.is_empty() && !name.contains(['=', '\0', '\r', '\n']) && !value.contains('\0'),
             "remoteEnv contains a name or value that OpenSSH stdio cannot represent"
         );
-        if !set_env.is_empty() {
-            set_env.push(' ');
+        ensure!(
+            !value.contains('\n'),
+            "OpenSSH stdio cannot deliver a multiline remoteEnv value privately; use --sshpod-agent with non-sensitive values, or use a workspace secret file for sensitive data"
+        );
+    }
+    let mut payload = String::new();
+    // Restore the pre-authentication launcher's prior inputs without exposing
+    // them in argv or interpreting them as shell code.
+    for name in ["HOME", "XDG_STATE_HOME", "PATH"] {
+        match session.get(name) {
+            Some(Some(value)) => {
+                payload.push('+');
+                payload.push_str(value);
+            }
+            Some(None) => payload.push('-'),
+            None => (),
         }
+        payload.push('\n');
+    }
+    for (name, value) in crate::podman::assigned_environment(session) {
         // sshd_config uses OpenSSH argv quoting, independently of the shell.
-        set_env.push('"');
+        payload.push('"');
         for character in name.chars().chain(['=']).chain(value.chars()) {
             if matches!(character, '"' | '\\') {
-                set_env.push('\\');
+                payload.push('\\');
             }
-            set_env.push(character);
+            payload.push(character);
         }
-        set_env.push('"');
+        payload.push_str("\" ");
     }
+    payload.push('\n');
     ensure!(
-        set_env.len() <= 120 * 1024,
+        payload.len() <= 120 * 1024,
         "remoteEnv exceeds the 120 KiB OpenSSH stdio environment limit"
     );
-    Ok(BTreeMap::from([(
-        "SSHPOD_SSHD_SETENV".into(),
-        Some(set_env),
-    )]))
+    Ok(payload)
 }

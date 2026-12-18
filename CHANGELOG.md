@@ -6,7 +6,9 @@ may be combined or rewritten as the prototype evolves.
 
 ## Unreleased
 
-- Deliver resolved `remoteEnv` values to native OpenSSH stdio shells and commands.
+- Deliver resolved single-line `remoteEnv` values to native OpenSSH stdio shells
+  and commands through a private configuration file. Preserve the configured
+  host-key location and reject multiline values before starting the server.
 - Warn when a new container lacks keys for a managed SSH entry, and report
   missing authorization from `ssh-config --check`.
 - Show the recorded Git ref, current branch and origin ref availability in

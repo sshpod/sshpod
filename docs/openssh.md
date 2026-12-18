@@ -71,11 +71,15 @@ use the environment configured by their server administrator. The embedded
 `--sshpod-agent` server inherits the container environment and applies
 `remoteEnv` through its process environment.
 
-The generated stdio configuration uses a private file in `/dev/shm` for single-line
-assignments. An environment containing a newline uses an OpenSSH command-line
-option because the server reads configuration files one line at a time.
-Keep sensitive values in workspace secret files. The encoded overlay is bounded
-to 120 KiB, and quote or backslash escapes use the OpenSSH 8.7+ parser.
+The generated stdio server stages single-line assignments over a separate
+private stream and removes the configuration when the session closes. It
+keeps using the workspace's resolved `HOME`, `XDG_STATE_HOME`, and `PATH` to
+start the server, so an existing host-key volume remains in use. The encoded
+environment is bounded to 120 KiB. Quote or backslash escapes require the
+OpenSSH 8.7+ parser. Because OpenSSH splits configuration files at literal
+newlines, stdio rejects multiline assignments before launching the server.
+Use the embedded transport for multiline non-sensitive values and workspace
+secret files for sensitive data.
 
 ```sh
 sshpod up demo --provider vm

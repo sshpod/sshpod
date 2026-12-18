@@ -2,10 +2,85 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 use super::{commands::exec_args, environment_file::Delivery, time_limit};
 use crate::provider::{Bounded, Deadline, Executor, validate_name};
+
+pub(crate) fn session_with_ssh_environment(
+    executor: &Executor,
+    container: &str,
+    folder: &str,
+    user: Option<&str>,
+    session_command: &[String],
+    payload: &[u8],
+) -> Result<()> {
+    let (program, rest) = session_command
+        .split_first()
+        .context("missing OpenSSH server command")?;
+    let environment = BTreeMap::new();
+    let mut args = exec_args(
+        container,
+        folder,
+        user,
+        &environment,
+        program,
+        rest,
+        Delivery::Arguments,
+    )
+    .args;
+    args.insert(1, "-i".into());
+    if payload.is_empty() {
+        return executor.session(&args, false, None);
+    }
+    let mut staging = command(
+        container,
+        user,
+        "/bin/sh",
+        &[
+            "-c".into(),
+            include_str!("ssh_environment.sh").into(),
+            "sshpod-stage-ssh-environment".into(),
+            payload.len().to_string(),
+        ],
+    );
+    staging.insert(1, "-i".into());
+    let mut lease = executor.private_conversation(&executor.provider().podman(), &staging)?;
+    let deadline = Deadline::from(time_limit(Duration::from_secs(15)));
+    lease
+        .write(payload, deadline)
+        .context("stage the private OpenSSH environment")?;
+    let directory = lease
+        .line(128, deadline)
+        .context("open the private OpenSSH environment directory")?;
+    ensure!(
+        valid_stage_directory(&directory),
+        "provider returned an invalid OpenSSH staging directory"
+    );
+    args.push(directory);
+    let status = executor.wait_for_binary_session(&args);
+    if !lease
+        .complete(time_limit(Duration::from_secs(5)).into())
+        .is_ok_and(|status| status.success())
+    {
+        crate::progress::emit(
+            crate::progress::Level::Warn,
+            format_args!(
+                "could not confirm OpenSSH environment cleanup on provider {:?}",
+                executor.provider_name()
+            ),
+        );
+    }
+    crate::provider::exit_session(status?)
+}
+
+fn valid_stage_directory(path: &str) -> bool {
+    path.strip_prefix("/dev/shm/sshpod-stdio.")
+        .or_else(|| path.strip_prefix("/tmp/sshpod-stdio."))
+        .is_some_and(|suffix| {
+            suffix.len() == 10 && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+}
 
 #[derive(Debug)]
 pub(crate) struct NoAuthorizedKeys;

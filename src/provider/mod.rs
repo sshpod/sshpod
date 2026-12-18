@@ -11,6 +11,7 @@ mod git_url;
 mod private_file;
 pub(crate) mod probe;
 mod session;
+pub(crate) use session::exit as exit_session;
 
 use std::{borrow::Cow, path::PathBuf};
 

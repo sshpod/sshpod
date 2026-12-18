@@ -152,6 +152,18 @@ impl<'a> SessionMode<'a> {
                 }
         )
     }
+
+    const fn manages_stdio_environment(self) -> bool {
+        matches!(
+            self,
+            Self::OpenSsh {
+                transport: OpenSshTransport::Stdio {
+                    managed_config: true
+                },
+                ..
+            }
+        )
+    }
 }
 
 pub(crate) fn enter(
@@ -444,7 +456,6 @@ fn run_session(
     if let SessionMode::OpenSshSetup(setup) = mode {
         return setup_openssh_session(executor, &container.id, user.as_deref(), setup);
     }
-    let generation = target.agent.generation(executor, container)?;
     let defaults = podman::container_image_defaults(executor, container)?;
     let folder = session_folder(executor, container, config, source, workspace)?;
     let folder = folder.as_ref();
@@ -469,6 +480,11 @@ fn run_session(
         workspace,
         setting: ProbeSetting::with_image(config, defaults.probe),
     };
+    if mode.manages_stdio_environment() {
+        let command = command.context("missing OpenSSH stdio command")?;
+        return super::ssh_environment::run(&probe, folder, &session, command).map(|()| None);
+    }
+    let generation = target.agent.generation(executor, container)?;
     let mut env = session_environment(&probe, user_environment, &session, mode, command.is_some())?;
     if mode.uses_companion() {
         return CompanionSession {
@@ -482,21 +498,21 @@ fn run_session(
         .map(|()| None);
     }
     podman::warn_exposed(podman::assigned_environment(&env));
-    let mut lease = None;
     let shell: Vec<String>;
-    let command = if let Some(argv) = command {
-        argv
+    let (command, lease) = if let Some(argv) = command {
+        (argv, None)
     } else {
         let hook = config.lifecycle.post_attach.as_ref();
-        if target.agent == Policy::Explicit && hook.is_some_and(super::lifecycle::launches_command)
-        {
-            lease = start_lease(executor, generation.as_ref())?;
-            if let Some(lease) = &lease {
-                session.insert("SSH_AUTH_SOCK".into(), Some(lease.socket.clone()));
-            }
-        }
-        shell = attach(&probe, user_environment, folder, &session, hook)?;
-        &shell
+        let (selected, lease) = attach_with_lease(
+            &probe,
+            user_environment,
+            folder,
+            &mut session,
+            hook,
+            (target.agent, generation.as_ref()),
+        )?;
+        shell = selected;
+        (shell.as_slice(), lease)
     };
     let _lease = prepare_session_identity(
         &probe,
@@ -517,6 +533,25 @@ fn run_session(
         mode.io(),
     )
     .map(|()| None)
+}
+
+fn attach_with_lease(
+    probe: &ProbeTarget<'_>,
+    cache: &mut UserEnvCache,
+    folder: &str,
+    session: &mut BTreeMap<String, Option<String>>,
+    hook: Option<&LifecycleCommand>,
+    agent: (Policy, Option<&Generation>),
+) -> Result<(Vec<String>, Option<Lease>)> {
+    let (policy, generation) = agent;
+    let mut lease = None;
+    if policy == Policy::Explicit && hook.is_some_and(super::lifecycle::launches_command) {
+        lease = start_lease(probe.executor, generation)?;
+        if let Some(lease) = &lease {
+            session.insert("SSH_AUTH_SOCK".into(), Some(lease.socket.clone()));
+        }
+    }
+    Ok((attach(probe, cache, folder, session, hook)?, lease))
 }
 
 fn prepare_session_identity(
@@ -583,17 +618,6 @@ fn session_environment(
     mode: SessionMode<'_>,
     executing: bool,
 ) -> Result<BTreeMap<String, Option<String>>> {
-    if matches!(
-        mode,
-        SessionMode::OpenSsh {
-            transport: OpenSshTransport::Stdio {
-                managed_config: true
-            },
-            ..
-        }
-    ) {
-        return super::ssh_environment::stdio(session);
-    }
     let private = podman::session_uses_private_file(probe.executor);
     if !mode.is_binary() && !private && executing {
         user_env::skip_for_ssh_exec(probe.setting, probe.executor.provider_name());
