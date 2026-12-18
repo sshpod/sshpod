@@ -23,6 +23,8 @@ sshpod_check_version() {
         return
     fi
     if ! sshpod_release=$(sshpod_capture_output 128 "$1" --version); then
+        # A verbose command can get SIGPIPE at the cap. Keep the original
+        # readiness check available even if collecting its version fails.
         "$1" --version >/dev/null 2>&1
         return
     fi

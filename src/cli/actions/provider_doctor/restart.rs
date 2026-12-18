@@ -21,6 +21,7 @@ pub(super) enum Support {
     #[default]
     Unknown,
     UnrecognizedUnit,
+    ExecutableUnavailable,
     ExecutableMismatch,
     UnverifiedRelease,
     AlwaysOnly,
@@ -76,6 +77,10 @@ impl Support {
             (_, _, Self::Supported) => (
                 Outcome::Pass,
                 "installed unit selects eligible unless-stopped containers at boot and preserves their restart eligibility at shutdown",
+            ),
+            (_, _, Self::ExecutableUnavailable) => (
+                Outcome::Warn,
+                "unknown. Could not verify the provider's Podman executable path",
             ),
             (_, _, Self::ExecutableMismatch) => (
                 Outcome::Warn,
@@ -155,7 +160,9 @@ fn classify(unit: &str, executable: &str) -> Option<Support> {
     let mut config = Unit::default();
     for line in unit.lines().map(str::trim_ascii) {
         // systemctl cat prefixes each fragment with its absolute path.
-        // Systemd starts parsing each file outside any section.
+        // Systemd starts each file outside any section. These headers are
+        // indistinguishable from absolute-path comments, so either can
+        // cause an unknown result if the following directives lack a section.
         if line.starts_with("# /") {
             section = "";
         }
@@ -216,10 +223,7 @@ fn classify_commands(unit: &Unit<'_>, executable: &str) -> Option<Support> {
     if !unit.oneshot || !unit.remain_after_exit {
         return None;
     }
-    let (program, start) = arguments(unit.start?, unit.logging)?;
-    if program != executable {
-        return Some(Support::ExecutableMismatch);
-    }
+    let (start_program, start) = arguments(unit.start?, unit.logging)?;
     match start.as_slice() {
         ["start", "--all" | "-a", "--filter", "restart-policy=always"]
         | ["start", "--all" | "-a", "--filter=restart-policy=always"] => Some(Support::AlwaysOnly),
@@ -234,8 +238,11 @@ fn classify_commands(unit: &Unit<'_>, executable: &str) -> Option<Support> {
             "--all" | "-a",
             "--filter=should-start-on-boot=true",
         ] => {
-            let (program, stop) = arguments(unit.stop?, unit.logging)?;
-            if program != executable {
+            if executable.is_empty() {
+                return Some(Support::ExecutableUnavailable);
+            }
+            let (stop_program, stop) = arguments(unit.stop?, unit.logging)?;
+            if start_program != executable || stop_program != executable {
                 return Some(Support::ExecutableMismatch);
             }
             match stop.as_slice() {

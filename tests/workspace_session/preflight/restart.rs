@@ -150,18 +150,70 @@ fn doctor_grades_the_installed_restart_unit_even_with_a_conflicting_version() ->
             f.0.join("restart.service"),
             unit.unwrap_or_default().replace("@@PODMAN@@", executable),
         )?;
-        let output = f
-            .command("local")
-            .env("SCOPE", scope)
-            .env("UNIT_STATE", enabled)
-            .env("UNIT_READABLE", if unit.is_some() { "yes" } else { "no" })
-            .env("PODMAN_VERSION", version)
-            .args(["doctor", "--provider", "local", "--output", "json"])
-            .output()?;
+        let output = doctor(&f, scope, enabled, unit.is_some(), version)?;
         verify_restart_rows(&output, enabled, status, detail)
             .with_context(|| format!("{scope} {enabled} {version}"))?;
     }
     Ok(())
+}
+
+#[test]
+fn doctor_keeps_unverifiable_executables_and_oversized_versions_advisory() -> Result<()> {
+    let f = Fixture::new()?;
+    let fixture = prepare(&f)?;
+    let podman = f.0.join("podman");
+    let executable = podman
+        .to_str()
+        .context("fixture needs a UTF-8 Podman path")?;
+    fs::write(
+        f.0.join("restart.service"),
+        NEW.replace("@@PODMAN@@", executable),
+    )?;
+
+    script(
+        &podman,
+        &fixture.replace(
+            "printf '%s\\n' \"$PODMAN_VERSION\"; exit 0",
+            "exec head -c 70000 /dev/zero",
+        ),
+    )?;
+    let output = doctor(&f, "user", "enabled", true, "")?;
+    verify_restart_rows(
+        &output,
+        "enabled",
+        "warn",
+        "release does not establish support",
+    )?;
+
+    script(&f.0.join("custom podman"), &fixture)?;
+    let config = f.0.join("sshpod/config.yaml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)?.replacen("/podman'", "/custom podman'", 1),
+    )?;
+    let output = doctor(&f, "user", "enabled", true, "podman version 5.8.2")?;
+    verify_restart_rows(
+        &output,
+        "enabled",
+        "warn",
+        "Could not verify the provider's Podman executable path",
+    )
+}
+
+fn doctor(
+    f: &Fixture,
+    scope: &str,
+    enabled: &str,
+    readable: bool,
+    version: &str,
+) -> std::io::Result<Output> {
+    f.command("local")
+        .env("SCOPE", scope)
+        .env("UNIT_STATE", enabled)
+        .env("UNIT_READABLE", if readable { "yes" } else { "no" })
+        .env("PODMAN_VERSION", version)
+        .args(["doctor", "--provider", "local", "--output", "json"])
+        .output()
 }
 
 fn verify_restart_rows(output: &Output, enabled: &str, status: &str, detail: &str) -> Result<()> {

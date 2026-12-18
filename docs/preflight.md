@@ -83,13 +83,13 @@ It reads the installed `podman-restart.service` and its drop-ins using the
 systemd user manager for rootless Podman or the system manager for rootful
 Podman. Recognized commands show whether the unit selects eligible
 `unless-stopped` containers at boot and preserves their eligibility at
-shutdown. An incomplete read, unfamiliar commands or settings, or a unit
-that names a different executable path from the provider's Podman yields
-`unknown`. A modern unit paired with an older or unparseable Podman release
-also yields `unknown`, since a backport may have changed which options the
-binary accepts. When the unit
-cannot be read, the version gives an upstream baseline and the installed
-behavior remains `unknown`.
+shutdown. Incomplete reads or unfamiliar commands or settings yield `unknown`.
+Units that select `unless-stopped` also require a verifiable executable path
+that matches the provider's Podman path. An older or unparseable release
+leaves support `unknown` because the binary may lack the unit's options.
+Distribution builds can backport those options without changing the reported
+release. When the unit cannot be read, the version gives an upstream baseline
+and the installed behavior remains `unknown`.
 
 The policy result covers the commands in the unit. The systemd manager's
 environment, container storage configuration, and login lingering can also

@@ -40,6 +40,10 @@ fn does_not_infer_support_from_an_unrecognized_unit_or_a_restrictive_override() 
         modern.replace("start --all", "start \\\n --all"),
         modern.replace("start --all", "start\0 --all"),
         modern.replace("start --all", "start --all --latest"),
+        modern.replace(
+            "Type=oneshot",
+            "# /etc/containers/containers.conf controls the engine\nType=oneshot",
+        ),
         modern.replace("$LOGGING", "$OTHER"),
         modern.replace("--log-level=info", "--remote"),
         modern.replace(
@@ -71,6 +75,26 @@ fn a_different_executable_makes_boot_policy_unknown() {
         assert_eq!(support, Support::ExecutableMismatch);
         assert_eq!(support.check(true, true).status, Outcome::Warn);
     }
+}
+
+#[test]
+fn an_unverified_executable_is_unknown_for_a_modern_unit() {
+    let modern = installed(NEW);
+    let tail = format!("\npodman version 5.8.2\n{modern}{UNIT_COMPLETE}");
+    let support = Support::parse(Some(&tail));
+    assert_eq!(support, Support::ExecutableUnavailable);
+    let check = support.check(true, true);
+    assert_eq!(check.status, Outcome::Warn);
+    assert!(check.detail.contains("Could not verify"));
+}
+
+#[test]
+fn an_always_only_filter_is_reported_even_when_the_executable_differs() {
+    let old = installed(OLD).replace(PODMAN, "/bin/podman");
+    assert_eq!(
+        parse("podman version 5.7.1", &format!("{old}{UNIT_COMPLETE}")),
+        Support::AlwaysOnly
+    );
 }
 
 #[test]
