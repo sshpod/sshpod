@@ -120,17 +120,19 @@ mod tests {
 
     #[test]
     fn refuses_oversize_and_partial_samples_and_idle_commands() {
-        for (script, diagnostic) in [
-            ("printf 'too-long\\n'", "exceeds its size limit"),
-            ("printf bad", "incomplete provider telemetry"),
-            ("exec sleep 10", "provider telemetry timed out"),
+        // Only the idle command may run into its limit: a slow shell start
+        // must not turn the other two into timeouts.
+        for (script, limit, diagnostic) in [
+            ("printf 'too-long\\n'", 30_000, "exceeds its size limit"),
+            ("printf bad", 30_000, "incomplete provider telemetry"),
+            ("exec sleep 10", 200, "provider telemetry timed out"),
         ] {
             let mut command = Command::new("/bin/sh");
             command.args(["-c", script]);
             let result = run(
                 command,
                 ProcessGroup::Isolated,
-                Duration::from_millis(200),
+                Duration::from_millis(limit),
                 4,
                 |_| Ok(()),
             );
