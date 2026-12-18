@@ -28,6 +28,8 @@ may be combined or rewritten as the prototype evolves.
   the same filterable warning channel.
 
 ### Fixed
+- Print disk and inode availability in `monitor` text without quotes, as in
+  `status --health`.
 - Explain standalone mount drift by container target, with a single line for
   each added, removed, or changed mount and a separate line for reordered
   mounts. Mount changes come first in the twelve-line list. Ambiguous mounts

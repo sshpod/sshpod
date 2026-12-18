@@ -36,7 +36,7 @@ const MONITOR_OPTIONS: &[&str] = &[
 pub(super) fn run_action(provider: &str, action: &str) -> Result<()> {
     let mut args = vec![
         "sshpod",
-        if action == "monitor" {
+        if matches!(action, "monitor" | "monitor-text") {
             "monitor"
         } else {
             "status"
@@ -49,6 +49,7 @@ pub(super) fn run_action(provider: &str, action: &str) -> Result<()> {
         "health-text" => args.push("--health"),
         "health-json" => args.extend(["--health", "--output", "json", "--secrets"]),
         "plain-json" => args.extend(["--output", "json"]),
+        "monitor-text" => args.push("--once"),
         "monitor" => {
             args.extend(["--once", "--output", "json"]);
             args.extend_from_slice(MONITOR_OPTIONS);
@@ -137,8 +138,8 @@ fn reports_health_in_text_and_json_on_both_providers() -> Result<()> {
                     "Workspace health: sampled",
                     "Memory: 512.0 MiB / 1.0 GiB",
                     "CPU:",
-                    "Disk:",
-                    "Inodes:",
+                    "Disk: 1.0 GiB / 2.0 GiB available",
+                    "Inodes: 512 / 1024 available",
                     "Health issue: cgroup (fixture issue)",
                 ] {
                     assert!(text.contains(label), "{text}");
@@ -285,5 +286,34 @@ fn monitor_streams_json_and_forwards_exact_argv_on_both_providers() -> Result<()
         args.extend_from_slice(MONITOR_OPTIONS);
         assert_runtime(&f, provider, true, &args)?;
     }
+    Ok(())
+}
+
+#[test]
+fn monitor_prints_capacity_without_quotes_and_escapes_agent_text() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut snapshot = prepare(&f, true)?;
+    *snapshot
+        .pointer_mut("/workspace/workspace_folder")
+        .context("missing fixture workspace folder")? = Value::from("/work tree/\n\x1b[2J");
+    *snapshot
+        .pointer_mut("/issues/0/message")
+        .context("missing fixture issue")? = Value::from("bad\r\n\u{202e}text");
+    fs::write(f.root.join("snapshot.json"), format!("{snapshot}\n"))?;
+
+    let output = success(probe::fixture_output(
+        f.command("remote", "monitor-text")?,
+        "workspace monitor text fixture",
+    )?)?;
+    let text = String::from_utf8(output)?;
+    for expected in [
+        r#"Workspace folder: "/work tree/\n\u{1b}[2J""#,
+        "Disk: 1.0 GiB / 2.0 GiB available",
+        "Inodes: 512 / 1024 available",
+        r#"Health issue: "cgroup (bad\r\n\u{202e}text)""#,
+    ] {
+        assert!(text.lines().any(|line| line == expected), "{text:?}");
+    }
+    assert!(!text.contains(['\x1b', '\r', '\u{202e}']), "{text:?}");
     Ok(())
 }

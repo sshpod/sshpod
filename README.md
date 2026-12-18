@@ -836,8 +836,20 @@ zero-agent), or run `sshpod monitor` for continuous sampling and optional
 [Herdr](https://herdr.dev) `sshpod:health` notifications alongside either
 native OpenSSH or `--sshpod-agent`. These observations come from the verified container, independently of repository edits and
 current grants. Monitor shows binary memory and disk units and CPU cores used
-between samples. `--once` takes a baseline before printing its sample. Memory
-text and alerts use the cgroup v2 working set, `memory.current - inactive_file`
+between samples. `--once` takes a baseline before printing its sample. The
+sample includes rows like these:
+
+```text
+Workspace folder: "/workspaces/myproject"
+Memory: 512.0 MiB / 1.0 GiB (50% of limit)
+CPU: 0.10 cores in use, 50000 µs quota / 100000 µs (20% of limit)
+Disk: 26.5 GiB / 31.4 GiB available
+Inodes: 16415160 / 16514048 available
+Disk pressure: 15%
+Inode pressure: 0%
+```
+
+Memory text and alerts use the cgroup v2 working set, `memory.current - inactive_file`
 floored at zero, as in Docker's cgroup v2 stats. JSON retains the raw
 `memory.current_bytes`, `memory.inactive_file_bytes` and `memory.max_bytes`.
 When the inactive file counter is unavailable, working-set usage and pressure

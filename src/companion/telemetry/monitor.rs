@@ -309,11 +309,9 @@ fn write_sample(
                     .map(|cpus| format!("{cpus} cores"));
                 writeln!(out, "CPU: {usage}, {limit}{}", cpu.note(capacity))?;
             }
-            _ => writeln!(
-                out,
-                "{label}: {}",
-                crate::diagnostics::bounded_quote(&value)
-            )?,
+            // These rows contain only formatted numeric counters or fixed text.
+            "Disk" | "Inodes" => writeln!(out, "{label}: {value}")?,
+            _ => writeln!(out, "{label}: {}", bounded_quote(&value))?,
         }
     }
     for (name, label) in [("disk", "Disk"), ("inodes", "Inode")] {
@@ -516,7 +514,14 @@ mod tests {
         assert!(text.contains("512.0 MiB / unlimited"));
         assert!(text.contains("rate unavailable, unlimited"));
         assert!(text.contains("host capacity unavailable"));
-        assert!(text.contains("1.0 GiB / 2.0 GiB available"));
+        assert!(
+            text.lines()
+                .any(|line| line == "Disk: 1.0 GiB / 2.0 GiB available")
+        );
+        assert!(
+            text.lines()
+                .any(|line| line == "Inodes: 512 / 1024 available")
+        );
         assert!(!text.contains("54321 µs used"));
         Ok(())
     }

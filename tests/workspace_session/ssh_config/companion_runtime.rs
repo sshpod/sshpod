@@ -335,7 +335,7 @@ fn cli_worker() -> Result<()> {
         "proxy" | "probe" => {
             ssh_config::proxy_companion_checked("demo", Some(&provider), action == "probe")
         }
-        "health-text" | "health-json" | "plain-json" | "monitor" => {
+        "health-text" | "health-json" | "plain-json" | "monitor" | "monitor-text" => {
             telemetry::run_action(&provider, &action)
         }
         _ => bail!("unexpected companion session fixture action"),
