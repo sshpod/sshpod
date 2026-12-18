@@ -102,7 +102,7 @@ impl Mappings {
 pub(crate) struct RuntimeInfo {
     pub(crate) rootless: Option<bool>,
     pub(crate) selinux_enabled: Option<bool>,
-    pub(crate) service_is_remote: Option<bool>,
+    service_is_remote: Option<bool>,
     pub(crate) uid_mappings: Mappings,
     pub(crate) gid_mappings: Mappings,
 }
@@ -112,6 +112,13 @@ impl RuntimeInfo {
     /// most five positions leaves every fact unknown.
     pub(crate) fn decode(payload: &str) -> Self {
         serde_json::from_str(payload).unwrap_or_default()
+    }
+
+    pub(crate) const fn local_rootless(&self) -> Option<bool> {
+        match self.service_is_remote {
+            Some(false) => self.rootless,
+            _ => None,
+        }
     }
 
     /// Disabled comes from the engine. Otherwise the provider's enforcement file speaks for the engine only when the engine

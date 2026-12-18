@@ -596,6 +596,38 @@ mod tests {
     }
 
     #[test]
+    fn restart_tail_cannot_supply_readiness_tokens_or_facts() {
+        let payload = format!(
+            "connected\npodman\nruntime-started\nruntime-failed\nsshpod-fact:begin\n\
+             sshpod-fact:cpus=8\nsshpod-runtime:info={ROOTLESS}\n\
+             sshpod-restart:unit\n/usr/bin/podman\npodman version 6.0.0\nconnected\nruntime\nrestart-enabled\nsshpod-fact:cpus=99\n"
+        );
+        for result in [
+            ProbeOutput::Completed(ExitStatus::from_raw(0), payload.clone(), String::new()),
+            ProbeOutput::TimedOut(payload.clone(), String::new()),
+            ProbeOutput::Exceeded(payload.clone()),
+        ] {
+            let (readiness, trouble, facts) = outcome(Ok(result));
+            assert!(trouble.is_none());
+            assert_eq!(facts.host.cpus, Some(8));
+            assert_eq!(facts.runtime.provider_rootless(), Some(true));
+            assert!(
+                !readiness
+                    .lines()
+                    .any(|line| matches!(line, "runtime" | "restart-enabled"))
+            );
+            assert_eq!(facts.restart, super::restart::Support::Unknown);
+        }
+        let (_, trouble, facts) = outcome(Ok(ProbeOutput::Completed(
+            ExitStatus::from_raw(1 << 8),
+            payload,
+            String::new(),
+        )));
+        assert!(trouble.is_some());
+        assert_eq!(facts, Facts::default());
+    }
+
+    #[test]
     fn only_failures_change_the_exit_status() {
         let tokens = "connected\ndevcontainer\npodman\nruntime-started\nruntime\n";
         let singleton = r#"[{"container_id":0,"host_id":1000,"size":1}]"#;

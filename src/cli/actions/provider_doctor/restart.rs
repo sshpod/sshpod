@@ -6,8 +6,9 @@ use super::{CheckResult, Outcome};
 
 const UNIT: &str = "\nsshpod-restart:unit\n";
 const UNIT_COMPLETE: &str = "\nsshpod-restart:unit-complete\n";
-const VERSION: &str = "\nsshpod-restart:version\n";
-const VERSION_COMPLETE: &str = "\nsshpod-restart:version-complete\n";
+const UNIT_UNREADABLE: &str = "\nsshpod-restart:unit-unreadable\n";
+const START_RELEASE: (u32, u32, u32) = (5, 8, 0);
+const STOP_RELEASE: (u32, u32, u32) = (5, 8, 2);
 
 pub(super) fn split(output: &str) -> (&str, Option<&str>) {
     output
@@ -20,6 +21,8 @@ pub(super) enum Support {
     #[default]
     Unknown,
     UnrecognizedUnit,
+    ExecutableMismatch,
+    UnverifiedRelease,
     AlwaysOnly,
     StopsAsUser,
     Supported,
@@ -28,27 +31,31 @@ pub(super) enum Support {
 
 impl Support {
     pub(super) fn parse(tail: Option<&str>) -> Self {
-        let Some(tail) = tail else {
+        let Some((executable, (version, unit))) = tail
+            .and_then(|tail| tail.split_once('\n'))
+            .and_then(|(executable, tail)| Some((executable, tail.split_once('\n')?)))
+        else {
             return Self::Unknown;
         };
-        if let Some(unit) = tail.strip_suffix(UNIT_COMPLETE) {
-            return classify(unit).unwrap_or(Self::UnrecognizedUnit);
-        }
-        let release = tail
-            .rsplit_once(VERSION)
-            .and_then(|(_, version)| version.strip_suffix(VERSION_COMPLETE))
-            .and_then(|version| version.trim_ascii().strip_prefix("podman version "))
-            .and_then(|version| {
-                // A prerelease string does not establish the upstream release baseline.
-                let release = version
-                    .split_once('+')
-                    .map_or(version, |(release, _)| release);
-                if release.contains('-') {
-                    return None;
+        let release = podman_release(version);
+        if let Some(unit) = unit.strip_suffix(UNIT_COMPLETE) {
+            return match classify(unit, executable) {
+                Some(Self::Supported) if release.is_none_or(|release| release < STOP_RELEASE) => {
+                    Self::UnverifiedRelease
                 }
-                version_triple(version)
-            });
-        Self::Unreadable(release)
+                Some(Self::StopsAsUser)
+                    if release.is_some_and(|release| release < START_RELEASE) =>
+                {
+                    Self::UnverifiedRelease
+                }
+                Some(support) => support,
+                None => Self::UnrecognizedUnit,
+            };
+        }
+        if unit.ends_with(UNIT_UNREADABLE) {
+            return Self::Unreadable(release);
+        }
+        Self::Unknown
     }
 
     pub(super) fn check(&self, connected: bool, matching_manager: bool) -> CheckResult {
@@ -56,43 +63,51 @@ impl Support {
             (false, _, _) => (Outcome::Skip, "provider unavailable"),
             (_, false, _) => (
                 Outcome::Warn,
-                "unknown; could not match the Podman engine to the provider's systemd manager",
+                "unknown. Could not match the Podman engine to the provider's systemd manager",
             ),
             (_, _, Self::AlwaysOnly) => (
                 Outcome::Warn,
-                "installed unit starts only containers with restart policy always; run sshpod up after a reboot",
+                "installed unit starts only containers with restart policy always. Run sshpod up after a reboot",
             ),
             (_, _, Self::StopsAsUser) => (
                 Outcome::Warn,
-                "installed unit selects unless-stopped at boot, but its shutdown command can prevent restart; run sshpod up after a reboot",
+                "installed unit selects unless-stopped at boot, but its shutdown command can prevent restart. Run sshpod up after a reboot",
             ),
             (_, _, Self::Supported) => (
                 Outcome::Pass,
-                "installed unit starts eligible unless-stopped containers when enabled",
+                "installed unit selects eligible unless-stopped containers at boot and preserves their restart eligibility at shutdown",
+            ),
+            (_, _, Self::ExecutableMismatch) => (
+                Outcome::Warn,
+                "unknown. Installed unit's Podman executable differs from the provider's resolved executable",
+            ),
+            (_, _, Self::UnverifiedRelease) => (
+                Outcome::Warn,
+                "unknown. Installed unit uses newer restart options, but the Podman release does not establish support for them",
             ),
             (_, _, Self::UnrecognizedUnit) => (
                 Outcome::Warn,
-                "unknown; installed unit uses an unrecognized command or override",
+                "unknown. Installed unit uses an unrecognized command or override",
             ),
-            (_, _, Self::Unreadable(Some(version))) if *version < (5, 8, 0) => (
+            (_, _, Self::Unreadable(Some(version))) if *version < START_RELEASE => (
                 Outcome::Warn,
-                "unknown; could not read the unit, and upstream Podman older than 5.8.0 starts only always containers at boot; run sshpod up if needed",
+                "unknown. Could not read the unit, and upstream Podman older than 5.8.0 starts only always containers at boot. Run sshpod up if needed",
             ),
-            (_, _, Self::Unreadable(Some(version))) if *version < (5, 8, 2) => (
+            (_, _, Self::Unreadable(Some(version))) if *version < STOP_RELEASE => (
                 Outcome::Warn,
-                "unknown; could not read the unit, and upstream Podman 5.8.0 and 5.8.1 can leave unless-stopped containers stopped after shutdown",
+                "unknown. Could not read the unit, and upstream Podman 5.8.0 and 5.8.1 can leave unless-stopped containers stopped after shutdown",
             ),
             (_, _, Self::Unreadable(Some(_))) => (
                 Outcome::Warn,
-                "unknown; upstream Podman supports unless-stopped at boot since 5.8.0, with the shutdown fix since 5.8.2, but the installed unit could not be read",
+                "unknown. Upstream Podman supports unless-stopped at boot since 5.8.0, with the shutdown fix since 5.8.2, but the installed unit could not be read",
             ),
             (_, _, Self::Unreadable(None)) => (
                 Outcome::Warn,
-                "unknown; could not read the installed unit or determine the Podman release",
+                "unknown. Could not read the installed unit or determine the Podman release",
             ),
             (_, _, Self::Unknown) => (
                 Outcome::Warn,
-                "unknown; inspection of the restart service did not finish",
+                "unknown. Inspection of the restart service did not finish",
             ),
         };
         CheckResult {
@@ -101,6 +116,18 @@ impl Support {
             detail: detail.into(),
         }
     }
+}
+
+fn podman_release(output: &str) -> Option<(u32, u32, u32)> {
+    let version = output.trim_ascii().strip_prefix("podman version ")?;
+    // A prerelease string does not establish the upstream release baseline.
+    let release = version
+        .split_once('+')
+        .map_or(version, |(release, _)| release);
+    if release.contains('-') {
+        return None;
+    }
+    version_triple(version)
 }
 
 #[derive(Default)]
@@ -116,7 +143,7 @@ struct Unit<'a> {
 /// many more command and environment forms, so an unfamiliar directive is
 /// ambiguous. In particular, guessing how an environment directive expands
 /// could hide an extra filter, a different engine, or a different store.
-fn classify(unit: &str) -> Option<Support> {
+fn classify(unit: &str, executable: &str) -> Option<Support> {
     if unit.contains('\u{fffd}')
         || unit
             .bytes()
@@ -127,6 +154,11 @@ fn classify(unit: &str) -> Option<Support> {
     let mut section = "";
     let mut config = Unit::default();
     for line in unit.lines().map(str::trim_ascii) {
+        // systemctl cat prefixes each fragment with its absolute path.
+        // Systemd starts parsing each file outside any section.
+        if line.starts_with("# /") {
+            section = "";
+        }
         if line.is_empty() || line.starts_with(['#', ';']) {
             continue;
         }
@@ -167,7 +199,7 @@ fn classify(unit: &str) -> Option<Support> {
             _ => return None,
         }
     }
-    classify_commands(&config)
+    classify_commands(&config, executable)
 }
 
 fn update_command<'a>(slot: &mut Option<&'a str>, value: &'a str) {
@@ -180,11 +212,14 @@ fn update_command<'a>(slot: &mut Option<&'a str>, value: &'a str) {
     };
 }
 
-fn classify_commands(unit: &Unit<'_>) -> Option<Support> {
+fn classify_commands(unit: &Unit<'_>, executable: &str) -> Option<Support> {
     if !unit.oneshot || !unit.remain_after_exit {
         return None;
     }
-    let start = arguments(unit.start?, unit.logging)?;
+    let (program, start) = arguments(unit.start?, unit.logging)?;
+    if program != executable {
+        return Some(Support::ExecutableMismatch);
+    }
     match start.as_slice() {
         ["start", "--all" | "-a", "--filter", "restart-policy=always"]
         | ["start", "--all" | "-a", "--filter=restart-policy=always"] => Some(Support::AlwaysOnly),
@@ -199,7 +234,10 @@ fn classify_commands(unit: &Unit<'_>) -> Option<Support> {
             "--all" | "-a",
             "--filter=should-start-on-boot=true",
         ] => {
-            let stop = arguments(unit.stop?, unit.logging)?;
+            let (program, stop) = arguments(unit.stop?, unit.logging)?;
+            if program != executable {
+                return Some(Support::ExecutableMismatch);
+            }
             match stop.as_slice() {
                 ["stop", "--service", "--all" | "-a"] | ["stop", "--all" | "-a", "--service"] => {
                     Some(Support::Supported)
@@ -220,7 +258,7 @@ fn classify_commands(unit: &Unit<'_>) -> Option<Support> {
     }
 }
 
-fn arguments(command: &str, logging: bool) -> Option<Vec<&str>> {
+fn arguments(command: &str, logging: bool) -> Option<(&str, Vec<&str>)> {
     let mut arguments = command.split_ascii_whitespace().peekable();
     let executable = arguments.next()?;
     if !executable.starts_with('/')
@@ -243,7 +281,7 @@ fn arguments(command: &str, logging: bool) -> Option<Vec<&str>> {
     if arguments.peek() == Some(&"container") {
         arguments.next();
     }
-    Some(arguments.collect())
+    Some((executable, arguments.collect()))
 }
 
 #[cfg(test)]

@@ -83,11 +83,19 @@ It reads the installed `podman-restart.service` and its drop-ins using the
 systemd user manager for rootless Podman or the system manager for rootful
 Podman. Recognized commands show whether the unit selects eligible
 `unless-stopped` containers at boot and preserves their eligibility at
-shutdown. A readable unit with unfamiliar commands or settings yields
-`unknown`. When the unit cannot be read, the Podman version gives an upstream
-baseline and the installed behavior remains `unknown`. An unparseable version
-also leaves the result `unknown`. The checks are read-only and do not change
-the exit status.
+shutdown. An incomplete read, unfamiliar commands or settings, or a unit
+that names a different executable path from the provider's Podman yields
+`unknown`. A modern unit paired with an older or unparseable Podman release
+also yields `unknown`, since a backport may have changed which options the
+binary accepts. When the unit
+cannot be read, the version gives an upstream baseline and the installed
+behavior remains `unknown`.
+
+The policy result covers the commands in the unit. The systemd manager's
+environment, container storage configuration, and login lingering can also
+affect whether workspaces start at boot. The checks are read-only and do
+not change the exit status. Run `doctor` when changing a provider's restart
+setup. `up` and `rebuild` avoid repeating this provider-level advisory.
 
 Upstream Podman 5.8.0 introduced the startup filter for `unless-stopped`.
 Earlier releases' units select only `always`, so workspaces using

@@ -1,4 +1,4 @@
-use super::{Outcome, Support, UNIT_COMPLETE, VERSION, VERSION_COMPLETE, classify};
+use super::{Outcome, Support, UNIT_COMPLETE, UNIT_UNREADABLE, classify};
 
 const OLD: &str = include_str!("../../../../../tests/fixtures/podman-restart/v5.7.1.service");
 const EARLY: &str = include_str!("../../../../../tests/fixtures/podman-restart/v5.8.0.service");
@@ -6,8 +6,14 @@ const NEW: &str = include_str!("../../../../../tests/fixtures/podman-restart/v5.
 const BACKPORT: &str =
     include_str!("../../../../../tests/fixtures/podman-restart/distribution.conf");
 
+const PODMAN: &str = "/usr/bin/podman";
+
 fn installed(template: &str) -> String {
-    template.replace("@@PODMAN@@", "/usr/bin/podman")
+    template.replace("@@PODMAN@@", PODMAN)
+}
+
+fn parse(version: &str, tail: &str) -> Support {
+    Support::parse(Some(&format!("{PODMAN}\n{version}\n{tail}")))
 }
 
 #[test]
@@ -18,7 +24,7 @@ fn recognizes_the_upstream_startup_and_shutdown_changes_and_a_distribution_backp
         (installed(NEW), Support::Supported),
         (installed(&format!("{OLD}\n{BACKPORT}")), Support::Supported),
     ] {
-        assert_eq!(classify(&unit), Some(expected), "{unit}");
+        assert_eq!(classify(&unit, PODMAN), Some(expected), "{unit}");
     }
 }
 
@@ -48,10 +54,55 @@ fn does_not_infer_support_from_an_unrecognized_unit_or_a_restrictive_override() 
         format!("{modern}\n[Service]\nExecStop=\nExecStop=/usr/bin/podman stop --all\n"),
     ];
     for unit in cases {
-        let result = Support::parse(Some(&format!("{unit}{UNIT_COMPLETE}")));
+        let result = parse("podman version 5.8.2", &format!("{unit}{UNIT_COMPLETE}"));
         assert_eq!(result, Support::UnrecognizedUnit, "{unit:?}");
         assert_eq!(result.check(true, true).status, Outcome::Warn);
     }
+}
+
+#[test]
+fn a_different_executable_makes_boot_policy_unknown() {
+    let installed = installed(NEW);
+    for unit in [
+        installed.replace("ExecStart=/usr/bin/", "ExecStart=/opt/example/bin/"),
+        installed.replace("ExecStop=/usr/bin/", "ExecStop=/opt/example/bin/"),
+    ] {
+        let support = parse("podman version 5.8.2", &format!("{unit}{UNIT_COMPLETE}"));
+        assert_eq!(support, Support::ExecutableMismatch);
+        assert_eq!(support.check(true, true).status, Outcome::Warn);
+    }
+}
+
+#[test]
+fn drop_ins_do_not_inherit_the_preceding_files_section() {
+    let old = installed(OLD);
+    let valid_drop_in = "# /usr/lib/systemd/system/podman-restart.service.d/10-timeout.conf\n[Service]\nTimeoutStopFailureMode=abort";
+    let no_section = BACKPORT
+        .replace("[Service]\n", "")
+        .replace("10-boot.conf", "20-boot.conf");
+    let cat = format!("{old}\n{valid_drop_in}\n{no_section}");
+    assert_eq!(
+        parse("podman version 5.8.2", &format!("{cat}{UNIT_COMPLETE}")),
+        Support::UnrecognizedUnit
+    );
+}
+
+#[test]
+fn a_modern_unit_cannot_pass_with_an_older_or_unverified_binary() {
+    let modern = format!("{}{UNIT_COMPLETE}", installed(NEW));
+    for version in ["5.4.2", "5.8.0", "5.8.1", "5.8.2-rc1", "garbage", ""] {
+        let support = parse(&format!("podman version {version}"), &modern);
+        assert_eq!(support, Support::UnverifiedRelease, "{version}");
+        assert_eq!(support.check(true, true).status, Outcome::Warn);
+    }
+
+    assert_eq!(parse("podman version 5.8.2", &modern), Support::Supported);
+    let early = format!("{}{UNIT_COMPLETE}", installed(EARLY));
+    assert_eq!(parse("podman version 5.8.1", &early), Support::StopsAsUser);
+    assert_eq!(
+        parse("podman version 5.7.1", &early),
+        Support::UnverifiedRelease
+    );
 }
 
 #[test]
@@ -68,7 +119,7 @@ fn an_unreadable_unit_uses_the_version_as_an_advisory_only() {
         ),
         ("garbage", None, "determine the Podman release"),
     ] {
-        let support = Support::parse(Some(&format!("{VERSION}{output}\n{VERSION_COMPLETE}")));
+        let support = parse(output, UNIT_UNREADABLE);
         assert_eq!(support, Support::Unreadable(version));
         let row = support.check(true, true);
         assert_eq!(row.status, Outcome::Warn);

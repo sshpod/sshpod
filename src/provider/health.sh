@@ -3,6 +3,40 @@ printf 'connected\n'
 available() {
     command -v "$1" >/dev/null 2>&1
 }
+# The exit status travels separately on descriptor 3, which the command
+# doesn't inherit. The trailing x preserves newlines in the substitution.
+# Replace NUL bytes before the shell drops them so the decoder rejects them.
+sshpod_capture_output() {
+    sshpod_limit=$1
+    shift
+    {
+        sshpod_command_status=$({ { "$@" 2>/dev/null 3>&- 4>&-
+            printf '%s' "$?" >&3; } | head -c "$sshpod_limit" 2>/dev/null 3>&- |
+            tr '\000' '\001' 2>/dev/null >&4 3>&-; } 3>&1)
+    } 4>&1
+    printf x
+    return "${sshpod_command_status:-1}"
+}
+sshpod_check_version() {
+    if [ "$2" != restart ]; then
+        "$1" --version >/dev/null 2>&1
+        return
+    fi
+    if ! sshpod_release=$(sshpod_capture_output 128 "$1" --version); then
+        "$1" --version >/dev/null 2>&1
+        return
+    fi
+    sshpod_release=${sshpod_release%x}
+    [ "${#sshpod_release}" -lt 128 ] || return 0
+    sshpod_release=${sshpod_release%'
+'}
+    # Only a single printable version line can precede the raw unit data.
+    case "$sshpod_release" in
+        *[!a-zA-Z0-9.+~\ -]*) ;;
+        *) sshpod_version=$sshpod_release ;;
+    esac
+    return 0
+}
 # Runtime facts are printed after the capacity facts: each is one framed line
 # whose prefix no readiness token or fact line shares, and the bounded payload
 # keeps the whole probe under its output limit. The enforcement file is read
@@ -40,26 +74,13 @@ else
 fi
 if available devcontainer; then printf 'devcontainer\n'; else printf 'devcontainer-failed\n'; fi
 sshpod_runtime=unknown
-if "$1" --version >/dev/null 2>&1; then
+sshpod_version=
+if sshpod_check_version "$1" "${7:-}"; then
     printf 'podman\n'
     printf 'runtime-started\n'
-    # One `info` both checks the engine and projects its runtime facts ($6).
-    # Its exit status never shares a stream with engine bytes: it travels on
-    # descriptor 3, which the engine does not inherit, and leaves as this
-    # substitution's own status once `head` has finished. The trailing x
-    # keeps trailing newlines countable, and a capture that reaches the 2 KiB
-    # cut may have lost bytes, so it is unknown. Shells drop NUL bytes from a
-    # substitution, so each NUL becomes \001 first: it still counts towards
-    # the cut, and the decoder rejects it as malformed JSON.
-    sshpod_capture=$(
-        {
-            sshpod_info_status=$({ { "$1" info --format "$6" 2>/dev/null 3>&- 4>&-
-                printf '%s' "$?" >&3; } | head -c 2048 2>/dev/null 3>&- |
-                tr '\000' '\001' 2>/dev/null >&4 3>&-; } 3>&1)
-        } 4>&1
-        printf x
-        exit "${sshpod_info_status:-1}"
-    )
+    # One info checks the engine and projects its runtime facts. Discard a
+    # projection at the limit because it might have been cut mid-value.
+    sshpod_capture=$(sshpod_capture_output 2048 "$1" info --format "$6")
     sshpod_info_status=$?
     sshpod_info=${sshpod_capture%x}
     sshpod_size=$(printf '%s' "$sshpod_info" | wc -c)

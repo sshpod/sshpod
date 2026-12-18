@@ -37,10 +37,7 @@ impl RuntimeFacts {
     }
 
     pub(super) fn provider_rootless(&self) -> Option<bool> {
-        match self.info.service_is_remote {
-            Some(false) => self.info.rootless,
-            _ => None,
-        }
+        self.info.local_rootless()
     }
 
     /// The `runtime` object of `doctor --output json`. `null` is unknown or,

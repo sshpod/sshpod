@@ -240,7 +240,7 @@ providers:
 Enable the service on the provider as the rootless Podman user with
 `systemctl --user enable podman-restart.service`, and enable lingering for
 that account. Run `sshpod doctor --provider sandbox` to check enablement and
-whether the installed service honors the policy. The setting applies on
+whether the installed unit's commands support the policy. The setting applies on
 creation or rebuild.
 
 Upstream Podman 5.8.0 first included `unless-stopped` in the boot service's

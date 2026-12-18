@@ -19,13 +19,12 @@ sshpod_restart() {
     esac
 
     # The client keeps this raw tail out of all other token and fact parsers.
-    printf 'sshpod-restart:unit\n'
+    sshpod_executable=$(command -v -- "$sshpod_restart_podman" 2>/dev/null)
+    case "$sshpod_executable" in *[!a-zA-Z0-9/._-]*) sshpod_executable= ;; esac
+    printf 'sshpod-restart:unit\n%s\n%s\n' "$sshpod_executable" "$sshpod_version"
     if sshpod_systemctl "$@" cat podman-restart.service 2>/dev/null; then
         printf '\nsshpod-restart:unit-complete\n'
     else
-        printf '\nsshpod-restart:version\n'
-        if "$sshpod_restart_podman" --version 2>/dev/null; then
-            printf '\nsshpod-restart:version-complete\n'
-        fi
+        printf '\nsshpod-restart:unit-unreadable\n'
     fi
 }
