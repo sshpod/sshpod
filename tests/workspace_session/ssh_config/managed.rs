@@ -771,3 +771,32 @@ fn invalid_explicit_file_does_not_replace_the_remembered_destination() -> Result
     assert_eq!(fs::read_dir(f.0.join(".ssh"))?.count(), 0);
     Ok(())
 }
+
+#[test]
+fn copies_preserved_settings_to_an_explicit_file_and_refreshes_remembered_files() -> Result<()> {
+    let f = Fixture::new()?;
+    success(
+        config(
+            &f,
+            &["--user", "developer", "--forward-agent", "--port", "2222"],
+        )
+        .output()?,
+    )?;
+    let default = f.0.join(".ssh/sshpod");
+    let (out, _) = success(config(&f, &["--file", "alternate hosts"]).output()?)?;
+    assert!(out.contains("Copied OpenSSH settings"), "{out}");
+    let custom = f.0.join("alternate hosts");
+    let original = fs::read_to_string(&default)?;
+    assert_eq!(fs::read_to_string(&custom)?, original);
+    let broken = original.replace(env!("CARGO_BIN_EXE_sshpod"), "/retired/sshpod");
+    fs::write(&custom, &broken)?;
+    fs::write(&default, &broken)?;
+    success(
+        f.command("local")
+            .args(["ssh-config", "--refresh"])
+            .output()?,
+    )?;
+    assert_eq!(fs::read_to_string(custom)?, original);
+    assert_eq!(fs::read_to_string(default)?, original);
+    Ok(())
+}

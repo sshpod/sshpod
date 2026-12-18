@@ -218,7 +218,7 @@ fn ssh_config_command() -> Command {
         .arg(Arg::new("refresh").long("refresh").action(ArgAction::SetTrue)
             .conflicts_with_all(write_options)
             .conflicts_with_all(["workspace", "provider", "remove", "verify"])
-            .help("Refresh only the ProxyCommand executable in every entry in the selected managed file"))
+            .help("Refresh ProxyCommand executables in managed files (restrict to one file with --file)"))
         .arg(Arg::new("verify").long("verify").action(ArgAction::SetTrue)
             .conflicts_with_all(write_options)
             .conflicts_with("remove")

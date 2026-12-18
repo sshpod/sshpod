@@ -103,7 +103,7 @@ impl Destination {
                 expected.is_none(),
                 "managed OpenSSH host {alias:?} was removed during the update; retry"
             );
-            edit(original, alias, Some(entry.as_bytes()))
+            Ok(Some(append_entry(original, entry)))
         })
     }
 
@@ -137,14 +137,8 @@ impl Destination {
     }
 
     /// A missing file or block is a no-op on removal.
-    pub(super) fn update(&self, alias: &str, entry: Option<&[u8]>) -> Result<bool> {
-        filesystem::update(
-            &self.path,
-            self.home.as_deref(),
-            entry.is_some(),
-            |original| edit(original, alias, entry),
-        )
-        .with_context(|| format!("update managed SSH config {}", self.path.display()))
+    pub(super) fn remove(&self, alias: &str) -> Result<bool> {
+        self.edit(false, |original| remove_block(original, alias))
     }
 
     pub(super) fn hint(&self, alias: &str) {
@@ -154,42 +148,33 @@ impl Destination {
     }
 }
 
-fn edit(original: &str, alias: &str, entry: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
-    let block = find_block(original, alias, entry.is_some())?;
-    let appending = block.is_none();
-    let (before, after) = match block {
-        Some(range) => original
-            .get(..range.start)
-            .zip(original.get(range.end..))
-            .context("invalid managed SSH config block boundaries")?,
-        None if entry.is_none() => return Ok(None),
-        None => (original, ""),
-    };
-    let mut updated = Vec::with_capacity(original.len() + entry.map_or(0, <[u8]>::len));
-    updated.extend_from_slice(before.as_bytes());
-    if let Some(entry) = entry {
-        if !before.is_empty() && !before.ends_with('\n') {
+pub(super) fn mark_entry(alias: &str, body: &str) -> String {
+    format!("{START} {alias}\n{body}{END} {alias}\n")
+}
+
+fn append_entry(original: &str, entry: &str) -> Vec<u8> {
+    let mut updated = Vec::with_capacity(original.len() + entry.len() + 2);
+    updated.extend_from_slice(original.as_bytes());
+    if !original.is_empty() {
+        if !original.ends_with('\n') {
             updated.push(b'\n');
         }
-        // An appended block gets a blank separator. Replacement keeps the
-        // existing spacing on either side of the markers.
-        if !before.is_empty()
-            && !before.ends_with("\n\n")
-            && !before.ends_with("\r\n\r\n")
-            && appending
-        {
+        // Separate a new marked block from existing file content.
+        if !original.ends_with("\n\n") && !original.ends_with("\r\n\r\n") {
             updated.push(b'\n');
         }
-        updated.extend_from_slice(format!("{START} {alias}\n").as_bytes());
-        updated.extend_from_slice(entry);
-        updated.extend_from_slice(format!("{END} {alias}\n").as_bytes());
     }
-    updated.extend_from_slice(after.as_bytes());
-    ensure!(
-        updated.len() <= MAX_BYTES,
-        "managed SSH config would exceed 1 MiB"
-    );
-    Ok(Some(updated))
+    updated.extend_from_slice(entry.as_bytes());
+    updated
+}
+
+fn remove_block(original: &str, alias: &str) -> Result<Option<Vec<u8>>> {
+    let Some(block) = find_block(original, alias, false)? else {
+        return Ok(None);
+    };
+    let mut updated = original.to_owned();
+    updated.replace_range(block, "");
+    Ok(Some(updated.into_bytes()))
 }
 
 struct Layout<'a> {
@@ -290,28 +275,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn replaces_or_removes_only_the_exact_marked_range() -> Result<()> {
+    fn removes_only_the_exact_marked_range() -> Result<()> {
         let original = "# preface\r\n# sshpod Start a\r\nold\r\n# sshpod End a\r\n\n# sshpod Start ab\nother\n# sshpod End ab\n\n";
-        let replaced = edit(original, "a", Some(b"new\n"))?.context("missing change")?;
-        assert_eq!(
-            replaced,
-            b"# preface\r\n# sshpod Start a\nnew\n# sshpod End a\n\n# sshpod Start ab\nother\n# sshpod End ab\n\n"
-        );
-        let removed = edit(original, "a", None)?.context("missing change")?;
+        let removed = remove_block(original, "a")?.context("missing change")?;
         assert_eq!(
             removed,
             b"# preface\r\n\n# sshpod Start ab\nother\n# sshpod End ab\n\n"
         );
-        assert!(edit(original, "b", None)?.is_none());
+        assert!(remove_block(original, "b")?.is_none());
         Ok(())
     }
 
     #[test]
-    fn appends_after_content_without_a_final_newline() -> Result<()> {
+    fn appends_after_content_without_a_final_newline() {
         assert_eq!(
-            edit("# keep", "a", Some(b"new\n"))?.context("missing change")?,
+            append_entry("# keep", &mark_entry("a", "new\n")),
             b"# keep\n\n# sshpod Start a\nnew\n# sshpod End a\n"
         );
-        Ok(())
     }
 }

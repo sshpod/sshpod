@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -41,7 +42,12 @@ fn select_provider(
     let prefix = format!("{}.", alias_component(workspace));
     let base = Destination::resolve(file, config.ssh_config_path.as_deref())?;
     let mut aliases = base.aliases(&prefix)?;
-    if file.is_none() {
+    if file.is_none() || aliases.is_empty() {
+        if file.is_some() {
+            aliases.extend(
+                Destination::resolve(None, config.ssh_config_path.as_deref())?.aliases(&prefix)?,
+            );
+        }
         aliases.extend(
             config
                 .ssh_config_files
@@ -121,10 +127,20 @@ pub(super) fn write(
     let alias = host_alias(workspace, &selected);
     let target_file = destination(&config, &alias, file)?;
     let original = target_file.entry(&alias)?;
-    let existing = original
+    let previous = if file.is_some() && original.is_none() {
+        let previous = destination(&config, &alias, None)?;
+        if previous.path() == target_file.path() {
+            None
+        } else {
+            previous.entry(&alias)?.map(|entry| (previous, entry))
+        }
+    } else {
+        None
+    };
+    let source = original
         .as_deref()
-        .map(|text| Entry::parse(&alias, text))
-        .transpose()?;
+        .or_else(|| previous.as_ref().map(|(_, entry)| entry.as_str()));
+    let existing = source.map(|text| Entry::parse(&alias, text)).transpose()?;
     let effective_transport = transport
         .as_ref()
         .or_else(|| existing.as_ref().map(|entry| &entry.transport))
@@ -159,43 +175,32 @@ pub(super) fn write(
             user.or(detected.as_deref()),
             forward_agent.unwrap_or(false),
         )?;
-        (String::from_utf8(rendered)?, Vec::new())
+        (
+            super::managed::mark_entry(&alias, std::str::from_utf8(&rendered)?),
+            Vec::new(),
+        )
     };
-    if file.is_some()
-        && config
-            .ssh_config_files
-            .get(&alias)
-            .is_none_or(|path| path != target_file.path())
-    {
-        // Record the operator's chosen route before changing the separate SSH
-        // file. A failed or interrupted write can then retry in that file.
-        store
-            .commit(|current| {
-                workspace::configured_connection_provider(current, workspace, Some(&selected))?;
-                current
-                    .ssh_config_files
-                    .insert(alias.clone(), target_file.path().to_owned());
-                Ok(())
-            })
-            .context("remember managed SSH file destination")?;
-    }
-    let changed = store
-        .commit(|current| {
-            workspace::configured_connection_provider(current, workspace, Some(&selected))?;
-            ensure!(
-                destination(current, &alias, None)?.path() == target_file.path(),
-                "managed OpenSSH file selection changed during the update; retry"
-            );
-            if provider.is_none() {
-                ensure!(
-                    select_provider(current, workspace, None, file)? == selected,
-                    "managed OpenSSH target selection changed during the update; retry"
-                );
-            }
-            target_file.write(&alias, original.as_deref(), &entry)
-        })
-        .context("save managed SSH entry")?;
+    let changed = save_entry(
+        &store,
+        workspace,
+        provider,
+        file,
+        &alias,
+        PendingWrite {
+            target: &target_file,
+            original: original.as_deref(),
+            previous: previous.as_ref(),
+            entry: &entry,
+        },
+    )?;
     let mut out = io::stdout().lock();
+    if let Some((previous, _)) = previous {
+        writeln!(
+            out,
+            "Copied OpenSSH settings from {}; the earlier entry is still present",
+            previous.path().display()
+        )?;
+    }
     let report = if changed { "Wrote" } else { "Kept" };
     writeln!(
         out,
@@ -209,32 +214,121 @@ pub(super) fn write(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct PendingWrite<'a> {
+    target: &'a Destination,
+    original: Option<&'a str>,
+    previous: Option<&'a (Destination, String)>,
+    entry: &'a str,
+}
+
+fn save_entry(
+    store: &Store,
+    workspace: &str,
+    provider: Option<&str>,
+    file: Option<&Path>,
+    alias: &str,
+    pending: PendingWrite<'_>,
+) -> Result<bool> {
+    let PendingWrite {
+        target,
+        original,
+        previous,
+        entry,
+    } = pending;
+    let verify_source = || -> Result<()> {
+        if let Some((previous, source)) = previous {
+            ensure!(
+                previous.entry(alias)?.as_ref() == Some(source),
+                "the source OpenSSH entry changed while copying {alias:?}; retry"
+            );
+        }
+        Ok(())
+    };
+    if file.is_some() && previous.is_none() {
+        // Reserve the chosen destination first so an interrupted write retries
+        // in the same file. Both operations serialize through the config lock.
+        store
+            .commit(|current| {
+                let provider = select_provider(current, workspace, provider, file)?;
+                ensure!(
+                    host_alias(workspace, &provider) == alias,
+                    "managed OpenSSH target selection changed during the update; retry"
+                );
+                workspace::configured_connection_provider(current, workspace, Some(&provider))?;
+                current
+                    .ssh_config_files
+                    .insert(alias.to_owned(), target.path().to_owned());
+                Ok(())
+            })
+            .context("remember managed SSH file destination")?;
+    }
+    store
+        .commit(|current| {
+            verify_source()?;
+            let provider = select_provider(current, workspace, provider, file)?;
+            ensure!(
+                host_alias(workspace, &provider) == alias,
+                "managed OpenSSH target selection changed during the update; retry"
+            );
+            workspace::configured_connection_provider(current, workspace, Some(&provider))?;
+            let expected = previous.map_or(target, |(destination, _)| destination);
+            ensure!(
+                destination(current, alias, None)?.path() == expected.path(),
+                "managed OpenSSH file selection changed during the update; retry"
+            );
+            let changed = target.write(alias, original, entry)?;
+            // Keep a usable source selected until the copied entry is written.
+            if previous.is_some() {
+                current
+                    .ssh_config_files
+                    .insert(alias.to_owned(), target.path().to_owned());
+            }
+            Ok(changed)
+        })
+        .context("save managed SSH entry")
+}
+
 /// Repair executable paths in the selected managed file.
 ///
 /// # Errors
 ///
 /// Returns an error if a marked entry cannot be interpreted or the file cannot be safely updated.
 pub fn refresh_managed(file: Option<&Path>) -> Result<()> {
-    let config = Store::discover()?.load()?;
-    let target = Destination::resolve(file, config.ssh_config_path.as_deref())?;
+    let store = Store::discover()?;
     let executable = executable::path()?;
-    let changed = target.refresh(executable::text(&executable)?)?;
+    let executable = executable::text(&executable)?;
+    let mut results = Vec::new();
+    let refresh = store.commit(|config| {
+        let base = Destination::resolve(file, config.ssh_config_path.as_deref())?;
+        let mut paths = BTreeSet::from([base.path().to_owned()]);
+        if file.is_none() {
+            paths.extend(config.ssh_config_files.values().cloned());
+        }
+        for path in paths {
+            let target = Destination::resolve(Some(&path), None)?;
+            results.push((path, target.refresh(executable)?));
+        }
+        Ok(())
+    });
     let mut out = io::stdout().lock();
-    if changed.is_empty() {
-        writeln!(
-            out,
-            "No ProxyCommand executables to refresh in {}",
-            target.path().display()
-        )?;
+    for (path, changed) in results {
+        if changed.is_empty() {
+            writeln!(
+                out,
+                "No ProxyCommand executables to refresh in {}",
+                path.display()
+            )?;
+        }
+        for alias in changed {
+            writeln!(
+                out,
+                "Updated ProxyCommand executable for {alias:?} in {}",
+                path.display()
+            )?;
+        }
     }
-    for alias in changed {
-        writeln!(
-            out,
-            "Updated ProxyCommand executable for {alias:?} in {}",
-            target.path().display()
-        )?;
-    }
-    Ok(())
+    refresh
 }
 
 /// Inspect an existing entry and probe its running workspace without provisioning.
@@ -340,7 +434,7 @@ pub(super) fn remove_entry(
         let provider = select_provider(config, workspace, provider, file)?;
         let alias = host_alias(workspace, &provider);
         let target = destination(config, &alias, file)?;
-        let changed = target.update(&alias, None)?;
+        let changed = target.remove(&alias)?;
         if config
             .ssh_config_files
             .get(&alias)

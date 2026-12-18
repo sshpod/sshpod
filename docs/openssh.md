@@ -215,7 +215,9 @@ Use an absolute path or a path starting with `~/` in YAML. An explicit
 successful write with `--file` remembers that absolute destination for the
 workspace and provider. If you used `--file` before this feature, pass it
 once when updating the entry to remember the destination. An explicit
-`--file` selects that file and leaves copies in other files in place.
+`--file` selects that file. When the destination has no entry, it inherits
+settings from the previously selected entry and reports the earlier copy.
+Remove either copy explicitly with `--remove --file PATH`.
 Use `--stdout` to generate a fresh raw `Host` entry for scripts.
 
 A workspace with one recorded target reuses its provider when
@@ -252,10 +254,11 @@ sshpod ssh-config --refresh
 sshpod ssh-config --refresh --file ~/.ssh/config.d/sshpod
 ```
 
-Refresh uses `sshConfigPath` or `~/.ssh/sshpod` by default. Repeat with
-`--file` for each separate custom managed file. It updates the executable
-token in every marked entry in the selected file, preserving connection
-settings and surrounding text. Start sshpod through its stable symlink or
+Refresh covers `sshConfigPath` or `~/.ssh/sshpod` and each remembered file.
+Use `--file` for an individual file, including older custom files sshpod
+has yet to remember. It updates the executable token in every marked entry,
+preserves connection settings and surrounding text, and writes each file
+atomically. Start sshpod through its stable symlink or
 its normal `PATH` entry before refreshing. If a marked entry is ambiguous
 or its proxy uses unsupported shell syntax, sshpod reports the error and
 leaves that file untouched. Legacy unmarked snippets are user-managed.
