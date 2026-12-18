@@ -7,77 +7,74 @@ may be combined or rewritten as the prototype evolves.
 ## Unreleased
 
 ### Changed
-- Library break (0.x): remove entry points the CLI never reached.
-  `cli::actions::ssh_config::execute_managed` and `EntryDestination` are gone,
-  `execute_companion` no longer takes a destination, and
-  `Invocation::SshConfigAgent` loses `stdout` and `file`. Managed files are
-  written through `execute_managed_update`. `cli::actions::pull` keeps
+
+- Break the Rust library API for pull and OpenSSH actions. Pull retains
   `execute` and `execute_with_allow`; `execute_with_agent` and
-  `execute_with_options` are removed.
+  `execute_with_options` are removed. OpenSSH removes `execute_managed` and
+  `EntryDestination`, drops the destination argument from `execute_companion`,
+  and removes `stdout` and `file` from `Invocation::SshConfigAgent`. Use
+  `execute_managed_update` for managed files.
+- Include the provider's `restart` policy in `provider show` text and in the
+  JSON of `provider show` and `provider list`.
+- Label the workspace and pressure rows in `monitor` text as
+  `Workspace folder:`, `Disk pressure:`, and `Inode pressure:`.
+- Clarify CLI help for repeatable options, `monitor` ranges, defaults, and
+  provider-capacity thresholds, and the arguments to `provider show` and
+  `secret map`. Include examples for `pull --ref`, `pull --allow`, and
+  `provider show`.
+- Send skipped incomplete secret-file warnings from `secret put` and
+  `secret rm` through the timestamped warning channel. They follow
+  `SSHPOD_LOG_LEVEL`, while `status --secrets` still reports skipped entries.
+- Send failed managed OpenSSH entry cleanup warnings from `delete` through
+  the same filterable warning channel.
 
 ### Fixed
-- Explain mount drift by container target instead of position. `up` reports
-  each added, removed, or changed mount once with its type, source, target,
-  and options. Mount changes come first within the twelve-line limit, and
-  other indexed settings are ordered by number. Containers recorded by 0.8.2
-  resume and are explained from their
-  mount digests.
-- Withhold raw `podman create` diagnostics in `up` and `rebuild` when
-  a configured mount has private options or ambiguous fields. The failure
+
+- Explain standalone mount drift by container target, with a single line for
+  each added, removed, or changed mount and a separate line for reordered
+  mounts. Mount changes come first in the twelve-line list. Ambiguous mounts
+  and mounts from 0.8.2 records without descriptions can be reported by
+  position. Containers recorded by 0.8.2 still resume.
+- Show the current `runArgs` array position in drift diagnostics and order
+  indexed settings numerically. Identify a removed option by its position
+  in the old record.
+- Explain when a drifted container has no creation details or when the client
+  cannot read its record, for example if another client created it.
+- Withhold raw `podman create` diagnostics in `up` and `rebuild` when a
+  configured mount has private options or ambiguous fields. The failure
   still reports the provider and exit status.
-- Say why creation setting details are unavailable for a drifted container:
-  it has no record, or this client cannot read the record another client wrote.
-- Show the provider's `restart` setting in `provider show` and in the JSON of
-  `provider show` and `provider list`.
-- Report a failing `sshd -T` in the workspace as such when an OpenSSH stdio
-  session checks escaped `remoteEnv` values, instead of asking for OpenSSH 8.7.
-- Accept a `podman-restart.service` that names Podman by the path its symbolic
-  link resolves to, such as `/usr/bin/podman` for `/bin/podman`, in `doctor`.
-  Malformed executable reports leave the boot policy unverified.
-- Name the lock directory to remove when `pull` finds a lock an interrupted
-  pull left behind, and release the lock when the client disconnects mid-pull.
+- Withhold values in rejected `--env`, `-e`, and `--env-merge` `runArgs`
+  diagnostics, including nested environment defaults. Show only a bounded
+  prefix of oversized elements.
+- Report the type and location of strings supplied where another type is
+  expected, and the accepted keywords for invalid enum values. Both
+  configuration diagnostics withhold the supplied string.
+- Include the diagnostic code in the multiline `remoteEnv` warning from `up`.
+- Let OpenSSH stdio stage the session environment under `/tmp` when
+  `/dev/shm` cannot hold it. Warn when the fallback stores values on disk.
+- Clean up OpenSSH stdio staging and temporary host-key files when the client
+  disconnects before launch, including under `dash`.
+- Report a failing `sshd -T` when checking escaped `remoteEnv` values.
+  Reserve the OpenSSH 8.7 guidance for a successful check with a value mismatch.
+- Skip unused image environment and `remoteEnv` lookups during read-only
+  native OpenSSH verification.
+- Confirm how many distinct public keys `ssh-config --authorize-agent` and
+  `--authorize-key` authorized and where they came from, even when the
+  managed entry is unchanged. Report unchanged entries as `Kept … in FILE`.
 - Give the full `sshpod up WORKSPACE --provider NAME` command when `pull` or
-  `forward` finds the container missing or stopped.
-- Align the `doctor` table for the restart checks, word their details like the
-  other rows, and print the `systemctl` command that enables the service.
-- Label the workspace folder and pressure rows of the `monitor` text output:
-  `Workspace folder:`, `Disk pressure:` and `Inode pressure:`.
-- Print the warning of `secret put` and `secret rm` about skipped incomplete
-  files like the other warnings: with a timestamp and the `warn` level, and
-  subject to `SSHPOD_LOG_LEVEL`. `status` keeps reporting the skipped files.
-- Report a managed OpenSSH cleanup failure after `delete` through the same
-  filterable warning channel as other lifecycle diagnostics.
-- Prefix the multiline `remoteEnv` warning of `up` with its diagnostic code,
-  like its other diagnostics.
-- Number `runArgs[N]` in the drift explanation by the element's position in
-  `runArgs`, as the other diagnostics do, instead of by its place among the
-  recorded options.
-- Withhold the value of a rejected `--env`, `-e`, or `--env-merge` `runArgs`
-  entry in `check`, `up`, and `rebuild` diagnostics. The variable name remains.
-- Stop `doctor` from advising to enable `podman-restart.service` when the
-  installed unit starts only `always` containers, as before Podman 5.8.0. The
-  disabled service is reported as `skip` beside the unit warning.
-- Confirm the public keys `ssh-config --authorize-agent` and `--authorize-key`
-  install, with their count and source, also when the managed entry is unchanged.
-- Name a string found where another type is expected by its type only in
-  configuration errors. A `runArgs` or `mounts` value written without its
-  brackets was repeated in full.
-- Leave a string that is not one of a property's keywords out of configuration
-  errors as well: the error gives its location and the accepted values.
-- Say why a mount is reported by position in the drift explanation.
-- Withhold an environment default in `runArgs` diagnostics when it sits inside
-  an unrecognized `${...}` expression or itself contains one.
-- Suggest `--forward-agent` when `pull` cannot fetch from an SSH remote and no
-  SSH agent was forwarded.
-- Show `Git ref: none recorded` in `status` for a workspace cloned without
-  `--ref`, instead of omitting the line. `pull --ref BRANCH` records one.
-- Keep OpenSSH stdio sessions with `remoteEnv` working when `/dev/shm` in the
-  workspace is full: the environment is staged under `/tmp` instead of failing
-  the connection.
-- Remove the staged OpenSSH stdio session environment when the client
-  disconnects before the session starts, also under `dash`.
-- Warn when an OpenSSH stdio session stages its `remoteEnv` values on the
-  container's disk because `/dev/shm` is not writable and `/tmp` is not a tmpfs.
+  `forward` needs a running container.
+- Suggest `--forward-agent` when `pull` cannot fetch from an SSH remote and
+  no agent was forwarded.
+- Release the checkout lock when a `pull` diagnostic meets a closed pipe.
+  Name the stale lock directory when it exists and give permissions advice
+  when the directory cannot be created.
+- Show `Git ref: none recorded` in `status` for a clone created without
+  `--ref`. `pull --ref BRANCH` can record the checked-out branch.
+- Accept an installed boot unit that names Podman by its resolved symlink
+  path. Malformed executable reports leave the boot policy unverified.
+- Align and clarify the `doctor` restart rows. Include the relevant
+  `systemctl` enable command where applicable, and skip enablement advice
+  if the installed unit starts only `always` containers.
 
 ## [0.8.2] - 2026-12-18
 

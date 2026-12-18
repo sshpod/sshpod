@@ -887,9 +887,9 @@ See [checkout ownership and recovery](docs/workspace-identity.md#checkout-owners
 
 A new standalone container whose checkout is mounted at `/workspaces/<name>`
 gets a writable tmpfs at `/workspaces`, limited to 1 GiB, so
-`git worktree add ../branch` works for the session user. The tmpfs lasts as
-long as the container. Mount a named volume under `/workspaces` for worktrees
-that must persist. See
+`git worktree add ../branch` works for the session user. Worktrees in the
+tmpfs disappear when the container stops. Mount a named volume under
+`/workspaces` for worktrees that must persist. See
 [sibling worktrees](docs/workspace-identity.md#sibling-worktrees).
 
 ### Session secrets

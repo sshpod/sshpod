@@ -113,6 +113,9 @@ finish before pulling. The command checks for changes again after fetching,
 and Git checks for paths it would overwrite during the update. If a forced
 termination leaves `.git/sshpod-pull.lock` behind, the next pull says so:
 confirm that no pull is active before removing the empty lock directory.
+If Git metadata permissions prevent creating the lock directory, the error
+points to `.git`. If the workspace container is missing or stopped, the
+error gives the `sshpod up` command for the selected workspace and provider.
 
 Pull uses the same bounded, verified configuration reader and recorded session
 identity as attachment. It checks runtime settings and recorded Feature requests
