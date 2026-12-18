@@ -45,6 +45,8 @@ may be combined or rewritten as the prototype evolves.
 - Print the warning of `secret put` and `secret rm` about skipped incomplete
   files like the other warnings: with a timestamp and the `warn` level, and
   subject to `SSHPOD_LOG_LEVEL`. `status` keeps reporting the skipped files.
+- Report a managed OpenSSH cleanup failure after `delete` through the same
+  filterable warning channel as other lifecycle diagnostics.
 - Prefix the multiline `remoteEnv` warning of `up` with its diagnostic code,
   like its other diagnostics.
 - Number `runArgs[N]` in the drift explanation by the element's position in

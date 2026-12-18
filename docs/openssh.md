@@ -296,6 +296,10 @@ leave the SSH configuration, workspace resources, and authorized keys
 untouched. Full client login, including OpenSSH's host-key and identity
 selection, is exercised by connecting to the alias.
 
+If `delete` cannot remove the managed OpenSSH entry, it reports a `warn`
+diagnostic on stderr, subject to `SSHPOD_LOG_LEVEL`. The workspace deletion
+still succeeds.
+
 ### Authorize client public keys
 
 Use `--authorize-key PATH` for a local OpenSSH public-key file, or

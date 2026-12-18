@@ -204,10 +204,9 @@ pub fn remove_managed(workspace: &str, provider: Option<&str>, file: Option<&Pat
 pub(super) fn cleanup_managed(store: &Store, workspace: &str, provider: &str) {
     if let Err(error) = operations::remove_entry(store, workspace, Some(provider), None) {
         let alias = host_alias(workspace, provider);
-        // After a successful delete, even delivering the warning is best effort.
-        let _warning = writeln!(
-            io::stderr().lock(),
-            "Warning: could not remove OpenSSH host {alias:?}: {error:#}"
+        progress::emit(
+            Level::Warn,
+            format_args!("could not remove OpenSSH host {alias:?}: {error:#}"),
         );
     }
 }

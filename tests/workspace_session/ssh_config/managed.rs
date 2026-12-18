@@ -426,16 +426,21 @@ fn delete_succeeds_with_a_warning_when_the_managed_file_is_damaged() -> Result<(
     let file = f.0.join(".ssh/sshpod");
     let corrupt = "# sshpod End oops\n";
     fs::write(&file, corrupt)?;
-    let (_, stderr) = success(
-        f.command("local")
-            .env("STATE", "missing")
-            .args(["delete", "demo", "--provider", "local"])
-            .output()?,
-    )?;
-    assert!(
-        stderr.contains("Warning: could not remove OpenSSH host") && stderr.contains("stray End"),
-        "{stderr}"
-    );
+    for (level, warns) in [("info", true), ("err", false)] {
+        let (_, stderr) = success(
+            f.command("local")
+                .env("SSHPOD_LOG_LEVEL", level)
+                .env("STATE", "missing")
+                .args(["delete", "demo", "--provider", "local"])
+                .output()?,
+        )?;
+        assert_eq!(
+            stderr.contains("warn could not remove OpenSSH host"),
+            warns,
+            "{stderr}"
+        );
+        assert_eq!(stderr.contains("stray End"), warns, "{stderr}");
+    }
     assert_eq!(fs::read_to_string(file)?, corrupt);
     Ok(())
 }

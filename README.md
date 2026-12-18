@@ -440,6 +440,10 @@ that load configuration to fail until the key is removed. Empty lists are
 omitted when sshpod saves configuration; existing configurations without grants
 retain their serialized form.
 
+A failed managed OpenSSH entry cleanup after `delete` is a `warn` diagnostic
+on stderr and follows `SSHPOD_LOG_LEVEL`. See
+[OpenSSH entries](docs/openssh.md#refresh-or-verify-entries).
+
 ### Troubleshooting commands
 
 Use these read-only commands to check a host and checkout before the first
