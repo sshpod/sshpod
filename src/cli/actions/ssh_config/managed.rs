@@ -65,19 +65,20 @@ impl Destination {
         &self.path
     }
 
+    fn read(&self) -> Result<Option<String>> {
+        filesystem::read_managed(&self.path, self.home.as_deref())
+            .with_context(|| format!("read managed SSH config {}", self.path.display()))
+    }
+
     pub(super) fn entry(&self, alias: &str) -> Result<Option<String>> {
-        let Some(original) = filesystem::read_managed(&self.path, self.home.as_deref())
-            .with_context(|| format!("read managed SSH config {}", self.path.display()))?
-        else {
+        let Some(original) = self.read()? else {
             return Ok(None);
         };
         Ok(find_block(&original, alias, true)?.map(|block| original[block].to_owned()))
     }
 
     pub(super) fn aliases(&self, prefix: &str) -> Result<Vec<String>> {
-        let Some(original) = filesystem::read_managed(&self.path, self.home.as_deref())
-            .with_context(|| format!("read managed SSH config {}", self.path.display()))?
-        else {
+        let Some(original) = self.read()? else {
             return Ok(Vec::new());
         };
         Ok(Layout::read(&original)?
