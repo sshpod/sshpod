@@ -10,19 +10,22 @@ other users, and Podman disables setuid and device files on the tmpfs. The
 volume is internal to the container, so sshpod never changes ownership or
 permissions on a host directory. The tmpfs covers image content under
 `/workspaces`; an additional configured mount at, below, or above that
-path disables the automatic mount.
+path disables the automatic mount. An existing container gets the tmpfs on
+its next rebuild when its configuration meets these conditions.
 
 Worktrees created directly in the tmpfs are temporary. They disappear when
 the container stops, including during a rebuild. Commit or copy changes you
 want to keep before stopping the container. Git keeps linked-worktree
 registrations in the main checkout, so a missing temporary worktree can still
-reserve its branch. Use `git worktree list` to inspect the registrations and
-`git worktree prune --dry-run --expire now` to preview which entries Git will
-remove. Run `git worktree prune --expire now` only after confirming that each
-listed entry is obsolete. Reattach any persistent volume before pruning.
+reserve its branch. Inside the workspace, use `git worktree list` to inspect
+the registrations and `git worktree prune --dry-run --expire now` to preview
+which entries Git will remove. Reattach any persistent volume before pruning.
+Run `git worktree prune --expire now` only after confirming that each listed
+entry is obsolete. From the host, even persistent container paths can
+appear missing.
 
-For persistent worktrees,
-mount a dedicated named volume under `/workspaces` and create worktrees in it.
+For persistent worktrees, mount a dedicated named volume under `/workspaces`
+and create worktrees inside the volume. That mount disables the automatic tmpfs.
 For example, when the container and session run as the same non-root user:
 
 ```json
@@ -35,8 +38,7 @@ For example, when the container and session run as the same non-root user:
 
 Podman assigns ownership of that volume to the container user. Choose a
 volume name unique to this checkout. From the checkout, use
-`git worktree add /workspaces/branches/topic`. An existing container gets
-the automatic mount on its next rebuild.
+`git worktree add /workspaces/branches/topic`.
 
 New workspace containers expose identity through environment variables. Use
 these in shell profiles, lifecycle hooks, and scripts.
