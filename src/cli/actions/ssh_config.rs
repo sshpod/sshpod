@@ -255,19 +255,7 @@ pub(super) fn warn_missing_authorization(workspace: &str, provider: &str) {
         let Some(entry) = destination.entry(&host_alias(workspace, provider))? else {
             return Ok(None);
         };
-        let Some(mode) = entry
-            .lines()
-            .find(|line| line.starts_with("  ProxyCommand "))
-            .and_then(|line| {
-                if line.ends_with(" --sshpod-agent") {
-                    Some(" --sshpod-agent")
-                } else if line.ends_with(" --stdio") {
-                    Some("")
-                } else {
-                    None
-                }
-            })
-        else {
+        let Some(options) = managed::RepairOptions::from_entry(&entry) else {
             return Ok(None);
         };
         let result = workspace::setup_openssh(
@@ -278,20 +266,23 @@ pub(super) fn warn_missing_authorization(workspace: &str, provider: &str) {
                 check: true,
                 detect_user: false,
                 verify_keys: true,
+                expected_user: options.user,
                 authorization: None,
             },
         );
         match result {
             Ok(_) => Ok(None),
-            Err(error) if error.is::<NoAuthorizedKeys>() => Ok(Some(mode)),
+            Err(error) if error.is::<NoAuthorizedKeys>() => {
+                Ok(Some(options.command(workspace, provider)))
+            }
             Err(error) => Err(error),
         }
     };
     match check() {
-        Ok(Some(mode)) => progress::emit(
+        Ok(Some(command)) => progress::emit(
             Level::Warn,
             format_args!(
-                "no authorized keys for workspace {workspace:?} on provider {provider:?}; run `sshpod ssh-config {workspace} --provider {provider}{mode} --authorize-agent --check`"
+                "no authorized keys for workspace {workspace:?} on provider {provider:?}; run `{command}`"
             ),
         ),
         Ok(None) => (),
@@ -417,10 +408,9 @@ fn execute_entry(
     }
     let detect_user = check && user.is_none();
     let verify_keys = check
-        && user.is_none()
         && keys.is_none()
         && matches!(transport, Transport::Stdio(None) | Transport::Companion);
-    let detected = if detect_user || keys.is_some() {
+    let detected = if detect_user || verify_keys || keys.is_some() {
         let setup = workspace::setup_openssh(
             &store,
             workspace,
@@ -429,6 +419,7 @@ fn execute_entry(
                 check,
                 detect_user,
                 verify_keys,
+                expected_user: user,
                 authorization: keys.as_ref().map(|keys| (AUTHORIZE, keys.as_bytes())),
             },
         );

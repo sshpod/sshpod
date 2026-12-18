@@ -16,6 +16,53 @@ const MAX_BYTES: usize = 1024 * 1024;
 const START: &str = "# sshpod Start";
 const END: &str = "# sshpod End";
 
+pub(super) struct RepairOptions<'a> {
+    pub(super) user: Option<&'a str>,
+    forward_agent: bool,
+    mode: &'static str,
+}
+
+impl<'a> RepairOptions<'a> {
+    pub(super) fn from_entry(entry: &'a str) -> Option<Self> {
+        let proxy = entry
+            .lines()
+            .find_map(|line| line.strip_prefix("  ProxyCommand "))?;
+        let mode = if proxy.ends_with(" --sshpod-agent") {
+            " --sshpod-agent"
+        } else if proxy.ends_with(" --stdio") {
+            ""
+        } else {
+            return None;
+        };
+        let user = entry.lines().find_map(|line| line.strip_prefix("  User "));
+        if user.is_some_and(|user| crate::provider::validate_name(user, "SSH user").is_err()) {
+            return None;
+        }
+        let forward_agent = entry.lines().any(|line| line == "  ForwardAgent yes");
+        Some(Self {
+            user,
+            forward_agent,
+            mode,
+        })
+    }
+
+    pub(super) fn command(&self, workspace: &str, provider: &str) -> String {
+        let mut command = format!(
+            "sshpod ssh-config {workspace} --provider {provider}{}",
+            self.mode
+        );
+        if let Some(user) = self.user {
+            command.push_str(" --user ");
+            command.push_str(user);
+        }
+        if self.forward_agent {
+            command.push_str(" --forward-agent");
+        }
+        command.push_str(" --authorize-agent --check");
+        command
+    }
+}
+
 pub(super) struct Destination {
     path: PathBuf,
     home: Option<PathBuf>,

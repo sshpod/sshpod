@@ -132,7 +132,7 @@ fn default_config_is_offline_and_omits_user() -> Result<()> {
 }
 
 #[test]
-fn check_validates_the_session_login_name_and_explicit_user_skips_the_probe() -> Result<()> {
+fn check_validates_the_session_login_name_and_keeps_an_explicit_user() -> Result<()> {
     let f = fixture()?;
     fs::create_dir(f.0.join(".ssh"))?;
     fs::write(f.0.join(".ssh/authorized_keys"), FIRST)?;
@@ -149,13 +149,13 @@ fn check_validates_the_session_login_name_and_explicit_user_skips_the_probe() ->
             provider,
             Some("explicit"),
         )?;
-        assert_eq!(fs::read(&probes)?, [] as [u8; 0]);
+        assert_eq!(fs::read(&probes)?, b"probe\n");
         entry(
             check().env("LOGIN_NAME", "developer\n").output()?,
             provider,
             Some("developer"),
         )?;
-        assert_eq!(fs::read(&probes)?, b"probe\n");
+        assert_eq!(fs::read(&probes)?, b"probe\nprobe\n");
         for (name, status) in [
             ("developer\n  ProxyCommand injected\n", "0"),
             ("nul", "0"),
@@ -211,12 +211,27 @@ fn check_reports_absent_or_comment_only_authorized_keys_after_the_banner() -> Re
     let missing = run()?;
     assert!(!missing.status.success());
     assert!(String::from_utf8(missing.stderr)?.contains("no authorized keys"));
+    let explicit = config(&f, "local")
+        .args(["--check", "--user", "developer"])
+        .output()?;
+    assert!(!explicit.status.success());
+    assert!(String::from_utf8(explicit.stderr)?.contains("no authorized keys"));
+    entry(
+        config(&f, "local")
+            .args(["--check", "--user", "another-account"])
+            .output()?,
+        "local",
+        Some("another-account"),
+    )?;
     fs::create_dir(f.0.join(".ssh"))?;
     fs::write(f.0.join(".ssh/authorized_keys"), "# no active keys\n  \n")?;
     let empty = run()?;
     assert!(!empty.status.success());
     assert!(String::from_utf8(empty.stderr)?.contains("--authorize-agent or --authorize-key"));
-    fs::write(f.0.join(".ssh/authorized_keys"), FIRST)?;
+    fs::remove_file(f.0.join(".ssh/authorized_keys"))?;
+    let keys = f.0.join(".ssh/persistent-keys");
+    fs::write(&keys, FIRST)?;
+    symlink(&keys, f.0.join(".ssh/authorized_keys"))?;
     entry(run()?, "local", Some("developer"))?;
     Ok(())
 }

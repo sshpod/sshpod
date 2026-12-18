@@ -108,7 +108,6 @@ pub(crate) fn verify_ssh_keys(
             "-c".into(),
             r#"case ${HOME:-} in /*) ;; *) exit 2 ;; esac
 keys=$HOME/.ssh/authorized_keys
-[ -L "$keys" ] && exit 2
 [ -e "$keys" ] || exit 1
 [ -f "$keys" ] && [ -r "$keys" ] || exit 2
 grep -Eq '^[[:blank:]]*[^[:blank:]#]' "$keys""#

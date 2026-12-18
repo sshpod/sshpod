@@ -101,6 +101,7 @@ pub(crate) struct OpenSshSetup<'a> {
     pub(crate) check: bool,
     pub(crate) detect_user: bool,
     pub(crate) verify_keys: bool,
+    pub(crate) expected_user: Option<&'a str>,
     pub(crate) authorization: Option<(&'a str, &'a [u8])>,
 }
 
@@ -596,13 +597,17 @@ fn setup_openssh_session(
     if let Some((script, keys)) = setup.authorization {
         podman::install_ssh_keys(executor, container, user, script, keys)?;
     }
-    if setup.verify_keys {
+    let login = (setup.detect_user || setup.verify_keys && setup.expected_user.is_some())
+        .then(|| podman::ssh_login_user(executor, container, user))
+        .flatten();
+    if setup.verify_keys
+        && setup
+            .expected_user
+            .is_none_or(|expected| login.as_deref() == Some(expected))
+    {
         podman::verify_ssh_keys(executor, container, user)?;
     }
-    Ok(setup
-        .detect_user
-        .then(|| podman::ssh_login_user(executor, container, user))
-        .flatten())
+    Ok(login.filter(|_| setup.detect_user))
 }
 
 fn start_lease(executor: &Executor, generation: Option<&Generation>) -> Result<Option<Lease>> {

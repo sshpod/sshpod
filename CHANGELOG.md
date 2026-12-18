@@ -9,8 +9,9 @@ may be combined or rewritten as the prototype evolves.
 - Deliver resolved single-line `remoteEnv` values to native OpenSSH stdio shells
   and commands through a private configuration file. Preserve the configured
   host-key location and reject multiline values before starting the server.
-- Warn when a new container lacks keys for a managed SSH entry, and report
-  missing authorization from `ssh-config --check`.
+- Warn when a new container lacks keys for a managed SSH entry and preserve
+  its login and forwarding options in the recovery command. Check for
+  missing keys when `ssh-config --check` selects the session user.
 - Show the recorded Git ref, current branch and origin ref availability in
   `status`, and adopt the checked-out branch with `pull --ref BRANCH`.
 - Allow sibling worktrees under `/workspaces` for standalone containers

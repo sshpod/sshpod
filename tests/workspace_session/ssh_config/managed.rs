@@ -50,6 +50,48 @@ fn set_global_path(f: &Fixture, path: &str) -> Result<()> {
 }
 
 #[test]
+fn creation_reauthorization_preserves_managed_login_options() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.0.join("project/.devcontainer.json"),
+        r#"{"image":"alpine","userEnvProbe":"none"}"#,
+    )?;
+    let podman = include_str!("../../fixtures/podman-rebuild.sh").replace(
+        "    exec)\n",
+        r#"    exec)
+        case "$*" in
+            *sshpod-ssh-check-keys*) exit 1 ;;
+            *' id -un') printf '%s\n' developer; exit 0 ;;
+        esac
+"#,
+    );
+    super::script(&f.0.join("custom podman"), &podman)?;
+    success(
+        config(
+            &f,
+            &["--user", "developer", "--forward-agent", "--sshpod-agent"],
+        )
+        .output()?,
+    )?;
+    let up = f
+        .command("local")
+        .args(["up", "demo", "--provider", "local"])
+        .output()?;
+    let (_, warning) = success(up)?;
+    assert!(warning.contains(
+        "sshpod ssh-config demo --provider local --sshpod-agent --user developer --forward-agent --authorize-agent --check"
+    ), "{warning}");
+    success(config(&f, &["--user", "another-account"]).output()?)?;
+    let rebuild = f
+        .command("local")
+        .args(["rebuild", "demo", "--provider", "local"])
+        .output()?;
+    let (_, warning) = success(rebuild)?;
+    assert!(!warning.contains("no authorized keys"), "{warning}");
+    Ok(())
+}
+
+#[test]
 fn writes_secure_default_and_custom_files_with_private_parents() -> Result<()> {
     let f = Fixture::new()?;
     let main = f.0.join(".ssh/config");
