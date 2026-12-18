@@ -186,7 +186,7 @@ fn allow_setting() -> Arg {
         .value_name("SETTING")
         .action(ArgAction::Append)
         .num_args(1)
-        .help("Approve one runtime setting for this invocation; --allow requires --provider")
+        .help("Approve one runtime setting for this invocation (repeatable); --allow requires --provider")
 }
 
 fn ssh_config_command() -> Command {
@@ -288,7 +288,7 @@ fn monitor_command() -> Command {
             .long(name)
             .value_name("PERCENT")
             .value_parser(clap::value_parser!(u8).range(1..=100))
-            .help(help)
+            .help(format!("{help} (1 to 100)"))
     };
     workspace_command(
         "monitor",
@@ -307,7 +307,7 @@ fn monitor_command() -> Command {
             .long("interval")
             .value_name("SECONDS")
             .value_parser(clap::value_parser!(u64).range(1..=3600))
-            .help("Seconds between samples"),
+            .help("Seconds between samples, 1 to 3600 (default: 5)"),
     )
     .arg(threshold(
         "memory-threshold",

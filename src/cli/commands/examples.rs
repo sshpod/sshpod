@@ -80,6 +80,7 @@ const EXAMPLES: &[(&str, &str)] = &[
         "sshpod provider add local --type local",
         "sshpod provider add vm --type ssh --host devbox",
         "sshpod provider add vm --type ssh --host devbox --podman /usr/bin/podman --ssh-arg -oServerAliveInterval=30",
+        "sshpod provider show vm --check",
     ),
     examples!(
         "secret",
@@ -104,6 +105,8 @@ const EXAMPLES: &[(&str, &str)] = &[
         "pull",
         "sshpod pull myproject --provider vm",
         "sshpod pull myproject --provider vm --forward-agent",
+        "# Record the branch as the workspace ref, with a one-run approval",
+        "sshpod pull myproject --provider vm --ref main --allow selinux-label-disable",
     ),
     examples!("down", "sshpod down myproject --provider vm"),
     examples!(
