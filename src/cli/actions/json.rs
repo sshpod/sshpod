@@ -78,7 +78,7 @@ fn workspaces() -> Result<Value> {
                     .map(|target| {
                         json!({
                             "provider": target.provider,
-                            "state": state_label(&target.state),
+                            "state": state_label(target.state),
                             "source": display_source(&target.source),
                             "setup_pending": target.setup_pending,
                         })
@@ -106,7 +106,7 @@ pub(super) fn workspace_status(
         "workspace": name,
         "provider": state.provider,
         "container": state.container,
-        "state": state_label(&state.observed),
+        "state": state_label(state.observed),
         "source": display_source(&state.source),
         "devcontainer": state.devcontainer,
         "git_ref": state.git_ref,

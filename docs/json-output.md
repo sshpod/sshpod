@@ -159,7 +159,8 @@ sshpod doctor --output json | jq -r '.podman_version'
 - Both workspace commands use `running`, `stopped`, `not-created`,
   `unreachable`, or `error` for state.
 - `provider list` returns provider objects with `name`, `type`, `host`,
-  `podman`, `allow`, and `default`. Local providers have a null host.
+  `podman`, `allow`, `default`, and `ssh_args`. Local providers have a
+  null host and an empty `ssh_args` array.
   `allow` lists canonical provider-wide runtime approval identifiers.
 - `doctor` returns the local executable's `podman_version`. With `--provider`,
   it returns `provider`, `checks`, `facts`, and `runtime`. Each check has

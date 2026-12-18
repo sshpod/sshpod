@@ -1,5 +1,7 @@
 //! Observe provider runtime state and report the next setup operation.
 
+use std::collections::BTreeMap;
+
 use super::{
     companion::CompanionSession,
     container,
@@ -17,7 +19,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use jiff::Timestamp;
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ObservedState {
     Running,
     Stopped,
@@ -627,19 +629,20 @@ pub(crate) fn list(store: &Store) -> Result<Vec<WorkspaceStatus>> {
 
 pub(crate) fn list_configured(config: &Config, provider: Option<&str>) -> Vec<WorkspaceStatus> {
     let mut workspaces = Vec::new();
+    let mut runtimes = BTreeMap::new();
     for (workspace_name, workspace) in &config.workspaces {
         let mut targets = Vec::new();
         for (provider_name, target) in &workspace.targets {
             if provider.is_some_and(|name| provider_name != name) {
                 continue;
             }
-            let state = observe_target(
-                config,
-                workspace_name,
-                provider_name,
-                target,
-                provider.is_some(),
-            );
+            let runtime = runtimes
+                .entry(provider_name.as_str())
+                .or_insert_with(|| provider_runtime(config, provider_name, provider.is_some()));
+            let state = match runtime {
+                Ok(executor) => observe_target(executor, workspace_name, target),
+                Err(state) => *state,
+            };
             targets.push(TargetStatus {
                 provider: provider_name.clone(),
                 state,
@@ -657,15 +660,13 @@ pub(crate) fn list_configured(config: &Config, provider: Option<&str>) -> Vec<Wo
     workspaces
 }
 
-fn observe_target(
+fn provider_runtime(
     config: &Config,
-    workspace: &str,
     provider_name: &str,
-    binding: &WorkspaceTarget,
     noninteractive: bool,
-) -> ObservedState {
+) -> Result<Executor, ObservedState> {
     let Some(provider) = config.provider(provider_name) else {
-        return ObservedState::Error;
+        return Err(ObservedState::Error);
     };
     let executor = Executor::new(provider_name, provider);
     let executor = if noninteractive {
@@ -674,13 +675,21 @@ fn observe_target(
         executor
     };
     if let Err(error) = podman::check_available(&executor) {
-        return if error.is::<ProviderUnavailable>() {
+        return Err(if error.is::<ProviderUnavailable>() {
             ObservedState::Unreachable
         } else {
             ObservedState::Error
-        };
+        });
     }
-    match container::resolve(&executor, workspace, binding.into())
+    Ok(executor)
+}
+
+fn observe_target(
+    executor: &Executor,
+    workspace: &str,
+    binding: &WorkspaceTarget,
+) -> ObservedState {
+    match container::resolve(executor, workspace, binding.into())
         .and_then(|resolved| observed_container(&resolved, binding))
     {
         Ok(state) => state,

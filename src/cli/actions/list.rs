@@ -49,7 +49,7 @@ fn write_tsv(out: &mut impl Write, workspaces: &[WorkspaceStatus]) -> io::Result
         let states = workspace
             .targets
             .iter()
-            .map(|target| format!("{}:{}", state_label(&target.state), target.provider))
+            .map(|target| format!("{}:{}", state_label(target.state), target.provider))
             .collect::<Vec<_>>()
             .join(",");
         writeln!(out, "{}\t{providers}\t{states}", workspace.workspace)?;
@@ -57,7 +57,7 @@ fn write_tsv(out: &mut impl Write, workspaces: &[WorkspaceStatus]) -> io::Result
     Ok(())
 }
 
-pub(super) fn state_label(state: &ObservedState) -> &'static str {
+pub(super) const fn state_label(state: ObservedState) -> &'static str {
     match state {
         ObservedState::Running => "running",
         ObservedState::Stopped => "stopped",
@@ -76,7 +76,7 @@ fn table_state(target: &TargetStatus) -> (&'static str, Style) {
         ObservedState::Stopped => ("stopped", AnsiColor::Yellow.on_default()),
         ObservedState::Missing => ("not-created", Style::new()),
         ObservedState::Unreachable | ObservedState::Error => {
-            (state_label(&target.state), AnsiColor::Red.on_default())
+            (state_label(target.state), AnsiColor::Red.on_default())
         }
     }
 }

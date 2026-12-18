@@ -1,6 +1,6 @@
 //! Exercise provider inspection through the CLI and the system SSH boundary.
 
-use std::fs;
+use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt};
 
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
@@ -94,5 +94,94 @@ fi
         entry.get("name") == Some(&json!("remote"))
             && entry.get("ssh_args") == Some(&json!(["-i", "identity file"]))
     }));
+    Ok(())
+}
+
+#[test]
+fn provider_show_probes_availability_once_for_multiple_workspaces() -> Result<()> {
+    let f = Fixture::new()?;
+    let settings = f.0.join("sshpod/config.yaml");
+    let original = fs::read_to_string(&settings)?;
+    fs::write(
+        settings,
+        format!(
+            "{original}  second:\n    targets:\n      remote:\n        source: '{}/project'\n",
+            f.0.display()
+        ),
+    )?;
+    let ssh = f.0.join("ssh");
+    let original = fs::read_to_string(&ssh)?;
+    script(
+        &ssh,
+        &original.replace(
+            "exec /bin/sh",
+            r#"
+case "$6" in
+    *--version*)
+        echo checked >> "$HOME/provider-checks"
+        if [ "${DISCONNECT:-}" = yes ]; then exit 255; fi
+        ;;
+    *) echo inspected >> "$HOME/container-lookups" ;;
+esac
+exec /bin/sh"#,
+        ),
+    )?;
+    let checks = f.0.join("provider-checks");
+    let lookups = f.0.join("container-lookups");
+    for (disconnect, state) in [("no", "not-created"), ("yes", "unreachable")] {
+        fs::write(&checks, "")?;
+        fs::write(&lookups, "")?;
+        let output = f
+            .command("remote")
+            .env("STATE", "missing")
+            .env("DISCONNECT", disconnect)
+            .args(["provider", "show", "remote", "--output", "json"])
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(
+            report.get("workspaces"),
+            Some(&json!([
+                {"workspace":"demo","state":state,"setup_pending":false},
+                {"workspace":"second","state":state,"setup_pending":false}
+            ]))
+        );
+        assert_eq!(fs::read_to_string(&checks)?, "checked\n");
+        assert_eq!(
+            fs::read_to_string(&lookups)?.is_empty(),
+            disconnect == "yes"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn provider_show_json_handles_a_non_utf8_config_path() -> Result<()> {
+    let f = Fixture::new()?;
+    let root = f.0.join(OsStr::from_bytes(b"config-\xff"));
+    fs::create_dir_all(root.join("sshpod"))?;
+    fs::copy(
+        f.0.join("sshpod/config.yaml"),
+        root.join("sshpod/config.yaml"),
+    )?;
+    let output = f
+        .command("local")
+        .env("XDG_CONFIG_HOME", &root)
+        .args(["provider", "show", "local", "--output", "json"])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        report.get("config"),
+        Some(&json!(root.join("sshpod/config.yaml").to_string_lossy()))
+    );
     Ok(())
 }

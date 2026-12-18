@@ -63,7 +63,7 @@ pub fn execute(name: &str, json_output: bool, check: bool) -> Result<()> {
         .flat_map(|workspace| {
             workspace.targets.iter().map(|target| WorkspaceView {
                 workspace: &workspace.workspace,
-                state: state_label(&target.state),
+                state: state_label(target.state),
                 setup_pending: target.setup_pending,
             })
         })
@@ -109,7 +109,7 @@ impl ProviderView<'_> {
             "command": self.command,
             "effective": self.effective,
             "effective_error": self.effective_error,
-            "config": self.config,
+            "config": self.config.to_string_lossy(),
             "workspaces": self.workspaces,
             "doctor": doctor,
         })
