@@ -663,7 +663,9 @@ pub fn proxy_stdio_checked(
         workspace,
         provider,
         Some(&command),
-        OpenSshTransport::Stdio,
+        OpenSshTransport::Stdio {
+            managed_config: sshd_config.is_none(),
+        },
         check,
     )
 }

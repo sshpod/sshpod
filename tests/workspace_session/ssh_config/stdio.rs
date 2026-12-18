@@ -13,16 +13,40 @@ use super::super::{Fixture, provider_fixture, script};
 
 pub(super) fn fixture() -> Result<Fixture> {
     let f = Fixture::new()?;
+    fs::write(
+        f.0.join("project/.devcontainer.json"),
+        r#"{"image":"alpine","workspaceFolder":"/work tree","remoteUser":"developer"}"#,
+    )?;
     let podman = f.0.join("custom podman");
     // Model the container's absolute executable paths independently of the test host.
-    let shim = fs::read_to_string(&podman)?.replace(
-        " shift 7\n exec \"$@\";;",
-        r#" shift 7
+    let shim = fs::read_to_string(&podman)?;
+    let start = shim
+        .find(" case \"$TARGET:$5\"")
+        .ok_or_else(|| anyhow::anyhow!("missing fixture environment"))?;
+    let end = shim[start..]
+        .find(" exec \"$@\";;")
+        .ok_or_else(|| anyhow::anyhow!("missing fixture exec"))?
+        + start;
+    let shim = format!(
+        "{}{}{}",
+        &shim[..start],
+        r#" shift 4
+ while [ "$1" = --env ] || [ "$1" = --env-file ]; do
+    if [ "$1" = --env-file ]; then
+        while IFS= read -r assignment; do export "$assignment"; done < "$2"
+    else
+        export "$2"
+    fi
+    shift 2
+ done
+ [ "$1" = "$CID" ] || exit 93
+ shift
  if [ "$4" = sshpod-ssh-stdio ]; then
-    program=$(printf '%s' "$3" | sed 's|/usr/sbin/sshd|"$HOME/usr-sbin/sshd"|g; s|/sbin/sshd|"$HOME/sbin/sshd"|g')
+    program=$(printf '%s' "$3" | sed 's|/usr/sbin/sshd|"$HOME/usr-sbin/sshd"|g; s|/sbin/sshd|"$HOME/sbin/sshd"|g; s|/dev/shm/sshpod-sshd-config.|"$HOME"/sshpod-sshd-config.|g')
     set -- "$1" "$2" "$program" "$4" "$5"
  fi
- exec "$@";;"#,
+"#,
+        &shim[end..]
     );
     script(&podman, &shim)?;
     Ok(f)
@@ -56,6 +80,55 @@ fn config(f: &Fixture, name: &str) -> Result<PathBuf> {
     let path = f.0.join(name);
     fs::write(&path, "")?;
     Ok(path)
+}
+
+#[test]
+fn stdio_delivers_resolved_remote_environment_without_shell_expansion() -> Result<()> {
+    let f = fixture()?;
+    let state = f.0.join(".local/state/sshpod-sshd");
+    fs::create_dir_all(&state)?;
+    fs::write(state.join("ssh_host_ed25519_key"), b"placeholder-key")?;
+    script(
+        &f.0.join("sshd"),
+        "#!/bin/sh\nif [ \"$3\" != /dev/null ]; then cat \"$3\"; fi\nprintf '%s\\0' \"$@\"\n",
+    )?;
+    let long = "é".repeat(23_000);
+    let tricky = "'\"=$HOME $(touch injected) \\ ";
+    for value in [tricky.to_owned(), format!("{tricky}\nlast\n")] {
+        fs::write(
+            f.0.join("project/.devcontainer.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "image": "alpine",
+                "workspaceFolder": "/work tree",
+                "remoteUser": "developer",
+                "remoteEnv": {"EMPTY": "", "VALUE": value, "LONG": long, "GONE": null},
+                "containerEnv": {"CONTAINER_ONLY": "ignored"}
+            }))?,
+        )?;
+        let out = succeeded(command(&f, "local", "ssh-proxy").output()?)?;
+        let out = std::str::from_utf8(&out)?;
+        let assignments = format!(
+            "\"EMPTY=\" \"LONG={long}\" \"VALUE={}\"",
+            value.replace('\\', "\\\\").replace('"', "\\\"")
+        );
+        if value.contains('\n') {
+            ensure!(
+                out.split('\0')
+                    .any(|arg| arg == format!("SetEnv={assignments}")),
+                "missing multiline SetEnv"
+            );
+        } else {
+            ensure!(
+                out.starts_with(&format!("SetEnv {assignments}\n")),
+                "missing private SetEnv"
+            );
+            assert!(!out.split('\0').any(|arg| arg.starts_with("SetEnv=")));
+        }
+        assert!(!out.contains("CONTAINER_ONLY"));
+        assert!(!out.contains("GONE"));
+        assert!(!f.0.join("injected").exists());
+    }
+    Ok(())
 }
 
 #[test]

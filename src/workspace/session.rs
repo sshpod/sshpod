@@ -106,7 +106,7 @@ pub(crate) struct OpenSshSetup<'a> {
 #[derive(Clone, Copy)]
 pub(crate) enum OpenSshTransport {
     Loopback,
-    Stdio,
+    Stdio { managed_config: bool },
     Agent,
 }
 
@@ -579,6 +579,17 @@ fn session_environment(
     mode: SessionMode<'_>,
     executing: bool,
 ) -> Result<BTreeMap<String, Option<String>>> {
+    if matches!(
+        mode,
+        SessionMode::OpenSsh {
+            transport: OpenSshTransport::Stdio {
+                managed_config: true
+            },
+            ..
+        }
+    ) {
+        return super::ssh_environment::stdio(session);
+    }
     let private = podman::session_uses_private_file(probe.executor);
     if !mode.is_binary() && !private && executing {
         user_env::skip_for_ssh_exec(probe.setting, probe.executor.provider_name());

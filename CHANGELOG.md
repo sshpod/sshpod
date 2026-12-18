@@ -4,6 +4,10 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
+## Unreleased
+
+- Deliver resolved `remoteEnv` values to native OpenSSH stdio shells and commands.
+
 ## [0.7.0] - 2026-12-16
 
 - Add optional, strictly opt-in integration with the companion static Linux musl

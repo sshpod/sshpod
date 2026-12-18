@@ -96,7 +96,30 @@ if [ -n "${SSHPOD:-}" ]; then
     esac
 fi
 
-set -- -i -f /dev/null \
+# A file keeps ordinary resolved values out of sshd's arguments. OpenSSH
+# reads config files line by line, so a literal line break needs -o instead.
+config=/dev/null
+case ${SSHPOD_SSHD_SETENV:-} in
+    '') ;;
+    *) set_env="${set_env:+$set_env }$SSHPOD_SSHD_SETENV" ;;
+esac
+if [ -n "${SSHPOD_SSHD_SETENV:-}" ]; then
+    case $set_env in
+        *'
+'*) ;;
+        *)
+            tmp=$(mktemp /dev/shm/sshpod-sshd-config.XXXXXXXX) || fail 'Cannot stage the OpenSSH stdio environment in /dev/shm'
+            trap 'rm -f -- "$tmp"' EXIT
+            trap 'exit 1' HUP INT TERM
+            printf 'SetEnv %s\n' "$set_env" >"$tmp" || fail 'Cannot write the OpenSSH stdio environment'
+            config=$tmp
+            set_env=
+            ;;
+    esac
+fi
+unset SSHPOD_SSHD_SETENV
+
+set -- -i -f "$config" \
     -o "HostKey=$key" \
     -o AuthorizedKeysFile=.ssh/authorized_keys \
     -o PasswordAuthentication=no \
@@ -110,4 +133,7 @@ set -- -i -f /dev/null \
 if [ -n "$set_env" ]; then
     set -- "$@" -o "SetEnv=$set_env"
 fi
-exec "$sshd" "$@"
+if [ "$config" = /dev/null ]; then
+    exec "$sshd" "$@"
+fi
+"$sshd" "$@"

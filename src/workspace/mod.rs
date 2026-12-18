@@ -32,6 +32,7 @@ pub(crate) mod secrets;
 mod selection;
 mod session;
 mod source;
+mod ssh_environment;
 mod startup;
 mod status;
 mod substitution;

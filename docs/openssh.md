@@ -62,6 +62,21 @@ daemon, `socat`, BusyBox `nc`, or listening TCP port. It works with
 client agent forwarding. Add `--forward-agent` to enable forwarding in the
 generated host entry. [OpenSSH server manual](https://man.openbsd.org/sshd.8)
 
+The generated server configuration passes resolved `remoteEnv` assignments
+to authenticated sessions via OpenSSH `SetEnv`. Reference a container variable
+with `${containerEnv:NAME}` in `remoteEnv` to pass it to this transport.
+OpenSSH chooses the login shell from the account, and shell startup files can
+still override environment values. The `--sshd-config` and `--port` transports
+use the environment configured by their server administrator. The embedded
+`--sshpod-agent` server inherits the container environment and applies
+`remoteEnv` through its process environment.
+
+The generated stdio configuration uses a private file in `/dev/shm` for single-line
+assignments. An environment containing a newline uses an OpenSSH command-line
+option because the server reads configuration files one line at a time.
+Keep sensitive values in workspace secret files. The encoded overlay is bounded
+to 120 KiB, and quote or backslash escapes use the OpenSSH 8.7+ parser.
+
 ```sh
 sshpod up demo --provider vm
 sshpod ssh-config demo --provider vm --authorize-key ~/.ssh/id_ed25519.pub --check
