@@ -168,6 +168,96 @@ fn updates_the_verified_checkout_as_the_workspace_user() -> Result<()> {
 }
 
 #[test]
+fn status_reports_a_deleted_ref_and_pull_can_record_the_checked_out_branch() -> Result<()> {
+    let f = PullFixture::new()?;
+    let settings = f.fixture.0.join("sshpod/config.yaml");
+    let saved = fs::read_to_string(&settings)?;
+    fs::write(&settings, format!("{saved}        gitRef: topic\n"))?;
+    fixture_git(&f.checkout, &["config", "--local", "sshpod.ref", "topic"])?;
+    fixture_git(&f.upstream, &["branch", "topic"])?;
+    fixture_git(&f.upstream, &["branch", "-D", "topic"])?;
+    let status = || -> Result<serde_json::Value> {
+        let report = f
+            .fixture
+            .command("remote")
+            .env("GIT_CONFIG_COUNT", "1")
+            .env(
+                "GIT_CONFIG_KEY_0",
+                format!("url.{}.insteadOf", f.upstream.display()),
+            )
+            .env("GIT_CONFIG_VALUE_0", URL)
+            .args(["status", "demo", "--provider", "remote", "--output", "json"])
+            .output()?;
+        ensure!(
+            report.status.success(),
+            "{}",
+            String::from_utf8_lossy(&report.stderr)
+        );
+        Ok(serde_json::from_slice(&report.stdout)?)
+    };
+    let stale = status()?;
+    assert_eq!(
+        stale.get("git_ref").and_then(serde_json::Value::as_str),
+        Some("topic")
+    );
+    assert_eq!(
+        stale.get("git_branch").and_then(serde_json::Value::as_str),
+        Some("main")
+    );
+    assert_eq!(
+        stale
+            .get("git_remote_ref")
+            .and_then(serde_json::Value::as_str),
+        Some("missing")
+    );
+    assert_eq!(
+        stale
+            .get("git_warnings")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len),
+        Some(2)
+    );
+    let pull = |branch| {
+        f.fixture
+            .command("remote")
+            .env("CHECKOUT", &f.checkout)
+            .args(["pull", "demo", "--provider", "remote", "--ref", branch])
+            .output()
+    };
+    assert!(!pull("topic")?.status.success());
+    assert_eq!(
+        fixture_git(&f.checkout, &["config", "--get", "sshpod.ref"])?,
+        "topic"
+    );
+    let next = f.update_upstream("new file")?;
+    let updated = pull("main")?;
+    ensure!(
+        updated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&updated.stderr)
+    );
+    assert_eq!(f.head()?, next);
+    assert_eq!(
+        fixture_git(&f.checkout, &["config", "--get", "sshpod.ref"])?,
+        "main"
+    );
+    assert!(fs::read_to_string(&settings)?.contains("gitRef: main"));
+    let current = status()?;
+    assert_eq!(
+        current.get("git_ref").and_then(serde_json::Value::as_str),
+        Some("main")
+    );
+    assert_eq!(
+        current
+            .get("git_remote_ref")
+            .and_then(serde_json::Value::as_str),
+        Some("present")
+    );
+    assert_eq!(current.get("git_warnings"), Some(&json!([])));
+    Ok(())
+}
+
+#[test]
 fn pull_treats_index_flags_as_ascii_under_shell_locale_collation() -> Result<()> {
     let f = PullFixture::new()?;
     // Bash 3 on macOS uses locale ranges. Newer Bash defaults to ASCII

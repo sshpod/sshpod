@@ -99,7 +99,13 @@ fn main() -> Result<()> {
             workspace,
             provider,
             forward_agent,
-        } => cli::actions::pull::execute_with_agent(&workspace, provider.as_deref(), forward_agent),
+            git_ref,
+        } => cli::actions::pull::execute_with_options(
+            &workspace,
+            provider.as_deref(),
+            forward_agent,
+            git_ref.as_deref(),
+        ),
     }
 }
 

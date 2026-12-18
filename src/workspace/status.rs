@@ -54,6 +54,9 @@ pub(crate) struct Status {
     pub(crate) setup: SetupState,
     pub(crate) pending_hook: Option<Hook>,
     pub(crate) git_ref: Option<String>,
+    pub(crate) git_branch: Option<String>,
+    pub(crate) git_remote_ref: Option<&'static str>,
+    pub(crate) git_warnings: Vec<&'static str>,
     pub(crate) started_at: Option<Timestamp>,
     pub(crate) uptime_seconds: Option<i64>,
     pub(crate) health: Option<String>,
@@ -238,11 +241,24 @@ fn observe(
     } else {
         None
     };
+    let git = if super::source::uses_checkout(&target.provider, &target.source)
+        && live.source.starts_with('/')
+    {
+        super::git_status::inspect(
+            &executor,
+            &live.source,
+            &target.source,
+            target.git_ref.as_deref(),
+        )
+    } else {
+        super::git_status::GitStatus::default()
+    };
     Ok(status_from_observation(
         live,
         binding,
         target,
         workspace_health,
+        git,
     ))
 }
 
@@ -298,6 +314,7 @@ fn status_from_observation(
     binding: &WorkspaceTarget,
     target: super::ResolvedTarget,
     workspace_health: Option<HealthSnapshot>,
+    git: super::git_status::GitStatus,
 ) -> Status {
     let LiveStatus {
         secrets,
@@ -335,7 +352,10 @@ fn status_from_observation(
         devcontainer: target.devcontainer,
         setup: SetupState::from_target(binding),
         pending_hook: binding.pending_hook,
-        git_ref: target.git_ref,
+        git_ref: git.reference.or(target.git_ref),
+        git_branch: git.branch,
+        git_remote_ref: git.remote,
+        git_warnings: git.warnings,
         subdir: target.subdir.map(String::from),
         recorded_raw_run_args: runtime.recorded_raw_run_args,
         ports,

@@ -319,6 +319,19 @@ fn status_rows<'a>(
     .chain(status.git_ref.as_deref().map(|value| ("Git ref", value)))
     .chain(
         status
+            .git_branch
+            .as_deref()
+            .map(|value| ("Git branch", value)),
+    )
+    .chain(status.git_remote_ref.map(|value| ("Origin ref", value)))
+    .chain(
+        status
+            .git_warnings
+            .iter()
+            .map(|value| ("Git warning", *value)),
+    )
+    .chain(
+        status
             .subdir
             .as_deref()
             .map(|value| ("Subdirectory", value)),

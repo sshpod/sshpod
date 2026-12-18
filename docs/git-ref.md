@@ -47,7 +47,8 @@ preserves its checkout. An omitted `--ref` reuses the saved ref, and sshpod
 never fetches, resets, or checks out again, so local edits and the reviewed
 commit stay in place even after the pull request is updated. To review an
 updated request, use Git in the workspace or start a new workspace name. Use a
-new workspace name to select a different ref without disturbing local edits.
+new workspace name to select a different ref without disturbing local edits,
+or adopt a checked-out branch with `pull --ref`.
 A failed first clone or fetch, for example of a ref the remote does not
 publish yet, leaves neither a checkout nor a saved ref, so the next attempt
 may choose any ref. Once a checkout has completed or the target has saved its
@@ -62,6 +63,23 @@ Use `sshpod pull` from the client when the managed Git target is running:
 ```sh
 sshpod pull demo --provider vm
 ```
+
+To adopt a different branch, switch to it inside the workspace and configure
+its same-named upstream on `origin`. Then run the following from the client.
+
+```sh
+sshpod pull demo --provider vm --ref main
+```
+
+The command updates the current branch and records it in the checkout and the
+client binding. If saving the client binding fails after Git writes its
+record, repeat the command with the same ref. Clients that share this
+checkout can adopt the new branch the same way.
+
+`sshpod status` reports the recorded ref and the current branch separately.
+It uses the provider's credentials for a bounded, noninteractive lookup of
+named refs on the configured origin. A failed lookup reports the origin ref
+as unavailable. Full commit IDs do not have a named ref to look up.
 
 Git runs inside the container as the workspace user and uses the Git
 configuration and credentials available there. The command requires the

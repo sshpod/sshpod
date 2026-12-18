@@ -386,6 +386,7 @@ fn pull_agent_overrides_require_invocation_dispatch() -> anyhow::Result<()> {
                 workspace: "demo".to_owned(),
                 provider: None,
                 forward_agent: expected,
+                git_ref: None,
             }
         );
     }

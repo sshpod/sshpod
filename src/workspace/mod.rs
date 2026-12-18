@@ -14,6 +14,7 @@ mod environment;
 mod features;
 mod forward;
 mod git_identity;
+mod git_status;
 pub(crate) use git_identity::{ClientConfigPaths, ClientIdentity};
 mod lifecycle;
 mod logs;

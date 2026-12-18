@@ -9,7 +9,7 @@ use super::{
     selection::Prompt,
 };
 use crate::{
-    config::{AllowList, Store},
+    config::{AllowList, Config, Store, TargetWrite},
     devcontainer::ContainerSource,
     podman,
     provider::{Executor, agent::Lease, validate_name, validate_network_git_source},
@@ -20,9 +20,13 @@ pub(crate) fn pull(
     workspace: &str,
     provider: Option<&str>,
     forward_agent: Option<bool>,
+    git_ref: Option<&str>,
 ) -> Result<()> {
     validate_name(workspace, "workspace")?;
-    let (_guards, settings, mut target) =
+    if let Some(reference) = git_ref {
+        validate_recorded_branch(reference)?;
+    }
+    let (_guards, mut settings, mut target) =
         super::guard_configured_target(store, workspace, provider)?;
     target.agent = Policy::resolve(&settings, &target.provider_name, forward_agent);
     ensure!(
@@ -33,15 +37,7 @@ pub(crate) fn pull(
         .context("sshpod pull requires a workspace cloned from a Git URL")?;
     super::rebuild::require_idle(&settings, workspace, &target.provider_name)?;
     let executor = Executor::new(&target.provider_name, &target.provider);
-    let container::TargetContainer { name, current, .. } =
-        container::resolve(&executor, workspace, target.name_record())?;
-    let container = current
-        .with_context(|| format!("workspace container {name} is missing; run sshpod up first"))?;
-    ensure!(
-        container.status == "running",
-        "container {name} is {}; run sshpod up first",
-        container.status
-    );
+    let container = running_checkout_container(&executor, workspace, &target)?;
 
     let checkout = checkout_path(&executor, workspace, &target)?;
     let root = target.workspace_root(&executor, checkout.clone())?;
@@ -106,6 +102,7 @@ pub(crate) fn pull(
             "sshpod-pull".into(),
             destination.clone(),
             target.source,
+            git_ref.unwrap_or_default().into(),
         ],
     )
     .with_context(|| {
@@ -113,7 +110,58 @@ pub(crate) fn pull(
             "update workspace {workspace:?} on provider {:?}",
             target.provider_name
         )
-    })
+    })?;
+    if let Some(reference) = git_ref {
+        save_recorded_branch(
+            store,
+            &mut settings,
+            workspace,
+            &target.provider_name,
+            reference,
+        )?;
+    }
+    Ok(())
+}
+
+fn save_recorded_branch(
+    store: &Store,
+    settings: &mut Config,
+    workspace: &str,
+    provider: &str,
+    reference: &str,
+) -> Result<()> {
+    super::binding_mut(settings, workspace, provider)?.git_ref = Some(reference.to_owned());
+    store.commit_target(settings, workspace, provider, TargetWrite::Update)
+        .context("the checkout ref was recorded, but the client configuration could not be saved; retry sshpod pull with the same --ref")?;
+    Ok(())
+}
+
+fn validate_recorded_branch(reference: &str) -> Result<()> {
+    crate::provider::validate_git_ref(reference)?;
+    let looks_like_commit = matches!(reference.len(), 40 | 64)
+        && reference.bytes().all(|byte| byte.is_ascii_hexdigit());
+    ensure!(
+        !(reference.starts_with("refs/") || looks_like_commit),
+        "--ref expects the short name of the checked-out branch"
+    );
+    Ok(())
+}
+
+fn running_checkout_container(
+    executor: &Executor,
+    workspace: &str,
+    target: &super::ResolvedTarget,
+) -> Result<podman::ManagedContainer> {
+    let container::TargetContainer { name, current, .. } =
+        container::resolve(executor, workspace, target.name_record())?;
+    let container = current
+        .with_context(|| format!("workspace container {name} is missing; run sshpod up first"))?;
+    ensure!(
+        container.status == "running",
+        "container {name} is {}; run sshpod up first",
+        container.status
+    );
+    Ok(container)
 }
 
 struct PullEnvironment {

@@ -75,6 +75,13 @@ remote=$(git config --get-all "$remote_key") &&
     remote_urls=$(git remote get-url --all -- "$remote" 2>/dev/null) ||
     die 'Configure one upstream branch on a Git remote for the current branch.'
 case "$merge" in refs/heads/*) ;; *) die 'The upstream must be a branch.' ;; esac
+record=${3:-}
+if [ -n "$record" ]; then
+    [ "$branch_name" = "$record" ] && [ "$remote" = origin ] && [ "$merge" = "$branch" ] ||
+        die 'Switch to the branch named by --ref and configure its same-named upstream on origin first.'
+    [ "$remote_urls" = "$(git remote get-url -- origin 2>/dev/null)" ] ||
+        die 'Recording a workspace ref requires a single origin URL.'
+fi
 clean_checkout || die 'The checkout is dirty or a Git operation is in progress. Finish it before pulling.'
 
 # Isolate the fetched commit from other processes that write FETCH_HEAD or
@@ -102,8 +109,17 @@ fi
 
 if [ "$advance" = no ]; then
     printf '%s\n' 'The workspace already contains the upstream commit.'
-    exit 0
+else
+    # Keep Git's index/worktree overwrite checks active, including ignored paths.
+    git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false \
+        merge --ff-only --no-autostash --no-overwrite-ignore "$next" || exit $?
 fi
-# Keep Git's index/worktree overwrite checks active, including ignored paths.
-git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false \
-    merge --ff-only --no-autostash --no-overwrite-ignore "$next"
+if [ -n "$record" ]; then
+    [ "$(git symbolic-ref --quiet HEAD)" = "$branch" ] &&
+        [ "$(git config --get-all "$remote_key")" = "$remote" ] &&
+        [ "$(git config --get-all "$merge_key")" = "$merge" ] &&
+        origin_matches ||
+        die 'The checkout changed before recording its ref.'
+    git config --local --replace-all sshpod.ref "$record" ||
+        die 'Could not record the new workspace ref in the checkout.'
+fi

@@ -26,5 +26,25 @@ pub fn execute_with_agent(
     provider: Option<&str>,
     forward_agent: Option<bool>,
 ) -> Result<()> {
-    workspace::pull(&Store::discover()?, workspace, provider, forward_agent)
+    execute_with_options(workspace, provider, forward_agent, None)
+}
+
+/// Fast-forward a managed workspace's current branch, optionally recording it as the workspace ref.
+///
+/// # Errors
+///
+/// Returns an error if the checkout cannot fast-forward or save its ref.
+pub fn execute_with_options(
+    workspace: &str,
+    provider: Option<&str>,
+    forward_agent: Option<bool>,
+    git_ref: Option<&str>,
+) -> Result<()> {
+    workspace::pull(
+        &Store::discover()?,
+        workspace,
+        provider,
+        forward_agent,
+        git_ref,
+    )
 }

@@ -9,6 +9,8 @@ may be combined or rewritten as the prototype evolves.
 - Deliver resolved `remoteEnv` values to native OpenSSH stdio shells and commands.
 - Warn when a new container lacks keys for a managed SSH entry, and report
   missing authorization from `ssh-config --check`.
+- Show the recorded Git ref, current branch and origin ref availability in
+  `status`, and adopt the checked-out branch with `pull --ref BRANCH`.
 
 ## [0.7.0] - 2026-12-16
 
