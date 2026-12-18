@@ -10,13 +10,13 @@ use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 use tar::{Archive, EntryType};
 
-pub(super) const VERSION: &str = "0.1.2";
+pub(super) const VERSION: &str = "0.1.3";
 pub(super) const DEFAULT_BASE_URL: &str = "https://github.com/sshpod/agent/releases/download";
 pub(super) const SUMS: &str = "SHA256SUMS";
 pub(super) const SUMS_LIMIT: usize = 64 * 1024;
 pub(super) const ARCHIVE_LIMIT: usize = 16 * 1024 * 1024;
 const UNPACK_LIMIT: u64 = 32 * 1024 * 1024;
-const SUMS_SHA256: &str = "b446c2f905139fdb154c08529571c3d258414996c99ca1e04b32d2227ad25b5b";
+const SUMS_SHA256: &str = "06ed83adabf492d21f711ce7d08e1c7e493e5887d78953d006ec06165edb49ac";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Arch {
@@ -40,19 +40,19 @@ impl Arch {
         match self {
             Self::X86_64 => Release {
                 target: "x86_64-unknown-linux-musl",
-                archive: "sshpod-agent-0.1.2-x86_64-unknown-linux-musl.tar.gz",
-                archive_sha256: "f946cf67354e24fe4e61cd6983d75ae6fdd1f8b121d75781d8061cff521e1e86",
-                binary_member: "sshpod-agent-0.1.2-x86_64-unknown-linux-musl/sshpod-agent",
-                binary_sha256: "e2edfb923001805b06875f83aba70e79d946050998aadc72dea3317cb6905692",
+                archive: "sshpod-agent-0.1.3-x86_64-unknown-linux-musl.tar.gz",
+                archive_sha256: "52bcc4854dd5c499471dbb2c4f4a73ef3c3e7b245ff612f48f95a8bc63ba2fb4",
+                binary_member: "sshpod-agent-0.1.3-x86_64-unknown-linux-musl/sshpod-agent",
+                binary_sha256: "b634279db9ad823d2af291fed9485db6bab5be43f76928163ad775bd71a14fe5",
                 binary_size: 4_094_120,
                 sums_sha256: SUMS_SHA256,
             },
             Self::Aarch64 => Release {
                 target: "aarch64-unknown-linux-musl",
-                archive: "sshpod-agent-0.1.2-aarch64-unknown-linux-musl.tar.gz",
-                archive_sha256: "f91b58ac159725bbc4c5c1e754d4f619234871b23ebe9eadca23b8013d490d9e",
-                binary_member: "sshpod-agent-0.1.2-aarch64-unknown-linux-musl/sshpod-agent",
-                binary_sha256: "29c586cce5d3ee4fba1790a60bec0e6ff6d06003ab4bc37712eb471d89878106",
+                archive: "sshpod-agent-0.1.3-aarch64-unknown-linux-musl.tar.gz",
+                archive_sha256: "b7fd5f0f3705f28f54f51f54f6b30be08f5c1928ffe8afd06183bfe3d9350e34",
+                binary_member: "sshpod-agent-0.1.3-aarch64-unknown-linux-musl/sshpod-agent",
+                binary_sha256: "a13635dd143189c4edcfe5450a50c6fef689db63e0003537e7c1d13494ba3229",
                 binary_size: 3_544_712,
                 sums_sha256: SUMS_SHA256,
             },

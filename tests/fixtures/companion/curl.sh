@@ -7,7 +7,7 @@ shift 9
 [ "$1" = 15 ] && [ "$2" = --max-time ] && [ "$3" = 120 ] &&
     [ "$4" = --max-filesize ] && [ "$6" = -- ] && [ "$#" = 7 ] || exit 1
 case $7 in
-    https://mirror.test/releases/0.1.2/*|https://github.com/sshpod/agent/releases/download/0.1.2/*) ;;
+    https://mirror.test/releases/0.1.3/*|https://github.com/sshpod/agent/releases/download/0.1.3/*) ;;
     *) exit 1 ;;
 esac
 printf '%s\n' "$7" >>"$FIXTURE/downloads"

@@ -33,7 +33,7 @@ fn accepts_null_metrics_and_unlimited_resources() -> Result<()> {
         .context("expected fixture object")?;
     object.insert(
         "memory".into(),
-        json!({"current_bytes": 4096, "max_bytes": null}),
+        json!({"current_bytes": 4096, "max_bytes": null, "inactive_file_bytes": null}),
     );
     object.insert(
         "cpu".into(),
@@ -53,6 +53,29 @@ fn accepts_null_metrics_and_unlimited_resources() -> Result<()> {
     let snapshot = HealthSnapshot::parse(&serde_json::to_vec(&document)?)?;
     assert!(snapshot.rows().contains(&("Memory", "unavailable".into())));
     assert_eq!(serde_json::to_value(snapshot)?, document);
+    Ok(())
+}
+
+#[test]
+fn accepts_older_samples_without_exposing_raw_charge_as_working_set() -> Result<()> {
+    let sample = SNAPSHOT.replace(", \"inactive_file_bytes\": 0", "");
+    let snapshot = HealthSnapshot::parse(sample.as_bytes())?;
+    assert!(
+        snapshot
+            .rows()
+            .contains(&("Memory", "working set unavailable / 1.0 GiB".into()))
+    );
+    let value = serde_json::to_value(snapshot)?;
+    assert_eq!(
+        value
+            .pointer("/memory/current_bytes")
+            .and_then(Value::as_u64),
+        Some(536_870_912)
+    );
+    assert_eq!(
+        value.pointer("/memory/inactive_file_bytes"),
+        Some(&Value::Null)
+    );
     Ok(())
 }
 

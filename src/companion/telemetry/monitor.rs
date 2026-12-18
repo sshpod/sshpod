@@ -214,15 +214,12 @@ impl Monitor {
             .memory
             .as_ref()
             .map_or_else(Metric::default, |memory| {
-                let host_comparison = memory.max_bytes.is_none();
+                let host_comparison = memory.max.is_none();
                 Metric {
                     host_comparison,
-                    percent: memory
-                        .max_bytes
-                        .or(self.host.memory_bytes)
-                        .and_then(|total| {
-                            percent(u128::from(memory.current_bytes), u128::from(total))
-                        }),
+                    percent: memory.max.or(self.host.memory_bytes).and_then(|total| {
+                        percent(u128::from(memory.working_set()?), u128::from(total))
+                    }),
                 }
             });
         let cpu = snapshot.cpu.as_ref().map_or_else(Metric::default, |cpu| {
@@ -433,6 +430,89 @@ mod tests {
             output.get("alerts").and_then(Value::as_array).map(Vec::len),
             Some(2)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn memory_pressure_uses_the_working_set_with_or_without_a_limit() -> Result<()> {
+        let mut sample: Value = serde_json::from_str(SAMPLE)?;
+        for (limit, capacity, expected) in [
+            (Some(2_u64 << 30), None, Some(22)),
+            (None, Some(4_u64 << 30), Some(11)),
+            (None, None, None),
+        ] {
+            *sample.get_mut("memory").context("fixture missing memory")? = json!({
+                "current_bytes": 1_793_148_846_u64,
+                "max_bytes": limit,
+                "inactive_file_bytes": 1_299_227_607_u64,
+            });
+            let bytes = serde_json::to_vec(&sample)?;
+            let host = HostFacts {
+                memory_bytes: capacity,
+                ..HostFacts::default()
+            };
+            let options = Options {
+                once: true,
+                json: true,
+                memory_threshold: Some(40),
+                ..Options::default()
+            };
+            let mut output = Vec::new();
+            Monitor::new(host, None).display(&bytes, &options, &mut output)?;
+            let document: Value = serde_json::from_slice(&output)?;
+            assert_eq!(
+                document
+                    .pointer("/pressure_percent/memory")
+                    .and_then(Value::as_u64),
+                expected
+            );
+            assert_eq!(document.get("memory"), sample.get("memory"));
+            assert_eq!(document.get("alerts"), Some(&json!([])));
+            output.clear();
+            let options = Options {
+                json: false,
+                ..options
+            };
+            Monitor::new(host, None).display(&bytes, &options, &mut output)?;
+            let text = String::from_utf8(output)?;
+            assert!(text.contains("Memory: 471.0 MiB"), "{text}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_and_racing_inactive_file_counters_are_safe() -> Result<()> {
+        let mut sample: Value = serde_json::from_str(SAMPLE)?;
+        let options = Options {
+            once: true,
+            json: true,
+            memory_threshold: Some(1),
+            ..Options::default()
+        };
+        for (inactive, expected) in [(None, None), (Some(20), Some(0))] {
+            *sample.get_mut("memory").context("fixture missing memory")? = json!({
+                "current_bytes": 10,
+                "max_bytes": null,
+                "inactive_file_bytes": inactive,
+            });
+            let mut output = Vec::new();
+            Monitor::new(
+                HostFacts {
+                    memory_bytes: Some(100),
+                    ..HostFacts::default()
+                },
+                None,
+            )
+            .display(&serde_json::to_vec(&sample)?, &options, &mut output)?;
+            let document: Value = serde_json::from_slice(&output)?;
+            assert_eq!(
+                document
+                    .pointer("/pressure_percent/memory")
+                    .and_then(Value::as_u64),
+                expected
+            );
+            assert_eq!(document.get("alerts"), Some(&json!([])));
+        }
         Ok(())
     }
 

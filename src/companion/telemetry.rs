@@ -51,9 +51,18 @@ struct WorkspaceIdentity {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Memory {
-    current_bytes: u64,
-    #[serde(deserialize_with = "nullable")]
-    max_bytes: Option<u64>,
+    #[serde(rename = "current_bytes")]
+    current: u64,
+    #[serde(rename = "max_bytes", deserialize_with = "nullable")]
+    max: Option<u64>,
+    #[serde(rename = "inactive_file_bytes", default)]
+    inactive_file: Option<u64>,
+}
+
+impl Memory {
+    fn working_set(&self) -> Option<u64> {
+        Some(self.current.saturating_sub(self.inactive_file?))
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -130,8 +139,11 @@ impl HealthSnapshot {
         let size = |bytes| ByteSize::new(bytes).binary().to_string();
         let unavailable = || "unavailable".to_owned();
         let memory = self.memory.as_ref().map_or_else(unavailable, |memory| {
-            let limit = memory.max_bytes.map_or_else(|| "unlimited".into(), size);
-            format!("{} / {limit}", size(memory.current_bytes))
+            let limit = memory.max.map_or_else(|| "unlimited".into(), size);
+            let usage = memory
+                .working_set()
+                .map_or_else(|| "working set unavailable".into(), size);
+            format!("{usage} / {limit}")
         });
         let cpu = self.cpu.as_ref().map_or_else(unavailable, |cpu| {
             let quota = cpu.quota.map_or_else(

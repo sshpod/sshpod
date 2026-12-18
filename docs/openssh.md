@@ -130,7 +130,7 @@ sshpod ssh-config demo --provider vm --sshpod-agent --authorize-key ~/.ssh/id_ed
 ```
 
 `sshpod` pins the [`sshpod-agent`](https://github.com/sshpod/agent) release
-(`0.1.2`, static Linux musl `x86_64` and `aarch64`), verifies `SHA256SUMS`,
+(`0.1.3`, static Linux musl `x86_64` and `aarch64`), verifies `SHA256SUMS`,
 the archive digest, and the extracted ELF binary digest on the client, caches
 the verified binary on the client and provider host, detects the container
 architecture (`uname -m`, falling back to `podman image inspect`), and stages

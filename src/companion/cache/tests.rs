@@ -34,7 +34,7 @@ fn acquires_from_release_directory_and_reverifies_each_hit() -> Result<()> {
     fixture.write_to(&assets)?;
     let config = local(&assets);
     let acquired = acquire_at(&config, &cache, fixture.release())?;
-    let path = cache.join("sshpod/agent/0.1.2/x86_64-unknown-linux-musl/sshpod-agent");
+    let path = cache.join("sshpod/agent/0.1.3/x86_64-unknown-linux-musl/sshpod-agent");
     assert_eq!(acquired.path, path);
     assert_eq!(fs::read(&path)?, BODY);
     assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o500);

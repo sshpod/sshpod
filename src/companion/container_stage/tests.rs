@@ -253,7 +253,7 @@ fn https(root: &Path) -> Result<()> {
     )?;
     assert_eq!(
         fs::read_to_string(root.join("downloads"))?,
-        "https://mirror.test/releases/0.1.2/SHA256SUMS\nhttps://mirror.test/releases/0.1.2/fixture.tar.gz\nhttps://github.com/sshpod/agent/releases/download/0.1.2/SHA256SUMS\nhttps://github.com/sshpod/agent/releases/download/0.1.2/fixture.tar.gz\n"
+        "https://mirror.test/releases/0.1.3/SHA256SUMS\nhttps://mirror.test/releases/0.1.3/fixture.tar.gz\nhttps://github.com/sshpod/agent/releases/download/0.1.3/SHA256SUMS\nhttps://github.com/sshpod/agent/releases/download/0.1.3/fixture.tar.gz\n"
     );
     fs::write(root.join("oversized"), "")?;
     let error = acquire_at(&config, &root.join("oversized-cache"), fixture.release())

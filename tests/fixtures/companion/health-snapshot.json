@@ -8,7 +8,7 @@
     "remote_containers": "true",
     "workspace_folder": "/work tree"
   },
-  "memory": {"current_bytes": 536870912, "max_bytes": 1073741824},
+  "memory": {"current_bytes": 536870912, "max_bytes": 1073741824, "inactive_file_bytes": 0},
   "cpu": {"usage_usec": 54321, "quota_usec": 50000, "period_usec": 100000},
   "disk": {
     "bytes": {"total": 2147483648, "free": 1342177280, "available": 1073741824},
