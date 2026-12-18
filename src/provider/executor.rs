@@ -691,7 +691,7 @@ impl Executor {
         self.visible_result(program, output)
     }
 
-    fn visible_result(&self, program: &str, output: CommandOutput) -> Result<String> {
+    pub(crate) fn visible_result(&self, program: &str, output: CommandOutput) -> Result<String> {
         if !output.status.success() {
             bail!(
                 "{program} failed on provider {:?} ({}): {}",

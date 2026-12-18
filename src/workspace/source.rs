@@ -626,11 +626,15 @@ fn clone_checkout(
     executor.run("mkdir", &mkdir)?;
     // A receipt is 32 hexadecimal digits; a provider that sends more fails
     // before anything is saved.
-    let receipt = executor.run_limited(
+    let output = executor.run_limited_status(
         "/bin/sh",
         &[
             "-c".into(),
-            include_str!("source_clone.sh").into(),
+            concat!(
+                include_str!("git_ssh_url.sh"),
+                include_str!("source_clone.sh")
+            )
+            .into(),
             "sshpod-clone".into(),
             key,
             source.into(),
@@ -641,12 +645,34 @@ fn clone_checkout(
         None,
         64,
     )?;
+    if !output.status.success()
+        && output.stdout == "ssh"
+        && output.stderr.lines().any(ssh_authentication_failed)
+    {
+        crate::progress::announce(format_args!(
+            "Git runs on the provider with that account's credentials. sshpod up --forward-agent does not forward the client agent for this step. Configure an SSH key for the Git host on the provider, or use HTTPS with a Git credential helper."
+        ));
+    }
+    let receipt = executor.visible_result("/bin/sh", output)?;
     if receipt.is_empty() {
         Ok(None)
     } else {
         crate::config::CheckoutToken::from_receipt(receipt).map(Some)
     }
 }
+
+fn ssh_authentication_failed(line: &str) -> bool {
+    line.split_once(": Permission denied (")
+        .is_some_and(|(peer, methods)| {
+            peer.contains('@')
+                && !peer.contains(char::is_whitespace)
+                && methods
+                    .trim_end()
+                    .strip_suffix(").")
+                    .is_some_and(|methods| methods.split(',').any(|method| method == "publickey"))
+        })
+}
+
 /// Fail rather than shorten a name: a truncated name could alias another checkout.
 fn check_name_lengths(destination: &str, key: &str) -> Result<()> {
     // The lock and staging names created by source_clone.sh.

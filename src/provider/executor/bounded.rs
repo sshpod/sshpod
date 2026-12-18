@@ -21,8 +21,20 @@ impl Executor {
         input: Option<&[u8]>,
         limit: usize,
     ) -> Result<String> {
+        let output = self.run_limited_status(program, args, input, limit)?;
+        self.visible_result(program, output)
+    }
+
+    /// Stream stderr and retain a bounded result even when the command fails.
+    pub(crate) fn run_limited_status(
+        &self,
+        program: &str,
+        args: &[String],
+        input: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<CommandOutput> {
         let input = input.map_or(Input::Null, Input::Bytes);
-        self.run_visible(None, program, args, Stdout::Limited(limit), input)
+        self.visible_status(None, program, args, Stdout::Limited(limit), input)
     }
 
     /// Like [`Executor::bounded_probe`], with `input` on stdin so private

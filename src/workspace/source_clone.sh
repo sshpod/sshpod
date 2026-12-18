@@ -20,6 +20,32 @@ export GIT_LFS_SKIP_SMUDGE GIT_TERMINAL_PROMPT
 git_nohooks() {
     git -c core.hooksPath=/dev/null "$@"
 }
+# Report only the transport on the result descriptor. Git's diagnostics
+# stream as usual, and the client uses them to identify an authentication error.
+report_ssh_transport() {
+    if git_uses_ssh "$1"; then
+        printf '%s\n' ssh >&8
+    fi
+}
+clone_origin() {
+    git_nohooks clone --progress --no-recurse-submodules "$@" -- "$repo" "$staging" || {
+        status=$?
+        if url=$(git_nohooks ls-remote --get-url -- "$repo" 2>/dev/null); then
+            report_ssh_transport "$url"
+        fi
+        return "$status"
+    }
+}
+fetch_origin_ref() {
+    git_nohooks -C "$staging" fetch --no-tags -- origin "$reference" || {
+        status=$?
+        if [ -z "$(git_nohooks -C "$staging" config --get remote.origin.vcs 2>/dev/null)" ] &&
+            url=$(git_nohooks -C "$staging" remote get-url -- origin 2>/dev/null); then
+            report_ssh_transport "$url"
+        fi
+        return "$status"
+    }
+}
 # A provider lock prevents two clients from cleaning or publishing the same checkout.
 if [ -L "$prefix.lock" ]; then
     printf '%s\n' 'Refusing a symbolic link at the checkout lock' >&2
@@ -66,14 +92,14 @@ trap 'exit 143' TERM HUP
 # Clones and checkouts never recurse on their own; submodules are initialized
 # below with fixed settings, whatever the provider's Git configuration says.
 if [ -z "$reference" ]; then
-    git_nohooks clone --progress --no-recurse-submodules -- "$repo" "$staging"
+    clone_origin
 else
     remote_ref=
     case "$reference" in
         refs/heads/*)
             remote_ref=$reference
             git_nohooks check-ref-format "$reference"
-            git_nohooks clone --progress --no-recurse-submodules --no-checkout -- "$repo" "$staging"
+            clone_origin --no-checkout
             # The clone already created a local branch for the remote's
             # default branch; -B lets that branch be the requested one.
             branch=${reference#refs/heads/}
@@ -82,7 +108,7 @@ else
         refs/tags/*)
             remote_ref=$reference
             git_nohooks check-ref-format "$reference"
-            git_nohooks clone --progress --no-recurse-submodules --no-checkout -- "$repo" "$staging"
+            clone_origin --no-checkout
             git_nohooks -C "$staging" -c submodule.recurse=false checkout --detach "$reference"
             ;;
         refs/*)
@@ -90,8 +116,8 @@ else
             # Pull and merge request refs are not cloned. A validated refs/
             # name cannot be a refspec, and -- stops option parsing.
             git_nohooks check-ref-format "$reference"
-            git_nohooks clone --progress --no-recurse-submodules --no-checkout -- "$repo" "$staging"
-            git_nohooks -C "$staging" fetch --no-tags -- origin "$reference"
+            clone_origin --no-checkout
+            fetch_origin_ref
             git_nohooks -C "$staging" -c submodule.recurse=false checkout --detach FETCH_HEAD
             ;;
         *)
@@ -100,11 +126,11 @@ else
                 *) case "${#reference}" in 40|64) commit=$reference ;; *) commit= ;; esac ;;
             esac
             if [ -n "$commit" ]; then
-                git_nohooks clone --progress --no-recurse-submodules --no-checkout -- "$repo" "$staging"
+                clone_origin --no-checkout
                 git_nohooks -C "$staging" -c submodule.recurse=false checkout --detach "$commit"
             else
                 git_nohooks check-ref-format "refs/heads/$reference"
-                git_nohooks clone --progress --no-recurse-submodules --branch="$reference" -- "$repo" "$staging"
+                clone_origin --branch="$reference"
                 if remote_ref=$(git_nohooks -C "$staging" symbolic-ref --quiet HEAD); then
                     :
                 elif [ "$?" = 1 ]; then

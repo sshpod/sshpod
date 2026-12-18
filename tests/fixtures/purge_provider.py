@@ -15,6 +15,8 @@ import unittest
 
 PROJECT = Path(__file__).resolve().parents[2]
 WORKSPACE = PROJECT / "src/workspace"
+CLONE = ((WORKSPACE / "git_ssh_url.sh").read_text() +
+         (WORKSPACE / "source_clone.sh").read_text())
 GUARD = (WORKSPACE / "purge_git.sh").read_text()
 PROBE = ((PROJECT / "src/podman/purge_mounts.py").read_text() +
          (WORKSPACE / "purge_checkout.py").read_text())
@@ -52,7 +54,7 @@ class Checkout(unittest.TestCase):
         git(origin, "add", ".")
         git(origin, "commit", "-qm", "Fixture")
         git(origin, "tag", "-a", "-m", "Release", "v1")
-        result = subprocess.run(["dash", WORKSPACE / "source_clone.sh", self.key, origin,
+        result = subprocess.run(["dash", "-c", CLONE, "sshpod-clone", self.key, origin,
                                  self.root, "", "record"], cwd=self.parent,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         self.token = result.stdout.decode().strip()
@@ -439,7 +441,7 @@ class Provider(Checkout):
         (shims / "git").chmod(0o700)
         destination = self.parent / "other-remote.0123456789abcdef01234567"
         key = hashlib.sha256(os.fsencode(destination)).hexdigest()
-        result = subprocess.run(["dash", WORKSPACE / "source_clone.sh", key, self.origin,
+        result = subprocess.run(["dash", "-c", CLONE, "sshpod-clone", key, self.origin,
                                  destination, "", "record"], cwd=self.parent,
                                 env=dict(os.environ, PATH=f"{shims}:{os.environ['PATH']}"),
                                 capture_output=True, check=True)
@@ -459,7 +461,7 @@ class Provider(Checkout):
         self.parent.chmod(0o770)
         destination = self.parent / "other-remote.0123456789abcdef01234567"
         key = hashlib.sha256(os.fsencode(destination)).hexdigest()
-        result = subprocess.run(["dash", WORKSPACE / "source_clone.sh", key, self.origin,
+        result = subprocess.run(["dash", "-c", CLONE, "sshpod-clone", key, self.origin,
                                  destination, "", "record"], cwd=self.parent,
                                 env=dict(os.environ, PATH=f"{shims}:{os.environ['PATH']}"),
                                 capture_output=True, check=True)

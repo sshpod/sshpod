@@ -629,7 +629,7 @@ fn provider_paths_with_spaces_quotes_and_newlines_cross_the_transport() -> Resul
         )
         .env("GIT_CONFIG_VALUE_0", source::URL)
         .arg("-c")
-        .arg(include_str!("../../src/workspace/source_clone.sh"))
+        .arg(source::CLONE_SCRIPT)
         .args(["sshpod-clone", &key, source::URL])
         .arg(&tree)
         .args(["topic", "record"])

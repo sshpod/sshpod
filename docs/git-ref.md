@@ -52,7 +52,14 @@ or adopt a checked-out branch with `pull --ref`.
 A failed first clone or fetch, for example of a ref the remote does not
 publish yet, leaves neither a checkout nor a saved ref, so the next attempt
 may choose any ref. Once a checkout has completed or the target has saved its
-ref, retry a failed setup with that same ref. Git credentials are resolved on the provider.
+ref, retry a failed setup with that same ref.
+
+The provider account's Git configuration and credentials apply to the initial
+clone and ref fetch. `sshpod up --forward-agent` enables agent access inside
+the workspace after checkout. If Git reports that the SSH host rejected the
+account's public key authentication, sshpod adds a hint to configure an SSH
+key on the provider for that host or use an HTTPS URL with a credential helper.
+
 Managed checkouts use `flock`, `mktemp`, and `mv -nT` on the provider to serialize
 clones, publish completed checkouts, and clean up interrupted staging on retry.
 

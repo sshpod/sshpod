@@ -12,10 +12,123 @@ use anyhow::{Result, ensure};
 use super::{Fixture, fixture_git};
 
 pub(super) const URL: &str = "git@example.invalid:org/demo.git";
-const CLONE_SCRIPT: &str = include_str!("../../src/workspace/source_clone.sh");
+pub(super) const CLONE_SCRIPT: &str = concat!(
+    include_str!("../../src/workspace/git_ssh_url.sh"),
+    include_str!("../../src/workspace/source_clone.sh"),
+);
 const CLONE_KEY: &str = "0123abcd";
 /// Every Git call in the clone script starts with these arguments.
 const NO_HOOKS: &str = "[-c][core.hooksPath=/dev/null]";
+const BOOTSTRAP_HINT: &str = "Git runs on the provider with that account's credentials. sshpod up --forward-agent does not forward the client agent for this step. Configure an SSH key for the Git host on the provider, or use HTTPS with a Git credential helper.";
+
+#[test]
+fn failed_provider_clone_explains_ssh_credentials_without_repeating_the_url() -> Result<()> {
+    let f = git_fixture()?;
+    // Supply Git's stderr without letting it contact any remote. Use the same
+    // public-key line for HTTPS to exercise transport classification as well.
+    super::script(
+        &f.0.join("git"),
+        r#"#!/bin/sh
+if [ "$3" = clone ]; then
+    printf '%s\n' "$CLONE_FAILURE" 'fatal: Could not read from remote repository.' >&2
+    exit 128
+fi
+PATH=/usr/bin:/bin
+export PATH
+exec git "$@"
+"#,
+    )?;
+    let ssh = "ssh://git@git.example.com/org/demo.git";
+    let https = "https://git.example.com/org/demo.git";
+    let public_key = "git@git.example.com: Permission denied (publickey).";
+    for (url, rewrite, failure, forward, hint) in [
+        (ssh, None, public_key, false, true),
+        (ssh, None, public_key, true, true),
+        (URL, None, public_key, false, true),
+        (https, None, public_key, true, false),
+        (https, Some(ssh), public_key, false, true),
+        (ssh, Some(https), public_key, false, false),
+        (
+            ssh,
+            None,
+            "ssh: Could not resolve hostname git.example.com: Name or service not known",
+            false,
+            false,
+        ),
+        (ssh, None, "ERROR: Repository not found.", false, false),
+    ] {
+        let mut command = f.command("remote");
+        command
+            .args(["up", url, "--provider", "remote", "--name", "demo"])
+            .env("CLONE_FAILURE", failure);
+        if forward {
+            command.arg("--forward-agent");
+        }
+        if let Some(rewrite) = rewrite {
+            command
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", format!("url.{rewrite}.insteadOf"))
+                .env("GIT_CONFIG_VALUE_0", url);
+        }
+        let output = command.output()?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert!(!output.status.success(), "{stderr}");
+        let git_output = format!("{failure}\nfatal: Could not read from remote repository.\n");
+        assert!(stderr.contains(&git_output), "{stderr}");
+        assert_eq!(
+            stderr.matches(BOOTSTRAP_HINT).count(),
+            usize::from(hint),
+            "{stderr}"
+        );
+        if hint {
+            assert!(
+                stderr.find(&git_output) < stderr.find(BOOTSTRAP_HINT),
+                "{stderr}"
+            );
+        }
+        assert!(!stderr.contains(url), "{stderr}");
+        assert!(stderr.contains("exit status: 128"), "{stderr}");
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_provider_ref_fetch_explains_ssh_credentials() -> Result<()> {
+    let f = git_fixture()?;
+    super::script(
+        &f.0.join("git"),
+        r#"#!/bin/sh
+case "$5" in
+    fetch)
+        printf '%s\n' 'git@git.example.com: Permission denied (publickey).' >&2
+        exit 128 ;;
+esac
+PATH=/usr/bin:/bin
+export PATH
+if [ "$3" = clone ]; then
+    git "$@" || exit
+    for checkout; do :; done
+    exec git -C "$checkout" remote set-url origin ssh://git@git.example.com/org/demo.git
+fi
+exec git "$@"
+"#,
+    )?;
+    let output = up_at_ref(&f, Some("refs/pull/1/head"), None)?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(!output.status.success(), "{stderr}");
+    assert_eq!(stderr.matches(BOOTSTRAP_HINT).count(), 1, "{stderr}");
+    assert!(
+        stderr
+            .find("Permission denied (publickey).")
+            .is_some_and(|git| { stderr.find(BOOTSTRAP_HINT).is_some_and(|hint| git < hint) }),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("ssh://git@git.example.com/org/demo.git"),
+        "{stderr}"
+    );
+    Ok(())
+}
 
 pub(super) fn git_fixture() -> Result<Fixture> {
     let f = Fixture::new()?;

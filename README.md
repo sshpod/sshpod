@@ -176,8 +176,10 @@ On the first start, sshpod clones the repository on `sandbox` and discovers the
 Dev Container configuration there. The remote host needs read access to the
 repository. The URL supplies the workspace name. Use `--name` to override it
 or `--ref` to select a branch, tag, commit, or a pull or merge request ref such
-as `refs/pull/123/head`. For private repositories, use an
-SSH URL or set up a Git credential helper on the provider. From a local clone,
+as `refs/pull/123/head`. The clone uses the provider account's Git credentials.
+`sshpod up --forward-agent` forwards into the workspace after checkout. For
+private repositories, configure an SSH key for the Git host on the provider,
+or use HTTPS with a Git credential helper there. From a local clone,
 `sshpod up myproject --provider sandbox` can infer the URL from `remote.origin.url`.
 A new checkout also initializes Git submodules over `http`, `https`, `ssh`, or
 `git` URLs, without running hooks or downloading Git LFS content; see

@@ -99,7 +99,7 @@ pub(crate) fn pull(
         "/bin/sh",
         &[
             "-c".into(),
-            include_str!("pull.sh").into(),
+            concat!(include_str!("git_ssh_url.sh"), include_str!("pull.sh")).into(),
             "sshpod-pull".into(),
             destination.clone(),
             target.source,

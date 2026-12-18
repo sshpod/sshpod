@@ -50,32 +50,6 @@ origin_matches() {
     actual=$(git config --get-all remote.origin.url && printf '.') &&
         [ "$actual" = "$(printf '%s\n.' "$expected")" ]
 }
-# Whether Git reaches the upstream over SSH, after any insteadOf rewrite,
-# by Git's own rules. Git refuses rsync: outright. A URL with :// anywhere
-# names its protocol before it. A remote helper is a scheme-like word, which
-# starts with a letter or digit, followed by :: at the start. Anything else
-# with a colon before its first slash is the scp-like host:path form, a
-# bracketed IPv6 host included. Only the first URL of the remote is fetched.
-# A helper configured for the remote takes the fetch whatever the URL says.
-ssh_remote() {
-    [ -z "$(git config --get "remote.$remote.vcs" 2>/dev/null)" ] || return 1
-    url=${remote_urls%%"
-"*}
-    case "$url" in
-        rsync:*) return 1 ;;
-        ssh://* | git+ssh://* | ssh+git://*) return 0 ;;
-        *://*) return 1 ;;
-        *::*)
-            case "${url%%::*}" in
-                [!A-Za-z0-9]* | *[!A-Za-z0-9+.-]*) ;;
-                *) return 1 ;;
-            esac ;;
-    esac
-    case "$url" in
-        *:*) case "${url%%:*}" in */*) return 1 ;; *) return 0 ;; esac ;;
-        *) return 1 ;;
-    esac
-}
 clean_checkout() {
     for state in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply sequencer BISECT_START; do
         [ ! -e ".git/$state" ] || return 1
@@ -122,7 +96,10 @@ scratch=$(mktemp -d .git/sshpod-pull.XXXXXXXX)
 private_ref=refs/sshpod/${scratch##*/}
 git -c core.hooksPath=/dev/null fetch --no-tags --no-write-fetch-head \
     --no-recurse-submodules -- "$remote" "$merge:$private_ref" >/dev/null 2>&1 || {
-    if ssh_remote && [ -z "${SSH_AUTH_SOCK:-}" ]; then
+    # A configured remote helper takes precedence over the URL's protocol.
+    if [ -z "${SSH_AUTH_SOCK:-}" ] &&
+        [ -z "$(git config --get "remote.$remote.vcs" 2>/dev/null)" ] &&
+        git_uses_ssh "$remote_urls"; then
         die 'Could not fetch the upstream branch. The remote uses SSH and no SSH agent was forwarded to this pull. Run sshpod pull again with --forward-agent, or check the remote and the SSH keys inside the workspace.'
     fi
     die 'Could not fetch the upstream branch. Check the remote and Git credentials inside the workspace.'

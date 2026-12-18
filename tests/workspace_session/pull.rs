@@ -11,6 +11,10 @@ use super::{Fixture, fixture_git, script};
 #[path = "pull/policy.rs"]
 mod policy;
 
+const PULL_SCRIPT: &str = concat!(
+    include_str!("../../src/workspace/git_ssh_url.sh"),
+    include_str!("../../src/workspace/pull.sh"),
+);
 const URL: &str = "git@example.invalid:org/demo.git";
 
 struct PullFixture {
@@ -274,10 +278,7 @@ fn pull_treats_index_flags_as_ascii_under_shell_locale_collation() -> Result<()>
     let f = PullFixture::new()?;
     // Bash 3 on macOS uses locale ranges. Newer Bash defaults to ASCII
     // ranges, so disable that option when available to exercise the same bug.
-    let script = format!(
-        "shopt -u globasciiranges 2>/dev/null || :\n{}",
-        include_str!("../../src/workspace/pull.sh")
-    );
+    let script = format!("shopt -u globasciiranges 2>/dev/null || :\n{PULL_SCRIPT}");
     for flag in [None, Some("--assume-unchanged"), Some("--skip-worktree")] {
         fixture_git(
             &f.checkout,
@@ -569,11 +570,7 @@ fn a_pull_whose_client_is_gone_releases_its_lock() -> Result<()> {
     let (reader, writer) = std::io::pipe()?;
     drop(reader);
     let status = Command::new("/bin/sh")
-        .args([
-            "-c",
-            include_str!("../../src/workspace/pull.sh"),
-            "sshpod-pull",
-        ])
+        .args(["-c", PULL_SCRIPT, "sshpod-pull"])
         .arg(&checkout)
         .arg("https://git.example.invalid/fixture.git")
         .current_dir(&checkout)
@@ -586,11 +583,7 @@ fn a_pull_whose_client_is_gone_releases_its_lock() -> Result<()> {
     // A lock that did stay behind is named, so it can be removed.
     fs::create_dir(checkout.join(".git/sshpod-pull.lock"))?;
     let output = Command::new("/bin/sh")
-        .args([
-            "-c",
-            include_str!("../../src/workspace/pull.sh"),
-            "sshpod-pull",
-        ])
+        .args(["-c", PULL_SCRIPT, "sshpod-pull"])
         .arg(&checkout)
         .arg("https://git.example.invalid/fixture.git")
         .current_dir(&checkout)
@@ -607,11 +600,7 @@ fn a_pull_whose_client_is_gone_releases_its_lock() -> Result<()> {
     let metadata = checkout.join(".git");
     fs::set_permissions(&metadata, fs::Permissions::from_mode(0o500))?;
     let output = Command::new("/bin/sh")
-        .args([
-            "-c",
-            include_str!("../../src/workspace/pull.sh"),
-            "sshpod-pull",
-        ])
+        .args(["-c", PULL_SCRIPT, "sshpod-pull"])
         .arg(&checkout)
         .arg("https://git.example.invalid/fixture.git")
         .current_dir(&checkout)
@@ -698,11 +687,7 @@ exec "$REAL_GIT" "$@"
     let host_path = std::env::var_os("PATH").context("missing test host PATH")?;
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&host_path)))?;
     let output = std::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            include_str!("../../src/workspace/pull.sh"),
-            "sshpod-pull",
-        ])
+        .args(["-c", PULL_SCRIPT, "sshpod-pull"])
         .arg(&f.checkout)
         .args([URL, "main"])
         .current_dir(&f.checkout)
