@@ -19,6 +19,8 @@ may be combined or rewritten as the prototype evolves.
   disabled service is reported as `skip` beside the unit warning.
 - Confirm the public keys `ssh-config --authorize-agent` and `--authorize-key`
   install, with their count and source, also when the managed entry is unchanged.
+- Suggest `--forward-agent` when `pull` cannot fetch from an SSH remote and no
+  SSH agent was forwarded.
 
 ## [0.8.2] - 2026-12-18
 

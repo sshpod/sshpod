@@ -399,3 +399,97 @@ fn refuses_changes_made_during_fetch() -> Result<()> {
     assert!(!f.checkout.join("upstream only").exists());
     Ok(())
 }
+
+#[test]
+fn a_failed_ssh_fetch_without_an_agent_suggests_forwarding_one() -> Result<()> {
+    let f = PullFixture::new()?;
+    let head = f.head()?;
+    f.update_upstream("upstream only")?;
+    let generic = "Check the remote and Git credentials inside the workspace.";
+    let hint = "The remote uses SSH and no SSH agent was forwarded to this pull. Run sshpod pull again with --forward-agent";
+    fixture_git(
+        &f.checkout,
+        &[
+            "config",
+            "--unset",
+            &format!("url.{}.insteadOf", f.upstream.display()),
+        ],
+    )?;
+    // Git's own choice of transport is the reference: this command runs only
+    // when Git reaches the remote over SSH, and refuses the connection as a
+    // host without credentials does.
+    let calls = f.fixture.0.join("ssh-calls");
+    let transport = f.fixture.0.join("refusing-ssh");
+    script(
+        &transport,
+        &format!("#!/bin/sh\necho called >>'{}'\nexit 98\n", calls.display()),
+    )?;
+    fixture_git(
+        &f.checkout,
+        &[
+            "config",
+            "core.sshCommand",
+            &format!("'{}'", transport.display()),
+        ],
+    )?;
+    let missing = f.fixture.0.join("missing upstream").display().to_string();
+    for (rewritten, over_ssh) in [
+        // The fixture's origin as it is: the scp-like form.
+        (None, true),
+        (Some("ssh://git.example.invalid/fixture"), true),
+        (Some("git+ssh://git.example.invalid/fixture"), true),
+        // A bracketed IPv6 host is still the scp-like form, and so is a
+        // path that merely contains the helper separator.
+        (Some("[::1]:fixture.git"), true),
+        (Some("git@example.invalid:org/fix::ture.git"), true),
+        // A helper name starts with a letter or a digit.
+        (Some(".fixture::repo.git"), true),
+        // Not SSH: a local path that no longer exists, a remote helper, a
+        // slash before the first colon, and text before :// that is not an
+        // SSH protocol name.
+        (Some(missing.as_str()), false),
+        (Some("ext::fixture-helper"), false),
+        (Some("rsync:fixture.git"), false),
+        (Some("[fixture/host]:fixture.git"), false),
+        (Some("git@example.invalid:org/fix://ture.git"), false),
+    ] {
+        let key = rewritten.map(|rewritten| format!("url.{rewritten}.insteadOf"));
+        if let Some(key) = &key {
+            fixture_git(&f.checkout, &["config", key, URL])?;
+        }
+        fs::write(&calls, "")?;
+        let output = f.pull()?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert!(!output.status.success(), "{rewritten:?}: {stderr}");
+        assert_eq!(
+            !fs::read_to_string(&calls)?.is_empty(),
+            over_ssh,
+            "{rewritten:?}: Git's transport"
+        );
+        assert_eq!(stderr.contains(hint), over_ssh, "{rewritten:?}: {stderr}");
+        assert_eq!(
+            stderr.contains(generic),
+            !over_ssh,
+            "{rewritten:?}: {stderr}"
+        );
+        assert!(!stderr.contains(URL), "{rewritten:?}: {stderr}");
+        if let Some(key) = &key {
+            fixture_git(&f.checkout, &["config", "--unset", key])?;
+        }
+    }
+    // A helper configured for the remote takes the fetch, whatever the URL
+    // looks like: Git never starts SSH for it.
+    fixture_git(
+        &f.checkout,
+        &["config", "remote.origin.vcs", "fixture-helper"],
+    )?;
+    fs::write(&calls, "")?;
+    let stderr = String::from_utf8(f.pull()?.stderr)?;
+    assert_eq!(fs::read_to_string(&calls)?, "", "Git's transport");
+    assert!(
+        stderr.contains(generic) && !stderr.contains(hint),
+        "{stderr}"
+    );
+    assert_eq!(f.head()?, head);
+    Ok(())
+}

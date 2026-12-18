@@ -86,7 +86,13 @@ available. A failed lookup reports the origin ref as unavailable. Full commit
 IDs do not have a named ref to look up.
 
 Git runs inside the container as the workspace user and uses the Git
-configuration and credentials available there. The command requires the
+configuration and credentials available there. For an origin reached over
+SSH, such as `git@github.com:example/infra.git`, forward your SSH agent for
+the pull with `sshpod pull demo --provider vm --forward-agent`, unless the
+provider or workspace already forwards it. When the fetch fails for an SSH
+remote and no agent was forwarded, the error says so and suggests the flag;
+other failures keep the general hint to check the remote and credentials. The
+remote's URL is never printed. The command requires the
 provider-managed checkout to be mounted read-write without overlapping mounts
 inside it. It checks the stored origin URL and fetches the current branch's
 configured upstream. It fast-forwards when the checkout is clean and no local
