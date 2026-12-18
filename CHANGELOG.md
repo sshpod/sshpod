@@ -7,7 +7,6 @@ may be combined or rewritten as the prototype evolves.
 ## Unreleased
 
 ### Changed
-
 - Break the Rust library API for pull and OpenSSH actions. Pull retains
   `execute` and `execute_with_allow`. This removes `execute_with_agent` and
   `execute_with_options`. OpenSSH removes `execute_managed` and
@@ -20,8 +19,8 @@ may be combined or rewritten as the prototype evolves.
   `Workspace folder:`, `Disk pressure:`, and `Inode pressure:`.
 - Clarify CLI help for repeatable options, `monitor` ranges, its sampling and
   pressure threshold defaults, provider-capacity comparisons, and the
-  arguments to `provider show` and `secret map`. Include examples for `pull --ref`, `pull --allow`, and
-  `provider show`.
+  arguments to `provider show` and `secret map`. Include examples for
+  `pull --ref`, `pull --allow`, and `provider show`.
 - Send skipped incomplete secret-file warnings from `secret put` and
   `secret rm` through the timestamped warning channel. They follow
   `SSHPOD_LOG_LEVEL`, while `status --secrets` still reports skipped entries.
@@ -29,7 +28,6 @@ may be combined or rewritten as the prototype evolves.
   the same filterable warning channel.
 
 ### Fixed
-
 - Explain standalone mount drift by container target, with a single line for
   each added, removed, or changed mount and a separate line for reordered
   mounts. Mount changes come first in the twelve-line list. Ambiguous mounts
