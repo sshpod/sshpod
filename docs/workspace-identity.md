@@ -1,5 +1,35 @@
 # Workspace identity
 
+## Sibling worktrees
+
+New standalone containers with a checkout mounted directly at
+`/workspaces/<name>` get a root-owned, mode-1777 tmpfs at `/workspaces`
+with a 1 GiB size limit.
+The checkout keeps its own mount. The sticky bit protects entries owned by
+other users, and Podman disables setuid and device files on the tmpfs. The
+volume is internal to the container, so sshpod never changes ownership or
+permissions on a host directory. The tmpfs covers image content under
+`/workspaces`; an additional configured mount at, below, or above that
+path disables the automatic mount.
+
+Worktrees created directly in the tmpfs are temporary. They disappear when
+the container stops, including during a rebuild. For persistent worktrees,
+mount a dedicated named volume under `/workspaces` and create worktrees in it.
+For example, when the container and session run as the same non-root user:
+
+```json
+{
+  "mounts": [
+    "type=volume,source=demo-worktrees,target=/workspaces/branches,U=true"
+  ]
+}
+```
+
+Podman assigns ownership of that volume to the container user. Choose a
+volume name unique to this checkout. From the checkout, use
+`git worktree add /workspaces/branches/topic`. An existing container gets
+the automatic mount on its next rebuild.
+
 New workspace containers expose identity through environment variables. Use
 these in shell profiles, lifecycle hooks, and scripts.
 

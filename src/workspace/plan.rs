@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fs::File,
     io::{self, Read},
@@ -500,7 +501,7 @@ impl<'a> CreationPlan<'a> {
         let inventory = options.inventory;
         // Feature metadata and runArgs reject mount options at parse time.
         // These resolved mounts are the repository mounts that reach create.
-        super::agent::validate_mounts(&self.mounts, self.mapped_secrets)?;
+        let mounts = self.mounts_for_creation()?;
         let secrets = self
             .mapped_secrets
             .then(|| super::secrets::mount(self.project, self, image))
@@ -545,7 +546,7 @@ impl<'a> CreationPlan<'a> {
                         relabel: generation.relabel(),
                     }),
                     folder: &self.folder,
-                    mounts: &self.mounts,
+                    mounts: &mounts,
                     environment: &environment,
                     user: self.effective_user(),
                     user_namespace: podman_namespace(runtime),
@@ -595,6 +596,16 @@ impl<'a> CreationPlan<'a> {
             super::publish::verify_created(executor, &created.id)?;
         }
         Ok(created)
+    }
+
+    fn mounts_for_creation(&self) -> Result<Cow<'_, [String]>> {
+        let destinations = super::agent::validate_mounts(&self.mounts, self.mapped_secrets)?;
+        if !super::worktrees::has_workspace_parent(&self.folder, &destinations) {
+            return Ok(Cow::Borrowed(&self.mounts));
+        }
+        let mut mounts = self.mounts.clone();
+        mounts.push(super::worktrees::PARENT_MOUNT.into());
+        Ok(Cow::Owned(mounts))
     }
 
     /// The settings a container is created with and reported as in effect:

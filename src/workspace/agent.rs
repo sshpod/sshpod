@@ -247,7 +247,10 @@ fn owned_generation(
     }
 }
 
-pub(super) fn validate_mounts(mounts: &[String], mapped_secrets: bool) -> Result<()> {
+pub(super) fn validate_mounts(
+    mounts: &[String],
+    mapped_secrets: bool,
+) -> Result<Vec<std::path::PathBuf>> {
     use std::path::{Component, Path};
     // Images commonly make /var/run a symlink to /run, so its forms reach
     // the agent directory too.
@@ -255,6 +258,7 @@ pub(super) fn validate_mounts(mounts: &[String], mapped_secrets: bool) -> Result
         Path::new(crate::provider::agent::TARGET),
         Path::new("/var/run/sshpod-agent"),
     ];
+    let mut destinations = Vec::with_capacity(mounts.len());
     for mount in mounts {
         // Fail closed on ambiguous CSV rather than interpreting a different
         // destination from the runtime.
@@ -285,6 +289,7 @@ pub(super) fn validate_mounts(mounts: &[String], mapped_secrets: bool) -> Result
                         .all(|path| !path.starts_with(&clean) && !clean.starts_with(path)),
                     "repository mount overlaps reserved agent directory /run/sshpod-agent (or /var/run/sshpod-agent)"
                 );
+                destinations.push(clean);
                 found = true;
             }
         }
@@ -293,7 +298,7 @@ pub(super) fn validate_mounts(mounts: &[String], mapped_secrets: bool) -> Result
             "missing mount target while checking the reserved agent directory"
         );
     }
-    Ok(())
+    Ok(destinations)
 }
 
 #[cfg(test)]

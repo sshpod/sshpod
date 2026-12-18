@@ -11,6 +11,8 @@ may be combined or rewritten as the prototype evolves.
   missing authorization from `ssh-config --check`.
 - Show the recorded Git ref, current branch and origin ref availability in
   `status`, and adopt the checked-out branch with `pull --ref BRANCH`.
+- Allow sibling worktrees under `/workspaces` for standalone containers
+  with one checkout mounted directly there.
 
 ## [0.7.0] - 2026-12-16
 

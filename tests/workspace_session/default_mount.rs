@@ -45,6 +45,63 @@ exec /bin/sh -c "$command"
 }
 
 #[test]
+fn only_the_lone_conventional_checkout_gets_a_writable_worktree_parent() -> Result<()> {
+    let generated = "type=tmpfs,destination=/workspaces,tmpfs-mode=1777,tmpfs-size=1G,nosuid,nodev";
+    for provider in ["local", "remote"] {
+        for (extra, added) in [
+            (None, true),
+            (
+                Some("type=volume,source=fixture-data,target=/opt/example"),
+                true,
+            ),
+            (
+                Some("type=volume,source=fixture-data,dst=/workspaces"),
+                false,
+            ),
+            (
+                Some("type=volume,source=fixture-data,destination=/workspaces//./extra"),
+                false,
+            ),
+        ] {
+            let f = mount_fixture()?;
+            fs::write(
+                f.0.join("project/.devcontainer.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "image": "base",
+                    "workspaceFolder": "/workspaces/example",
+                    "workspaceMount": "type=bind,source=${localWorkspaceFolder},target=/workspaces/example",
+                    "mounts": extra.into_iter().collect::<Vec<_>>()
+                }))?,
+            )?;
+            let output = f
+                .command(provider)
+                .args(["up", "demo", "--provider", provider])
+                .output()?;
+            ensure!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let home = if provider == "local" {
+                f.0.clone()
+            } else {
+                f.0.join("provider-home")
+            };
+            let args = fs::read_to_string(home.join("create-args"))?;
+            assert_eq!(
+                args.lines().filter(|arg| *arg == generated).count(),
+                usize::from(added),
+                "{provider} {extra:?}"
+            );
+            if let Some(extra) = extra {
+                assert!(args.lines().any(|arg| arg == extra));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn named_volume_ownership_is_explicit_on_both_providers() -> Result<()> {
     let owned = "type=volume,source=infra-mise-data,target=/home/vscode/.local/share/mise,U=true";
     for provider in ["local", "remote"] {

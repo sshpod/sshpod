@@ -39,6 +39,7 @@ mod status;
 mod substitution;
 mod target;
 mod user_env;
+mod worktrees;
 use target::{SourceRequest, resolve_up_target};
 
 pub(crate) use capacity::{gpu_warning, shortfalls};
