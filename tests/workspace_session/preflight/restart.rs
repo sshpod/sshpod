@@ -158,6 +158,35 @@ fn doctor_grades_the_installed_restart_unit_even_with_a_conflicting_version() ->
 }
 
 #[test]
+fn doctor_accepts_a_unit_that_names_the_executable_by_its_resolved_path() -> Result<()> {
+    let f = Fixture::new()?;
+    let fixture = prepare(&f)?;
+    // The provider finds Podman through a link, as /bin/podman on a
+    // merged-usr host, and the unit names the file it leads to.
+    let real = f.0.join("real");
+    fs::create_dir(&real)?;
+    script(&real.join("podman"), &fixture)?;
+    let link = f.0.join("podman");
+    if link.exists() {
+        fs::remove_file(&link)?;
+    }
+    std::os::unix::fs::symlink(real.join("podman"), &link)?;
+    let resolved = fs::canonicalize(&link)?;
+    let resolved = resolved.to_str().context("fixture needs a UTF-8 path")?;
+    fs::write(
+        f.0.join("restart.service"),
+        NEW.replace("@@PODMAN@@", resolved),
+    )?;
+    let output = doctor(&f, "user", "enabled", true, "podman version 5.8.2")?;
+    verify_restart_rows(
+        &output,
+        "enabled",
+        "pass",
+        "selects eligible unless-stopped containers",
+    )
+}
+
+#[test]
 fn doctor_keeps_unverifiable_executables_and_oversized_versions_advisory() -> Result<()> {
     let f = Fixture::new()?;
     let fixture = prepare(&f)?;

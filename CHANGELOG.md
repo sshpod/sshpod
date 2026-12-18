@@ -16,6 +16,10 @@ may be combined or rewritten as the prototype evolves.
   it has no record, or this client cannot read the record another client wrote.
 - Show the provider's `restart` setting in `provider show` and in the JSON of
   `provider show` and `provider list`.
+- Report a failing `sshd -T` in the workspace as such when an OpenSSH stdio
+  session checks escaped `remoteEnv` values, instead of asking for OpenSSH 8.7.
+- Accept a `podman-restart.service` that names Podman by the path its symbolic
+  link resolves to, such as `/usr/bin/podman` for `/bin/podman`, in `doctor`.
 - Withhold the value of a rejected `--env`, `-e`, or `--env-merge` `runArgs`
   entry in `check`, `up`, and `rebuild` diagnostics. The variable name remains.
 - Stop `doctor` from advising to enable `podman-restart.service` when the

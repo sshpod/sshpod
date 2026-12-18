@@ -247,7 +247,10 @@ fn classify_commands(unit: &Unit<'_>, executable: &str) -> Option<Support> {
                 return Some(Support::ExecutableUnavailable);
             }
             let (stop_program, stop) = arguments(unit.stop?, unit.logging)?;
-            if start_program != executable || stop_program != executable {
+            // The provider names its executable as found and, when that
+            // differs, as resolved through symbolic links: two names at most.
+            let named = |program| executable.splitn(2, ' ').any(|name| name == program);
+            if !named(start_program) || !named(stop_program) {
                 return Some(Support::ExecutableMismatch);
             }
             match stop.as_slice() {

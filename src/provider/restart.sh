@@ -21,6 +21,13 @@ sshpod_restart() {
     # The client keeps this raw tail out of all other token and fact parsers.
     sshpod_executable=$(command -v -- "$sshpod_restart_podman" 2>/dev/null)
     case "$sshpod_executable" in *[!a-zA-Z0-9/._-]*) sshpod_executable= ;; esac
+    # The unit may name the same file through another path, as /usr/bin and
+    # /bin do on a merged-usr host. Offer the resolved path as a second name.
+    sshpod_resolved=$(readlink -f -- "$sshpod_executable" 2>/dev/null) || sshpod_resolved=
+    case "$sshpod_resolved" in
+        "$sshpod_executable" | *[!a-zA-Z0-9/._-]*) ;;
+        /*) if [ -n "$sshpod_executable" ]; then sshpod_executable="$sshpod_executable $sshpod_resolved"; fi ;;
+    esac
     printf 'sshpod-restart:unit\n%s\n%s\n' "$sshpod_executable" "$sshpod_version"
     if sshpod_systemctl "$@" cat podman-restart.service 2>/dev/null; then
         printf '\nsshpod-restart:unit-complete\n'

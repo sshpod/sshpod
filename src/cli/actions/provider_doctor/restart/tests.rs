@@ -78,6 +78,23 @@ fn a_different_executable_makes_boot_policy_unknown() {
 }
 
 #[test]
+fn only_the_found_and_the_resolved_name_identify_the_executable() {
+    let modern = installed(NEW);
+    for (names, expected) in [
+        ("/bin/podman /usr/bin/podman", Support::Supported),
+        ("/usr/bin/podman /bin/podman", Support::Supported),
+        // The probe sends two names at most; a third is not one of them.
+        (
+            "/bin/podman /opt/podman /usr/bin/podman",
+            Support::ExecutableMismatch,
+        ),
+        ("/bin/podman", Support::ExecutableMismatch),
+    ] {
+        assert_eq!(classify(&modern, names), Some(expected), "{names}");
+    }
+}
+
+#[test]
 fn an_unverified_executable_is_unknown_for_a_modern_unit() {
     let modern = installed(NEW);
     let tail = format!("\npodman version 5.8.2\n{modern}{UNIT_COMPLETE}");
