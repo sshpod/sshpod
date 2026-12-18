@@ -202,9 +202,28 @@ pub(crate) struct RuntimeOptionError {
     pub(crate) resolution_source: Option<Arc<anyhow::Error>>,
 }
 
+/// The most of a rejected `runArgs` element that a diagnostic quotes.
+const QUOTED_ELEMENT: usize = 4096;
+
+/// The longest prefix of `text` within `limit` bytes that ends on a
+/// character boundary.
+fn prefix(text: &str, limit: usize) -> &str {
+    let mut end = limit.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 impl RuntimeOptionError {
     pub(super) fn new(index: usize, source: &str, kind: RuntimeErrorKind) -> Self {
-        let mut element = redact_runtime_element(&redact_environment_argument(source));
+        // An element can be as large as the configuration. Only a bounded
+        // prefix is ever quoted, so only that much is scanned.
+        let quoted = prefix(source, QUOTED_ELEMENT);
+        let mut element = redact_runtime_element(&redact_environment_argument(quoted));
+        if quoted.len() < source.len() {
+            element.push('\u{2026}');
+        }
         if matches!(
             kind,
             RuntimeErrorKind::TooLong
@@ -224,11 +243,7 @@ impl RuntimeOptionError {
                 }
         ) && element.len() > 64
         {
-            let mut end = 64;
-            while !element.is_char_boundary(end) {
-                end -= 1;
-            }
-            element.truncate(end);
+            element.truncate(prefix(&element, 64).len());
             element.push('\u{2026}');
         }
         Self {
@@ -484,6 +499,15 @@ mod tests {
             assert_eq!(redacted, expected, "{source}");
             assert!(!redacted.contains("fixture-default"), "{source}");
         }
+    }
+
+    #[test]
+    fn a_quoted_element_is_bounded_on_a_character_boundary() {
+        assert_eq!(super::prefix("abc", 8), "abc");
+        assert_eq!(super::prefix("abcdef", 4), "abcd");
+        // Never inside a character: "é" is two bytes.
+        assert_eq!(super::prefix("aéé", 2), "a");
+        assert_eq!(super::prefix("", 0), "");
     }
 
     #[test]
