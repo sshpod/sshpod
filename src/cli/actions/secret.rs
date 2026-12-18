@@ -107,7 +107,7 @@ pub fn execute_with_transfer_hook(
         before_start,
     )? == Sweep::Skipped
     {
-        writeln!(io::stderr().lock(), "warning: {SKIPPED}")?;
+        crate::progress::emit(crate::progress::Level::Warn, format_args!("{SKIPPED}"));
     }
     let mut out = io::stdout().lock();
     if let Some(paths) = paths {

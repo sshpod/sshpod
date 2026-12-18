@@ -880,6 +880,23 @@ fn failed_metadata_initialization_does_not_obstruct_either_target() -> Result<()
             }
         }
     }
+    // The warning is a warning: a stricter log level leaves it out, and
+    // status still reports what was skipped.
+    let quiet = base(&f, "local")
+        .env("SSHPOD_LOG_LEVEL", "err")
+        .args([
+            "secret",
+            "put",
+            "demo",
+            "input",
+            "--provider",
+            "local",
+            "--to",
+        ])
+        .arg(mount.join("app"))
+        .output()?;
+    assert!(!check(quiet, true)?.contains("skipped incomplete"));
+    assert!(check(status(&f).output()?, true)?.contains("skipped incomplete"));
     assert!(abandoned.is_dir() && old.join("meta").is_file());
     Ok(())
 }
