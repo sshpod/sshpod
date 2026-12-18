@@ -1,5 +1,28 @@
 # Workspace identity
 
+New workspace containers expose identity through environment variables. Use
+these in shell profiles, lifecycle hooks, and scripts.
+
+| Variable | Value |
+| --- | --- |
+| `SSHPOD` | `true` inside an sshpod workspace |
+| `SSHPOD_WORKSPACE_ID` | The workspace name from `sshpod up` |
+| `SSHPOD_WORKSPACE_UID` | The stable identifier for the workspace target, also available as `${devcontainerId}` |
+| `REMOTE_CONTAINERS` | `true` for tools that recognize this Dev Container marker |
+
+Check the values after starting a workspace.
+
+```sh
+sshpod exec demo --provider local -- printenv SSHPOD SSHPOD_WORKSPACE_ID SSHPOD_WORKSPACE_UID
+```
+
+Use the provider-specific UID when a script needs to distinguish targets with
+the same workspace name. Existing standalone containers pick up these values
+when recreated with `sshpod rebuild demo --provider local`.
+
+Verify marker values on both provider paths with
+`cargo test --locked --test workspace_session sets_workspace_identity`.
+
 ## Sibling worktrees
 
 New standalone containers with a checkout mounted directly at
@@ -7,7 +30,7 @@ New standalone containers with a checkout mounted directly at
 with a 1 GiB size limit.
 The checkout keeps its own mount. The sticky bit protects entries owned by
 other users, and Podman disables setuid and device files on the tmpfs. The
-volume is internal to the container, so sshpod never changes ownership or
+tmpfs is internal to the container, so sshpod never changes ownership or
 permissions on a host directory. The tmpfs covers image content under
 `/workspaces`; an additional configured mount at, below, or above that
 path disables the automatic mount. An existing container gets the tmpfs on
@@ -39,29 +62,6 @@ For example, when the container and session run as the same non-root user:
 Podman assigns ownership of that volume to the container user. Choose a
 volume name unique to this checkout. From the checkout, use
 `git worktree add /workspaces/branches/topic`.
-
-New workspace containers expose identity through environment variables. Use
-these in shell profiles, lifecycle hooks, and scripts.
-
-| Variable | Value |
-| --- | --- |
-| `SSHPOD` | `true` inside an sshpod workspace |
-| `SSHPOD_WORKSPACE_ID` | The workspace name from `sshpod up` |
-| `SSHPOD_WORKSPACE_UID` | The stable identifier for the workspace target, also available as `${devcontainerId}` |
-| `REMOTE_CONTAINERS` | `true` for tools that recognize this Dev Container marker |
-
-Check the values after starting a workspace.
-
-```sh
-sshpod exec demo --provider local -- printenv SSHPOD SSHPOD_WORKSPACE_ID SSHPOD_WORKSPACE_UID
-```
-
-Use the provider-specific UID when a script needs to distinguish targets with
-the same workspace name. Existing standalone containers pick up these values
-when recreated with `sshpod rebuild demo --provider local`.
-
-Verify marker values on both provider paths with
-`cargo test --locked --test workspace_session sets_workspace_identity`.
 
 ## Checkout ownership and recovery
 
