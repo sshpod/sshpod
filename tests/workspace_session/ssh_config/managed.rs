@@ -88,6 +88,10 @@ fn creation_reauthorization_preserves_managed_login_options() -> Result<()> {
         .output()?;
     let (_, warning) = success(rebuild)?;
     assert!(!warning.contains("no authorized keys"), "{warning}");
+    assert!(
+        !warning.contains("could not verify SSH authorization"),
+        "{warning}"
+    );
     Ok(())
 }
 

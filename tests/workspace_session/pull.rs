@@ -233,7 +233,13 @@ fn status_reports_a_deleted_ref_and_pull_can_record_the_checked_out_branch() -> 
             .args(["pull", "demo", "--provider", "remote", "--ref", branch])
             .output()
     };
-    assert!(!pull("topic")?.status.success());
+    let refused = pull("topic")?;
+    assert!(!refused.status.success());
+    let reason = String::from_utf8(refused.stderr)?;
+    assert!(
+        reason.contains("Switch to the branch named by --ref"),
+        "{reason}"
+    );
     assert_eq!(
         fixture_git(&f.checkout, &["config", "--get", "sshpod.ref"])?,
         "topic"

@@ -127,12 +127,15 @@ fn reports_creation_changes_and_redacts_values_on_both_transports() -> Result<()
         *byte = if *byte == b'A' { b'B' } else { b'A' };
         fs::write(&replacement, tampered)?;
         let output = run(&fixture, provider, "up")?;
+        assert!(!output.status.success());
         let error = String::from_utf8(output.stderr)?;
         assert!(
             error.contains("Creation setting details are unavailable"),
             "{error}"
         );
-        assert!(!error.contains("--pids-limit=4099"), "{error}");
+        // Nothing from a record that fails authentication is repeated.
+        assert!(!error.contains("Changed creation settings:"), "{error}");
+        assert!(!error.contains("--pids-limit=4097"), "{error}");
         fs::remove_file(replacement)?;
         let output = run(&fixture, provider, "up")?;
         assert!(!output.status.success());
