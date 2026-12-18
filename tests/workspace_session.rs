@@ -127,6 +127,33 @@ use std::{
     time::Duration,
 };
 
+fn require_success(output: &Output) -> Result<()> {
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+fn successful_output(command: &mut Command) -> Result<Output> {
+    let output = command.output()?;
+    require_success(&output)?;
+    Ok(output)
+}
+
+fn successful_stdout(output: Output) -> Result<String> {
+    require_success(&output)?;
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+fn successful_stderr(output: impl std::borrow::Borrow<Output>) -> Result<String> {
+    let output = output.borrow();
+    let stderr = std::str::from_utf8(&output.stderr)?;
+    ensure!(output.status.success(), "{stderr}");
+    Ok(stderr.to_owned())
+}
+
 const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 /// Names the `demo` targets use when they have no legacy container.
 const DEMO_LOCAL: &str = "sshpod-demo-local.b8dff01dc8048b386b299c74";

@@ -1,10 +1,8 @@
 use super::{Fixture, ID, script};
+use crate::successful_output as success;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{
-    fs,
-    process::{Command, Output},
-};
+use std::{fs, process::Command};
 
 const ROOTLESS: &str = r#"[true,"4.3.1+ds1"]"#;
 
@@ -36,16 +34,6 @@ fn command(f: &Fixture, provider: &str, action: &str) -> Command {
     cli.env("MAPPING_INFO", ROOTLESS)
         .args([action, "demo", "--provider", provider]);
     cli
-}
-
-fn success(cmd: &mut Command) -> Result<Output> {
-    let output = cmd.output()?;
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(output)
 }
 
 #[test]

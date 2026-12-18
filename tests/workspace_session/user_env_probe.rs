@@ -5,6 +5,7 @@
 //! every `podman exec` the workspace markers sshpod set when it created the
 //! container, as a container's own environment would.
 
+use crate::successful_output as success;
 use std::{
     fs,
     io::Write,
@@ -50,16 +51,6 @@ fn command(f: &Fixture, provider: &str, action: &str) -> Command {
     let mut cli = f.command(provider);
     cli.args([action, "demo", "--provider", provider]);
     cli
-}
-
-fn success(command: &mut Command) -> Result<Output> {
-    let output = command.output()?;
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(output)
 }
 
 /// Run `command` while another thread writes `input` to its stdin, so a

@@ -840,13 +840,9 @@ fn provider_restart_policy_is_opt_in_and_requires_rebuild_to_change() -> Result<
 fn doctor_checks_persistent_restart_service_enablement_without_changing_it() -> Result<()> {
     let f = Fixture::new()?;
     projecting_podman(&f, ROOTLESS_INFO, "--version")?;
-    let systemctl = f.0.join("systemctl");
     script(
-        &systemctl,
-        r#"#!/bin/sh
-[ "$1" != --user ] || shift
-[ "$1 $2" = 'is-enabled podman-restart.service' ] || exit 96
-printf '%s\n' "$UNIT_STATE""#,
+        &f.0.join("systemctl"),
+        include_str!("../fixtures/podman-restart/systemctl.sh"),
     )?;
     let config = f.0.join("sshpod/config.yaml");
     let original = fs::read_to_string(&config)?;

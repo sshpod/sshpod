@@ -1,17 +1,9 @@
 //! D115 regressions at initialization, observation, and failure boundaries.
 
+use crate::require_success as succeeded;
 use std::time::{Duration, Instant};
 
 use super::*;
-
-fn succeeded(output: &std::process::Output) -> Result<()> {
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(())
-}
 
 fn failed(output: &std::process::Output) -> Result<String> {
     let stderr = String::from_utf8(output.stderr.clone())?;

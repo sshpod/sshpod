@@ -2,6 +2,7 @@
 //! without Podman or SSH.
 
 use crate::Patch as _;
+use crate::require_success as succeeded;
 use std::{collections::BTreeSet, fmt::Write, fs, process::Output};
 
 use anyhow::{Context, Result, ensure};
@@ -222,15 +223,6 @@ fn run(f: &Fixture, provider: &str, args: &[&str]) -> Result<Output> {
         .args(args)
         .args(["demo", "--provider", provider])
         .output()?)
-}
-
-fn succeeded(output: &Output) -> Result<()> {
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(())
 }
 
 fn failure(output: &Output) -> Result<String> {

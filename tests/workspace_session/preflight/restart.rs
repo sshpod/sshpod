@@ -33,17 +33,7 @@ fn prepare(f: &Fixture) -> Result<String> {
     )?;
     script(
         &f.0.join("systemctl"),
-        r#"#!/bin/sh
-if [ "$SCOPE" = user ]; then
-    [ "$1" = --user ] || exit 96
-    shift
-fi
-[ "$#" = 2 ] && [ "$2" = podman-restart.service ] || exit 96
-case "$1" in
-is-enabled) printf '%s\n' "$UNIT_STATE" ;;
-cat) [ "$UNIT_READABLE" = yes ] && cat "$HOME/restart.service" ;;
-*) exit 96 ;;
-esac"#,
+        include_str!("../../fixtures/podman-restart/systemctl.sh"),
     )?;
     script(
         &f.0.join("id"),

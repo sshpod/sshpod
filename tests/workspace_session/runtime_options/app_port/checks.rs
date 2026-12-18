@@ -1,6 +1,7 @@
 //! The publishing checks of `up`: before host hooks, before a retained
 //! container starts, around creation, and their bounds.
 
+use crate::successful_stderr as succeeded;
 use std::{
     fmt::Write as _,
     os::unix::fs::PermissionsExt,
@@ -38,12 +39,6 @@ fn initialized(f: &Fixture, switch: bool) -> Result<()> {
 fn failed(output: &Output) -> Result<String> {
     let stderr = String::from_utf8(output.stderr.clone())?;
     ensure!(!output.status.success(), "expected a failure: {stderr}");
-    Ok(stderr)
-}
-
-fn succeeded(output: &Output) -> Result<String> {
-    let stderr = String::from_utf8(output.stderr.clone())?;
-    ensure!(output.status.success(), "{stderr}");
     Ok(stderr)
 }
 

@@ -1,6 +1,7 @@
 //! Verify Compose lifecycle and workspace service configuration at the CLI boundary.
 
 use crate::Patch as _;
+pub(super) use crate::successful_stdout as succeeded;
 use std::{fs, process::Output};
 
 use anyhow::{Context, Result, ensure};
@@ -395,15 +396,6 @@ fn compose_observed_host_network_blocks_forward_and_checked_ssh_configuration() 
         }
     }
     Ok(())
-}
-
-pub(super) fn succeeded(output: Output) -> Result<String> {
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(String::from_utf8(output.stdout)?)
 }
 
 #[test]

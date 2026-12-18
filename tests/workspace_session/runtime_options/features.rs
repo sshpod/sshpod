@@ -1,5 +1,6 @@
 //! Feature runtime metadata at creation: attribution, merge and approval.
 
+use crate::successful_stderr as succeeded;
 #[path = "features/approval.rs"]
 mod approval;
 #[path = "features/manifests.rs"]
@@ -93,12 +94,6 @@ fn run(f: &Fixture, provider: &str, command: &str, extra: &[&str]) -> Result<Out
         .args([command, "demo", "--provider", provider])
         .args(extra)
         .output()?)
-}
-
-fn succeeded(output: Output) -> Result<String> {
-    let stderr = String::from_utf8(output.stderr)?;
-    ensure!(output.status.success(), "{stderr}");
-    Ok(stderr)
 }
 
 fn failed(output: Output) -> Result<String> {

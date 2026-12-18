@@ -1,8 +1,9 @@
 //! Exercise the normal delete entry point with disposable provider data.
 
-use std::{fs, process::Output};
+use crate::successful_stdout as success;
+use std::fs;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 
 use super::Fixture;
 
@@ -13,15 +14,6 @@ mod safety;
 #[cfg(target_os = "linux")]
 #[path = "purge_recovery.rs"]
 mod recovery;
-
-fn success(output: Output) -> Result<String> {
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(String::from_utf8(output.stdout)?)
-}
 
 #[test]
 fn ordinary_delete_keeps_source_and_preserves_output() -> Result<()> {

@@ -1,5 +1,6 @@
 use super::{Fixture, fake_agent, script};
 use crate::Patch as _;
+use crate::require_success as succeeded;
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, DirBuilder},
@@ -9,15 +10,6 @@ use std::{
 };
 
 const NAME: &str = "0123456789abcdef";
-
-fn succeeded(output: &Output) -> Result<()> {
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(())
-}
 
 /// A private runtime directory under the fixture home.
 fn runtime_directory(f: &Fixture, name: &str) -> Result<PathBuf> {

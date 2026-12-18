@@ -1,6 +1,7 @@
 //! Exercise local Git targets with an isolated home, caller directories and Podman.
 
 use crate::Patch as _;
+use crate::successful_stdout as success;
 use std::{
     ffi::OsString,
     fs,
@@ -127,15 +128,6 @@ impl LocalGit {
 
 fn utf8(path: &Path) -> Result<&str> {
     path.to_str().context("fixture path is not UTF-8")
-}
-
-fn success(output: Output) -> Result<String> {
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(String::from_utf8(output.stdout)?)
 }
 
 fn failure(output: Output, message: &str) -> Result<()> {

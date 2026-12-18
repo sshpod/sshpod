@@ -1,6 +1,7 @@
 //! Verify SSH Git targets that use a checkout subdirectory as the workspace.
 
 use crate::Patch as _;
+use crate::successful_stdout as success;
 use std::{
     fs,
     os::unix::fs::symlink,
@@ -77,15 +78,6 @@ fn sshpod(f: &Fixture, args: &[&str]) -> Result<Output> {
 
 fn up(f: &Fixture, subdir: &str) -> Result<Output> {
     sshpod(f, &["up", URL, "--provider", "remote", "--subdir", subdir])
-}
-
-fn success(output: Output) -> Result<String> {
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(String::from_utf8(output.stdout)?)
 }
 
 fn failure(output: Output) -> Result<String> {

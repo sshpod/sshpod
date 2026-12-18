@@ -1,10 +1,8 @@
 use super::{Fixture, connect_forward, script};
+use crate::successful_output as success;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use std::{
-    fs,
-    process::{Command, Output},
-};
+use std::{fs, process::Command};
 
 const LIFECYCLE: &str = include_str!("../fixtures/podman-lifecycle.sh");
 const REBUILD: &str = include_str!("../fixtures/podman-rebuild.sh");
@@ -27,16 +25,6 @@ fn command(f: &Fixture, provider: &str, action: &str) -> Command {
     let mut cli = f.command(provider);
     cli.args([action, "demo", "--provider", provider]);
     cli
-}
-
-fn success(command: &mut Command) -> Result<Output> {
-    let output = command.output()?;
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(output)
 }
 
 #[test]

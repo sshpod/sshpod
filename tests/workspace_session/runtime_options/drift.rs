@@ -1,4 +1,5 @@
 use crate::Patch as _;
+use crate::require_success as must_succeed;
 use std::{fs, os::unix::fs::PermissionsExt, process::Output};
 
 use anyhow::{Context, Result, ensure};
@@ -52,15 +53,6 @@ fn run(fixture: &Fixture, provider: &str, action: &str) -> Result<Output> {
             "raw-run-args",
         ])
         .output()?)
-}
-
-fn must_succeed(output: &Output) -> Result<()> {
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(())
 }
 
 #[test]
