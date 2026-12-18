@@ -6,6 +6,15 @@ may be combined or rewritten as the prototype evolves.
 
 ## Unreleased
 
+### Changed
+- Library break (0.x): remove entry points the CLI never reached.
+  `cli::actions::ssh_config::execute_managed` and `EntryDestination` are gone,
+  `execute_companion` no longer takes a destination, and
+  `Invocation::SshConfigAgent` loses `stdout` and `file`. Managed files are
+  written through `execute_managed_update`. `cli::actions::pull` keeps
+  `execute` and `execute_with_allow`; `execute_with_agent` and
+  `execute_with_options` are removed.
+
 ### Fixed
 - Explain mount drift by container target instead of position. `up` reports
   each added, removed, or changed mount once with its type, source, target,
