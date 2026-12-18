@@ -10,6 +10,10 @@ may be combined or rewritten as the prototype evolves.
 - Check the provider's Podman boot service for `unless-stopped` support in
   `doctor`, alongside its enablement status. The JSON report from
   `provider show --check` now includes the same restart checks as the text report.
+- Use cgroup v2 working-set memory in `status --health`, `monitor`, and
+  pressure alerts. JSON retains the total memory charge and inactive file cache.
+- Explain standalone container configuration drift in `up`, with changed
+  creation settings and redacted environment and build argument values.
 
 ## [0.8.1] - 2026-12-18
 
