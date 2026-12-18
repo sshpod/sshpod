@@ -14,6 +14,8 @@ may be combined or rewritten as the prototype evolves.
   mount digests.
 - Say why creation setting details are unavailable for a drifted container:
   it has no record, or this client cannot read the record another client wrote.
+- Show the provider's `restart` setting in `provider show` and in the JSON of
+  `provider show` and `provider list`.
 - Withhold the value of a rejected `--env`, `-e`, or `--env-merge` `runArgs`
   entry in `check`, `up`, and `rebuild` diagnostics. The variable name remains.
 - Stop `doctor` from advising to enable `podman-restart.service` when the

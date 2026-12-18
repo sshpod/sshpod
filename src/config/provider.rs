@@ -17,6 +17,14 @@ pub(crate) enum RestartPolicy {
 }
 
 impl RestartPolicy {
+    /// The value as written in the provider configuration.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::UnlessStopped => "unless-stopped",
+        }
+    }
+
     pub(crate) const fn disabled(self) -> bool {
         matches!(self, Self::No)
     }

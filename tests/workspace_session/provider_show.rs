@@ -69,6 +69,7 @@ fi
     );
     assert_eq!(report.get("default"), Some(&json!(true)));
     assert_eq!(report.get("forward_agent"), Some(&json!(false)));
+    assert_eq!(report.get("restart"), Some(&json!("no")));
     assert_eq!(
         report.get("command").and_then(Value::as_str),
         Some(
@@ -93,7 +94,29 @@ fi
     assert!(providers.iter().any(|entry| {
         entry.get("name") == Some(&json!("remote"))
             && entry.get("ssh_args") == Some(&json!(["-i", "identity file"]))
+            && entry.get("restart") == Some(&json!("no"))
     }));
+
+    Ok(())
+}
+
+#[test]
+fn provider_show_reports_the_restart_setting() -> Result<()> {
+    let f = Fixture::new()?;
+    let settings = f.0.join("sshpod/config.yaml");
+    let configured = fs::read_to_string(&settings)?;
+    let anchor = "  remote:\n    type: ssh\n";
+    ensure!(configured.contains(anchor), "{configured}");
+    fs::write(
+        &settings,
+        configured.replace(anchor, &format!("{anchor}    restart: unless-stopped\n")),
+    )?;
+    let text = f
+        .command("remote")
+        .args(["provider", "show", "remote"])
+        .output()?;
+    let text = String::from_utf8(text.stdout)?;
+    assert!(text.contains("\nRestart: unless-stopped\n"), "{text}");
     Ok(())
 }
 

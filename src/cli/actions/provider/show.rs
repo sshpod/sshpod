@@ -106,6 +106,7 @@ impl ProviderView<'_> {
             "allow": self.record.allow,
             "default": self.default,
             "forward_agent": self.record.forward_agent,
+            "restart": self.record.restart.as_str(),
             "ssh_args": transport.ssh_args(),
             "command": self.command,
             "effective": self.effective,
@@ -149,6 +150,7 @@ impl ProviderView<'_> {
         }
         writeln!(out, "Podman: {}", provider.podman().escape_debug())?;
         writeln!(out, "Forward agent: {}", yes(self.record.forward_agent))?;
+        writeln!(out, "Restart: {}", self.record.restart.as_str())?;
         let allow = self
             .record
             .allow
