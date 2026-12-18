@@ -35,8 +35,11 @@ may be combined or rewritten as the prototype evolves.
   `forward` finds the container missing or stopped.
 - Align the `doctor` table for the restart checks, word their details like the
   other rows, and print the `systemctl` command that enables the service.
-- Label every line of the `monitor` text output: `Workspace folder:`,
-  `Disk pressure:` and `Inode pressure:`.
+- Label the workspace folder and pressure rows of the `monitor` text output:
+  `Workspace folder:`, `Disk pressure:` and `Inode pressure:`.
+- Print the warning of `secret put` and `secret rm` about skipped incomplete
+  files like the other warnings: with a timestamp and the `warn` level, and
+  subject to `SSHPOD_LOG_LEVEL`. `status` keeps reporting the skipped files.
 - Prefix the multiline `remoteEnv` warning of `up` with its diagnostic code,
   like its other diagnostics.
 - Number `runArgs[N]` in the drift explanation by the element's position in
