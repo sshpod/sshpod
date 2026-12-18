@@ -108,8 +108,15 @@ in 5.8.0 and 5.8.1. Distribution patches can change this behavior.
 [v5.8.2 unit](https://raw.githubusercontent.com/containers/podman/v5.8.2/contrib/systemd/system/podman-restart.service.in),
 [v6.0.0 unit](https://raw.githubusercontent.com/containers/podman/v6.0.0/contrib/systemd/system/podman-restart.service.in).
 
+When the installed unit starts only `always` containers, enabling the service
+cannot restart `unless-stopped` workspaces. Doctor then reports a disabled
+service as `skip` and gives no enablement advice, so the unit limitation is
+the only warning. Upgrade to a Podman release whose unit supports the policy,
+or recover with `sshpod up`.
+
 Run `sshpod up` to recover stopped workspaces. For rootless boot
-enablement, run `systemctl --user enable podman-restart.service` as the
+enablement, where the unit supports the policy, run
+`systemctl --user enable podman-restart.service` as the
 provider login user. See [recovery after a provider reboot](../README.md#recover-after-a-provider-reboot)
 for workspace and session secret recovery.
 

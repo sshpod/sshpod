@@ -59,6 +59,11 @@ impl Support {
         Self::Unknown
     }
 
+    /// The unit was read and starts only `always` containers at boot.
+    pub(super) fn ignores_unless_stopped(&self) -> bool {
+        *self == Self::AlwaysOnly
+    }
+
     pub(super) fn check(&self, connected: bool, matching_manager: bool) -> CheckResult {
         let (status, detail) = match (connected, matching_manager, self) {
             (false, _, _) => (Outcome::Skip, "provider unavailable"),
@@ -68,7 +73,7 @@ impl Support {
             ),
             (_, _, Self::AlwaysOnly) => (
                 Outcome::Warn,
-                "installed unit starts only containers with restart policy always. Run sshpod up after a reboot",
+                "installed unit starts only containers with restart policy always, as upstream Podman older than 5.8.0 ships it. Run sshpod up after a reboot",
             ),
             (_, _, Self::StopsAsUser) => (
                 Outcome::Warn,

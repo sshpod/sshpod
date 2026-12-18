@@ -249,16 +249,21 @@ fn inspect(
     let mut checks = report(remote, &output, trouble, requirements, &facts.runtime);
     if !requirements.restart.disabled() {
         let has = |token| output.lines().any(|line| line == token);
-        checks.push(restart_check(
-            has("connected"),
-            has("restart-enabled"),
-            has("restart-disabled"),
-        ));
         let matching_manager = match (has("restart-user"), has("restart-system")) {
             (true, false) => facts.runtime.provider_rootless() == Some(true),
             (false, true) => facts.runtime.provider_rootless() == Some(false),
             _ => false,
         };
+        let service = match (has("restart-enabled"), has("restart-disabled")) {
+            (true, false) => BootService::Enabled,
+            (false, true) => BootService::Disabled,
+            _ => BootService::Unverified,
+        };
+        checks.push(restart_check(
+            has("connected"),
+            service,
+            matching_manager && facts.restart.ignores_unless_stopped(),
+        ));
         checks.push(facts.restart.check(has("connected"), matching_manager));
     }
     (checks, facts)
@@ -319,15 +324,29 @@ fn outcome(result: Result<probe::ProbeOutput>) -> (String, Option<Cow<'static, s
     }
 }
 
-fn restart_check(connected: bool, enabled: bool, disabled: bool) -> CheckResult {
-    let (status, detail) = match (connected, enabled, disabled) {
-        (false, _, _) => (Outcome::Skip, "provider unavailable"),
-        (_, true, false) => (Outcome::Pass, "enabled for boot on the provider"),
-        (_, false, true) => (
+/// What systemd reports for `podman-restart.service`.
+#[derive(Clone, Copy)]
+enum BootService {
+    Enabled,
+    Disabled,
+    Unverified,
+}
+
+/// `unit_ignores_policy`: the installed unit never starts `unless-stopped`
+/// containers, so enabling the service is not a step that can help.
+fn restart_check(connected: bool, service: BootService, unit_ignores_policy: bool) -> CheckResult {
+    let (status, detail) = match (connected, service) {
+        (false, _) => (Outcome::Skip, "provider unavailable"),
+        (_, BootService::Enabled) => (Outcome::Pass, "enabled for boot on the provider"),
+        (_, BootService::Disabled) if unit_ignores_policy => (
+            Outcome::Skip,
+            "disabled for boot; enabling it would not help, because the installed unit does not start unless-stopped containers",
+        ),
+        (_, BootService::Disabled) => (
             Outcome::Warn,
             "disabled for boot; enable podman-restart.service on the provider",
         ),
-        _ => (
+        (_, BootService::Unverified) => (
             Outcome::Warn,
             "could not verify podman-restart.service; check the provider's systemd unit and user manager",
         ),

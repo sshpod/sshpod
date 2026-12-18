@@ -234,3 +234,65 @@ fn verify_restart_rows(output: &Output, enabled: &str, status: &str, detail: &st
     assert!(policy.1.contains(detail), "{policy:?}");
     Ok(())
 }
+
+/// The service check alone, for the unit and enablement given.
+fn service_row(f: &Fixture, unit: &str, enabled: &str, version: &str) -> Result<(String, String)> {
+    fs::write(f.0.join("restart.service"), unit)?;
+    let output = doctor(f, "user", enabled, true, version)?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    let (status, detail) = check(&report, "Podman restart service")?;
+    Ok((status.to_owned(), detail.to_owned()))
+}
+
+#[test]
+fn doctor_advises_enabling_the_service_only_when_the_unit_would_honor_the_policy() -> Result<()> {
+    let f = Fixture::new()?;
+    let fixture = prepare(&f)?;
+    let podman = f.0.join("podman");
+    script(&podman, &fixture)?;
+    let executable = podman
+        .to_str()
+        .context("fixture needs a UTF-8 Podman path")?;
+    let new = NEW.replace("@@PODMAN@@", executable);
+    let old = OLD.replace("@@PODMAN@@", executable);
+    let advice = "enable podman-restart.service";
+
+    // Podman older than 5.8: the unit ignores the policy, enabled or not.
+    let (status, detail) = service_row(&f, &old, "disabled", "podman version 5.4.2")?;
+    assert_eq!(status, "skip", "{detail}");
+    assert!(detail.contains("enabling it would not help"), "{detail}");
+    assert!(!detail.contains(advice), "{detail}");
+    let text = f
+        .command("local")
+        .env("SCOPE", "user")
+        .env("UNIT_STATE", "disabled")
+        .env("UNIT_READABLE", "yes")
+        .env("PODMAN_VERSION", "podman version 5.4.2")
+        .args(["doctor", "--provider", "local"])
+        .output()?;
+    let text = String::from_utf8(text.stdout)?;
+    assert!(!text.contains(advice), "{text}");
+    assert_eq!(text.matches("\nwarn").count(), 1, "{text}");
+    assert!(
+        text.contains("starts only containers with restart policy always"),
+        "{text}"
+    );
+    let (status, detail) = service_row(&f, &old, "enabled", "podman version 5.4.2")?;
+    assert_eq!(
+        (status.as_str(), detail.as_str()),
+        ("pass", "enabled for boot on the provider")
+    );
+
+    // A unit that honors the policy, or one sshpod cannot grade: enabling helps.
+    for unit in [new.as_str(), "garbage"] {
+        let (status, detail) = service_row(&f, unit, "disabled", "podman version 5.8.2")?;
+        assert_eq!(status, "warn", "{detail}");
+        assert!(detail.contains(advice), "{detail}");
+    }
+    Ok(())
+}

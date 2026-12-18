@@ -14,6 +14,9 @@ may be combined or rewritten as the prototype evolves.
   mount digests.
 - Withhold the value of a rejected `--env`, `-e`, or `--env-merge` `runArgs`
   entry in `check`, `up`, and `rebuild` diagnostics. The variable name remains.
+- Stop `doctor` from advising to enable `podman-restart.service` when the
+  installed unit starts only `always` containers, as before Podman 5.8.0. The
+  disabled service is reported as `skip` beside the unit warning.
 
 ## [0.8.2] - 2026-12-18
 
