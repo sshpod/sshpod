@@ -78,7 +78,23 @@ fn purging_a_missing_workspace_fails_like_plain_delete() -> Result<()> {
         .args(["delete", "nosuch", "--purge"])
         .output()?;
     assert!(!plain.status.success() && !purge.status.success());
-    assert_eq!(purge.stderr, plain.stderr);
+    // Each progress line starts with the second it was written in, and the
+    // two commands can run in different seconds.
+    let untimed = |stderr: Vec<u8>| -> Result<Vec<String>> {
+        Ok(String::from_utf8(stderr)?
+            .lines()
+            .map(|line| match line.split_once("] ") {
+                Some((stamp, rest)) if stamp.starts_with('[') => rest.to_owned(),
+                _ => line.to_owned(),
+            })
+            .collect())
+    };
+    let (plain, purge) = (untimed(plain.stderr)?, untimed(purge.stderr)?);
+    assert!(
+        plain.iter().any(|line| line.contains("nosuch")),
+        "{plain:?}"
+    );
+    assert_eq!(purge, plain);
     Ok(())
 }
 
