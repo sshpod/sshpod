@@ -192,3 +192,42 @@ const fn or_none(value: &str) -> &str {
 const fn yes(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
+
+    use serde_json::json;
+
+    use super::ProviderView;
+    use crate::{
+        config::{AllowList, ProviderConfig},
+        provider::Provider,
+    };
+
+    #[test]
+    fn json_renders_non_utf8_paths_without_using_the_filesystem() {
+        let record = ProviderConfig {
+            transport: Provider::Local {
+                podman: "podman".into(),
+            },
+            allow: AllowList::new(),
+            forward_agent: false,
+        };
+        let view = ProviderView {
+            name: "local",
+            record: &record,
+            default: false,
+            config: Path::new(OsStr::from_bytes(b"/config-\xff/sshpod/config.yaml")),
+            command: None,
+            effective: None,
+            effective_error: None,
+            workspaces: Vec::new(),
+        };
+
+        assert_eq!(
+            view.json(None).get("config"),
+            Some(&json!("/config-\u{fffd}/sshpod/config.yaml"))
+        );
+    }
+}

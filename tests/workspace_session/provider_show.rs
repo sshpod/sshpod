@@ -1,6 +1,6 @@
 //! Exercise provider inspection through the CLI and the system SSH boundary.
 
-use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt};
+use std::fs;
 
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
@@ -159,8 +159,12 @@ exec /bin/sh"#,
     Ok(())
 }
 
+// The macOS runner's filesystem rejects non-UTF-8 names before sshpod runs.
+#[cfg(target_os = "linux")]
 #[test]
 fn provider_show_json_handles_a_non_utf8_config_path() -> Result<()> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
     let f = Fixture::new()?;
     let root = f.0.join(OsStr::from_bytes(b"config-\xff"));
     fs::create_dir_all(root.join("sshpod"))?;
