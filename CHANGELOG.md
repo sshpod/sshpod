@@ -30,6 +30,8 @@ may be combined or rewritten as the prototype evolves.
   the same filterable warning channel.
 
 ### Fixed
+- Fill in a missing OpenSSH login user when `ssh-config` authorizes client
+  keys and can resolve the workspace session user.
 - Print disk and inode availability in `monitor` text without quotes, as in
   `status --health`.
 - Explain standalone mount drift by container target, with a single line for

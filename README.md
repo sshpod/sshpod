@@ -819,10 +819,11 @@ install `openssh-server` in the container and run
 `~/.ssh/config` once. Set `sshConfigPath` in the global YAML or pass
 `--file PATH` to use a different destination. Use `--stdout` to print the raw
 entry, or `--remove` to remove a managed entry. The default transport uses
-native OpenSSH over stdio and detects the
-workspace login user when possible. Use `--authorize-agent` or
+native OpenSSH over stdio. Use `--authorize-agent` or
 `--authorize-key ~/.ssh/id_ed25519.pub` to install client public keys for the
-workspace session user. For minimal images without `openssh-server`, opt into
+workspace session user. Authorization and `--check` fill in a missing `User`
+with the session login name when it can be resolved. For minimal images
+without `openssh-server`, opt into
 `--sshpod-agent` to stage the pinned, SHA-256-verified static
 [`sshpod-agent`](https://github.com/sshpod/agent) binary on demand while
 reusing the same Host alias, `~/.local/state/sshpod-sshd/ssh_host_ed25519_key`,

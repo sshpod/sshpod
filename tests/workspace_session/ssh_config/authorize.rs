@@ -418,7 +418,7 @@ fn invalid_client_sources_fail_before_provider_access() -> Result<()> {
 }
 
 #[test]
-fn authorizes_agent_without_check_or_user_lookup() -> Result<()> {
+fn authorizes_agent_and_detects_user_without_probing_the_banner() -> Result<()> {
     for provider in ["local", "remote"] {
         let f = fixture()?;
         script(
@@ -428,13 +428,80 @@ fn authorizes_agent_without_check_or_user_lookup() -> Result<()> {
         entry(
             config(&f, provider).arg("--authorize-agent").output()?,
             provider,
-            None,
+            Some("developer"),
         )?;
         assert_eq!(
             fs::read_to_string(f.0.join(".ssh/authorized_keys"))?,
             format!("{FIRST} agent\n")
         );
-        assert!(!f.0.join("login-probes").exists());
+        assert_eq!(fs::read(f.0.join("login-probes"))?, b"probe\n");
+        assert!(!f.0.join("relay-executions").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn authorization_fills_the_login_for_each_transport() -> Result<()> {
+    for transport in [&["--sshpod-agent"][..], &["--stdio"], &["--port", "2222"]] {
+        let f = fixture()?;
+        let public = f.0.join("login.pub");
+        fs::write(&public, format!("{FIRST}\n"))?;
+        let run = |extra: &[&str], name: &str, status: &str| -> Result<_> {
+            let output = f
+                .command("remote")
+                .env_remove("XDG_STATE_HOME")
+                .env("LOGIN_NAME", name)
+                .env("LOGIN_STATUS", status)
+                .args(["ssh-config", "demo", "--provider", "remote"])
+                .args(transport)
+                .arg("--authorize-key")
+                .arg(&public)
+                .args(extra)
+                .output()?;
+            ensure!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Ok((
+                String::from_utf8(output.stdout)?,
+                String::from_utf8(output.stderr)?,
+            ))
+        };
+        let path = f.0.join(".ssh/sshpod");
+        let probes = f.0.join("login-probes");
+        let (raw, report) = run(&["--stdout"], "developer\n", "0")?;
+        assert!(raw.contains("  User developer\n"), "{raw}");
+        assert!(
+            !raw.contains("User unset →") && !raw.contains("Authorized"),
+            "{raw}"
+        );
+        assert!(report.contains("User unset → developer"), "{report}");
+        assert!(!path.exists());
+
+        let (failed, _) = run(&[], "developer", "1")?;
+        assert!(!failed.contains("User unset →"), "{failed}");
+        assert!(!fs::read_to_string(&path)?.contains("  User "));
+        let (invalid, _) = run(&[], "developer\n  ProxyCommand injected", "0")?;
+        assert!(!invalid.contains("User unset →"), "{invalid}");
+        assert!(!fs::read_to_string(&path)?.contains("  User "));
+        let (updated, _) = run(&[], "developer", "0")?;
+        assert!(updated.contains("User unset → developer"), "{updated}");
+        assert!(fs::read_to_string(&path)?.contains("  User developer\n"));
+        assert_eq!(fs::read(&probes)?, b"probe\nprobe\nprobe\nprobe\n");
+
+        let (kept, _) = run(&[], "other", "0")?;
+        assert!(kept.contains("Kept OpenSSH host"), "{kept}");
+        assert!(fs::read_to_string(&path)?.contains("  User developer\n"));
+        run(&["--user", "explicit"], "other", "0")?;
+        assert!(fs::read_to_string(&path)?.contains("  User explicit\n"));
+        let (explicit, _) = run(&["--stdout", "--user", "explicit"], "other", "0")?;
+        assert!(explicit.contains("  User explicit\n"), "{explicit}");
+        assert_eq!(fs::read(probes)?, b"probe\nprobe\nprobe\nprobe\n");
+        assert_eq!(
+            fs::read_to_string(f.0.join(".ssh/authorized_keys"))?,
+            format!("{FIRST}\n")
+        );
         assert!(!f.0.join("relay-executions").exists());
     }
     Ok(())
@@ -489,7 +556,7 @@ fn authorizes_and_merges_without_awk_and_reports_missing_utilities() -> Result<(
     };
 
     // Fresh install with no awk or sed on PATH.
-    entry(run(&first, &minimal_bin)?, "local", None)?;
+    entry(run(&first, &minimal_bin)?, "local", Some("developer"))?;
     assert_eq!(fs::read_to_string(&keys)?, format!("{FIRST} first\n"));
     assert_eq!(mode(&keys)?, 0o600);
 
@@ -499,7 +566,7 @@ fn authorizes_and_merges_without_awk_and_reports_missing_utilities() -> Result<(
     );
     fs::write(&keys, &existing)?;
     for _ in 0..2 {
-        entry(run(&combined, &minimal_bin)?, "local", None)?;
+        entry(run(&combined, &minimal_bin)?, "local", Some("developer"))?;
         assert_eq!(
             fs::read_to_string(&keys)?,
             format!("{existing}\n{THIRD} added\n")
@@ -583,7 +650,7 @@ fn reports_authorized_keys_without_key_material_even_when_the_entry_is_kept() ->
     assert_eq!(
         stdout,
         format!(
-            "{from_agent}Wrote OpenSSH host \"demo.local.sshpod\" to {}\n",
+            "{from_agent}Wrote OpenSSH host \"demo.local.sshpod\" to {}\n  User unset → developer\n",
             file.display()
         )
     );

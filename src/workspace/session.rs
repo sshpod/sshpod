@@ -655,6 +655,8 @@ fn setup_openssh_session(
     if let Some((script, keys)) = setup.authorization {
         podman::install_ssh_keys(executor, container, user, script, keys)?;
     }
+    // Resolve the login from the same exec identity as the installer. The
+    // selector may be numeric, include a group, or defer to the image user.
     let login = (setup.detect_user || setup.verify_keys && setup.expected_user.is_some())
         .then(|| podman::ssh_login_user(executor, container, user))
         .flatten();

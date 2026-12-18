@@ -278,9 +278,10 @@ sshpod ssh-config demo --provider vm --check
 sshpod ssh-config --verify demo --provider vm
 ```
 
-`--check` probes the banner before writing or printing an entry. It tries to
-detect the workspace session user when the entry has no recorded `User`
-and `--user` is omitted. If the lookup fails, OpenSSH uses its configured login name.
+`--check` probes the banner before writing or printing an entry. Both
+`--check` and the authorization flags try to detect the workspace session
+user when the entry has no recorded `User` and `--user` is omitted. If the
+lookup fails, OpenSSH uses its configured login name.
 With neither `--check` nor an authorization flag, a write operates offline.
 
 `--verify` reads the recorded entry and checks that its ProxyCommand
@@ -306,8 +307,10 @@ Use `--authorize-key PATH` for a local OpenSSH public-key file, or
 `--authorize-agent` for all public keys listed by the local SSH agent. You can
 repeat `--authorize-key` and combine the two flags. sshpod validates the keys
 on the client and installs them as the workspace session user in
-`$HOME/.ssh/authorized_keys`. An explicit `--user` sets the login
-name. Configure that user's keys separately if it differs from the session user.
+`$HOME/.ssh/authorized_keys` and use that account's login name for a missing
+`User` in the entry, including with `--stdout`. An explicit `--user` overrides
+a saved login name. If the entry selects a different user, configure that
+user's keys separately.
 If your server uses a custom `AuthorizedKeysFile`, configure that file in
 the workspace.
 

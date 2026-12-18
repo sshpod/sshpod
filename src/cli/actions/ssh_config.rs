@@ -345,6 +345,9 @@ fn execute_entry(
         progress::emit(Level::Info, format_args!("{authorized}"));
     }
     let detected = prepared.user;
+    if let Some(user) = &detected {
+        progress::emit(Level::Info, format_args!("User unset → {user}"));
+    }
     let alias = host_alias(workspace, &provider);
     let entry = render_entry(
         &alias,
@@ -386,7 +389,7 @@ fn prepare_entry(
     {
         check_banner(executable, workspace, provider, transport, false)?;
     }
-    let detect_user = check && detect_user;
+    let detect_user = detect_user && (check || keys.is_some());
     let verify_keys = check
         && keys.is_none()
         && matches!(transport, Transport::Stdio(None) | Transport::Companion);

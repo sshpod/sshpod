@@ -128,12 +128,7 @@ pub(super) fn write(
     let target_file = destination(&config, &alias, file)?;
     let original = target_file.entry(&alias)?;
     let previous = if file.is_some() && original.is_none() {
-        let previous = destination(&config, &alias, None)?;
-        if previous.path() == target_file.path() {
-            None
-        } else {
-            previous.entry(&alias)?.map(|entry| (previous, entry))
-        }
+        entry_at_saved_destination(&config, &alias, &target_file)?
     } else {
         None
     };
@@ -178,7 +173,11 @@ pub(super) fn write(
         )?;
         (
             super::managed::mark_entry(&alias, std::str::from_utf8(&rendered)?),
-            Vec::new(),
+            detected
+                .as_ref()
+                .map(|user| format!("User unset → {user}"))
+                .into_iter()
+                .collect(),
         )
     };
     let changed = save_entry(
@@ -219,6 +218,18 @@ pub(super) fn write(
     }
     target_file.hint(&alias);
     Ok(())
+}
+
+fn entry_at_saved_destination(
+    config: &Config,
+    alias: &str,
+    target: &Destination,
+) -> Result<Option<(Destination, String)>> {
+    let previous = destination(config, alias, None)?;
+    if previous.path() == target.path() {
+        return Ok(None);
+    }
+    Ok(previous.entry(alias)?.map(|entry| (previous, entry)))
 }
 
 #[derive(Clone, Copy)]
