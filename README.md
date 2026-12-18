@@ -1447,9 +1447,9 @@ that renders mounts must bind and honor that field.
   `remoteEnv` and `--env`; after a failed default-mode probe it starts as
   before. `exec` on an SSH provider neither probes nor applies probe values,
   because the command owns stdin and no private transport exists for them;
-  an explicitly set mode warns about this. If the probe fails, an explicit
-  mode fails the operation and the default mode warns and continues without
-  it. `check` reports the effective mode and whether it was set or defaulted.
+  debug logging (`SSHPOD_LOG_LEVEL=debug`) reports this. If the probe fails,
+  an explicit mode fails the operation and the default mode warns and
+  continues without it. `check` reports the effective mode and whether it was set or defaulted.
   See
   [the user environment probe](docs/session-environment.md#user-environment-probe)
   for limits and SSH session behavior.

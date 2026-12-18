@@ -163,8 +163,8 @@ process and are dropped, as are the four sshpod variables above.
 
 Probe values reach commands only through the private environment file. A
 value that would have to become a process argument (a line break or NUL, over
-32 KiB, or a line over Podman's limit) is dropped, and a warning gives only the
-number of dropped variables.
+32 KiB, or a line over Podman's limit) is dropped. Debug logging lists up to
+twelve dropped variable names with the reason, never their values.
 
 On an SSH provider, a hook's private environment travels on the provider's
 stdin and may hold at most 1 MiB. If the probe's variables would push a hook
@@ -199,7 +199,7 @@ supported, with its own stdin, stdout, stderr, and exit status. Set
 `SSHPOD_LOG_LEVEL=debug` to show why the probe is skipped:
 
 ```text
-userEnvProbe loginShell is not applied to sshpod exec on SSH providers; hooks and interactive sessions use it
+[vm] userEnvProbe loginShell is not applied to sshpod exec on SSH providers; hooks and interactive sessions use it
 ```
 
 To have startup files set up such a command,
