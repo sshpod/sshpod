@@ -25,8 +25,13 @@ use crate::{
     progress::{self, Level},
 };
 
+mod mounts;
+
 const MAX_REPORTED_CHANGES: usize = 12;
 const NONCE_LEN: usize = 24;
+const TAG_LEN: usize = 16;
+/// The longest JSON whose encoded record still fits the container label.
+const PLAINTEXT_LIMIT: usize = (CREATION_DETAILS_LIMIT - "v1:".len()) / 4 * 3 - NONCE_LEN - TAG_LEN;
 type Inputs = BTreeMap<String, Item>;
 
 #[derive(Deserialize, Serialize)]
@@ -53,7 +58,7 @@ impl CreationPlan<'_> {
         let key = store
             .creation_key(true)?
             .context("missing creation details key")?;
-        encrypt(&key, fingerprint, &self.drift_inputs()?)
+        encrypt(&key, fingerprint, &bounded(self.drift_inputs()?)?)
     }
 
     pub(in crate::workspace) fn drift_changes(
@@ -68,6 +73,20 @@ impl CreationPlan<'_> {
         Some(diff(&before, &after))
     }
 
+    /// The configured text of a string mount, before substitution. `None`
+    /// for the default workspace mount and for object mounts, whose fields
+    /// cannot hold a separator.
+    fn mount_template(&self, index: usize) -> Option<&str> {
+        let workspace = &self.project.config().workspace;
+        let Some(listed) = index.checked_sub(1) else {
+            return workspace.mount.as_deref();
+        };
+        match workspace.mounts.get(listed)? {
+            crate::devcontainer::Mount::String(template) => Some(template),
+            crate::devcontainer::Mount::Object { .. } => None,
+        }
+    }
+
     fn drift_inputs(&self) -> Result<Inputs> {
         let fields: BTreeMap<String, Value> = serde_json::from_slice(&self.fingerprint_bytes()?)?;
         let mut record = Recorder::default();
@@ -75,22 +94,27 @@ impl CreationPlan<'_> {
             match field.as_str() {
                 "image" => record.image(&value)?,
                 "environment" => record.named("containerEnv", &value)?,
-                "mounts" => record.indexed(&value, |index| {
-                    let path = index.checked_sub(1).map_or_else(
-                        || "workspaceMount".to_owned(),
-                        |index| format!("mounts[{index}]"),
-                    );
-                    (path, None)
+                "mounts" => record.indexed(&value, |index, mount| {
+                    let path = mounts::Position::resolved(index).to_string();
+                    let described = mount
+                        .as_str()
+                        .filter(|resolved| {
+                            self.mount_template(index)
+                                .is_none_or(|template| mounts::keeps_fields(template, resolved))
+                        })
+                        .and_then(mounts::Described::parse)
+                        .and_then(|mount| mount.record());
+                    (path, described)
                 })?,
-                "raw_run_args" => record.indexed(&value, |index| {
+                "raw_run_args" => record.indexed(&value, |index, _| {
                     let literal = self
                         .runtime
                         .raw_run_args()
                         .get(index)
                         .and_then(|arg| arg.drift_value());
-                    (format!("runArgs[{index}]"), literal)
+                    (format!("runArgs[{index}]"), literal.map(str::to_owned))
                 })?,
-                "create_hooks" => record.indexed(&value, |index| {
+                "create_hooks" => record.indexed(&value, |index, _| {
                     let stages = [
                         "onCreateCommand",
                         "updateContentCommand",
@@ -134,17 +158,12 @@ struct Recorder {
 }
 
 impl Recorder {
-    fn add(&mut self, name: String, value: &Value, literal: Option<&str>) -> Result<()> {
-        // Field digests let us compare changes without ever persisting raw
-        // values, even within the encrypted record.
+    fn add(&mut self, name: String, value: &Value, literal: Option<String>) -> Result<()> {
+        // Field digests let us compare changes without persisting raw
+        // values, even within the encrypted record. Only a literal that is
+        // safe to print is kept beside its digest.
         let digest = hex_digest("", &Sha256::digest(serde_json::to_vec(value)?))?;
-        self.inputs.insert(
-            name,
-            Item {
-                digest,
-                literal: literal.map(str::to_owned),
-            },
-        );
+        self.inputs.insert(name, Item { digest, literal });
         Ok(())
     }
 
@@ -168,10 +187,10 @@ impl Recorder {
         Ok(())
     }
 
-    fn indexed<'a>(
+    fn indexed(
         &mut self,
         value: &Value,
-        describe: impl Fn(usize) -> (String, Option<&'a str>),
+        describe: impl Fn(usize, &Value) -> (String, Option<String>),
     ) -> Result<()> {
         for (index, entry) in value
             .as_array()
@@ -180,7 +199,7 @@ impl Recorder {
             .enumerate()
         {
             if !entry.is_null() {
-                let (name, literal) = describe(index);
+                let (name, literal) = describe(index, entry);
                 self.add(name, entry, literal)?;
             }
         }
@@ -269,46 +288,98 @@ fn decrypt(key: &[u8; 32], fingerprint: &str, record: &str) -> Result<Inputs> {
     serde_json::from_slice(&json).map_err(|_| anyhow::anyhow!("invalid creation details record"))
 }
 
+/// Mount descriptions are the bulky part of a record. Without them a change
+/// is still explained by position and digest, as for a 0.8.2 record, which
+/// is better than no record at all.
+fn bounded(mut inputs: Inputs) -> Result<Inputs> {
+    if serde_json::to_vec(&inputs)?.len() > PLAINTEXT_LIMIT {
+        for (name, item) in &mut inputs {
+            if mounts::Position::named(name).is_some() {
+                item.literal = None;
+            }
+        }
+    }
+    Ok(inputs)
+}
+
 fn diff(before: &Inputs, after: &Inputs) -> Vec<String> {
     let names: BTreeSet<_> = before.keys().chain(after.keys()).collect();
-    let mut lines = Vec::new();
-    let mut remaining = 0;
+    let mut changes: Vec<(&str, String)> = Vec::new();
     for name in names {
-        let difference = match (before.get(name), after.get(name)) {
-            (None, Some(_)) => "added",
-            (Some(_), None) => "removed",
+        // Mounts are matched by target below, not by their position.
+        if mounts::Position::named(name).is_some() {
+            continue;
+        }
+        let detail = match (before.get(name), after.get(name)) {
+            (None, Some(_)) => "added".to_owned(),
+            (Some(_), None) => "removed".to_owned(),
             (Some(old), Some(new)) if old.digest != new.digest => {
-                if let Some((from, to)) = old.literal.as_ref().zip(new.literal.as_ref()) {
-                    push_change(&mut lines, &mut remaining, name, &format!("{from} -> {to}"));
-                    continue;
-                }
-                "changed"
+                old.literal.as_ref().zip(new.literal.as_ref()).map_or_else(
+                    || "changed".to_owned(),
+                    |(from, to)| format!("{from} -> {to}"),
+                )
             }
             _ => continue,
         };
-        push_change(&mut lines, &mut remaining, name, difference);
+        changes.push((name, detail));
     }
-    if remaining > 0 {
-        lines.push(format!("  and {remaining} more settings"));
+    changes.extend(mounts::changes(
+        &mount_entries(before),
+        &mount_entries(after),
+    ));
+    // Stable, so the lines of one setting keep their own order.
+    changes.sort_by(|left, right| natural_order(left.0).cmp(&natural_order(right.0)));
+    // Count lines only now: a setting reported once cannot crowd out the rest.
+    let hidden = changes.len().saturating_sub(MAX_REPORTED_CHANGES);
+    let mut lines: Vec<_> = changes
+        .iter()
+        .take(MAX_REPORTED_CHANGES)
+        .map(|(name, detail)| change_line(name, detail))
+        .collect();
+    if hidden > 0 {
+        let plural = if hidden == 1 { "" } else { "s" };
+        lines.push(format!("  and {hidden} more change{plural}"));
     }
     lines
 }
 
-fn push_change(lines: &mut Vec<String>, remaining: &mut usize, name: &str, detail: &str) {
-    if lines.len() < MAX_REPORTED_CHANGES {
-        let name = if name.len() > 160
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_graphic() || byte == b' ')
-        {
-            bounded_quote(name).into()
-        } else {
-            std::borrow::Cow::Borrowed(name)
-        };
-        lines.push(format!("  {name}: {detail}"));
+fn mount_entries(inputs: &Inputs) -> Vec<mounts::Entry<'_>> {
+    let mut entries: Vec<_> = inputs
+        .iter()
+        .filter_map(|(name, item)| {
+            Some(mounts::Entry {
+                position: mounts::Position::named(name)?,
+                digest: &item.digest,
+                described: item
+                    .literal
+                    .as_deref()
+                    .and_then(mounts::Described::recorded),
+            })
+        })
+        .collect();
+    entries.sort_unstable_by_key(|entry| entry.position);
+    entries
+}
+
+/// Order `runArgs[2]` before `runArgs[10]`: an index compares as a number.
+fn natural_order(name: &str) -> (&str, Option<usize>) {
+    name.strip_suffix(']')
+        .and_then(|name| name.rsplit_once('['))
+        .and_then(|(setting, index)| Some((setting, Some(index.parse().ok()?))))
+        .unwrap_or((name, None))
+}
+
+fn change_line(name: &str, detail: &str) -> String {
+    let name = if name.len() > 160
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+    {
+        bounded_quote(name).into()
     } else {
-        *remaining += 1;
-    }
+        std::borrow::Cow::Borrowed(name)
+    };
+    format!("  {name}: {detail}")
 }
 
 #[cfg(test)]
@@ -343,19 +414,171 @@ mod tests {
 
     #[test]
     fn unusual_setting_names_cannot_emit_terminal_controls() {
-        let mut lines = Vec::new();
-        let mut remaining = 0;
-        push_change(
-            &mut lines,
-            &mut remaining,
-            "containerEnv.FIXTURE\u{1b}\u{202e}",
-            "changed",
+        let line = change_line("containerEnv.FIXTURE\u{1b}\u{202e}", "changed");
+        assert!(line.contains("changed"));
+        assert!(!line.contains(['\u{1b}', '\u{202e}']));
+    }
+
+    fn item(value: &str, literal: Option<&str>) -> Item {
+        Item {
+            digest: value.into(),
+            literal: literal.map(str::to_owned),
+        }
+    }
+
+    /// The first mount is the workspace mount, as in the fingerprint.
+    fn mount_inputs<S: Serialize>(mounts: &[S], described: bool) -> Inputs {
+        let mut recorder = Recorder::default();
+        let _ = recorder.indexed(&serde_json::json!(mounts), |index, mount| {
+            let name = mounts::Position::resolved(index).to_string();
+            let literal = mount
+                .as_str()
+                .filter(|_| described)
+                .and_then(mounts::Described::parse)
+                .and_then(|mount| mount.record());
+            (name, literal)
+        });
+        recorder.inputs
+    }
+
+    fn numbered(count: usize) -> Vec<String> {
+        (0..count)
+            .map(|index| format!("type=volume,source=data-{index},target=/data/{index}"))
+            .collect()
+    }
+
+    #[test]
+    fn indexed_settings_sort_by_number() {
+        let before: Inputs = (0..12)
+            .map(|index| (format!("runArgs[{index}]"), item("old", None)))
+            .collect();
+        let after: Inputs = (0..12)
+            .map(|index| (format!("runArgs[{index}]"), item("new", None)))
+            .collect();
+        let lines = diff(&before, &after);
+        let expected: Vec<_> = (0..12)
+            .map(|index| format!("  runArgs[{index}]: changed"))
+            .collect();
+        assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn one_inserted_mount_cannot_hide_other_changes() {
+        let workspace = "type=bind,source=/src,target=/workspace".to_owned();
+        let mut old = vec![workspace.clone()];
+        old.extend(numbered(14));
+        let mut new = vec![
+            workspace,
+            "type=volume,source=probe,target=/workspaces/probe".to_owned(),
+        ];
+        new.extend(numbered(14));
+        // Records from 0.8.2 hold digests only; newer ones describe mounts.
+        for described in [false, true] {
+            let mut before = mount_inputs(&old, described);
+            let mut after = mount_inputs(&new, true);
+            before.insert("containerEnv.FIXTURE".into(), item("old", None));
+            after.insert("containerEnv.FIXTURE".into(), item("new", None));
+            before.insert("runArgs[0]".into(), item("old", Some("--pids-limit=4096")));
+            after.insert("runArgs[0]".into(), item("new", Some("--pids-limit=4097")));
+            assert_eq!(
+                diff(&before, &after),
+                [
+                    "  containerEnv.FIXTURE: changed",
+                    "  mounts: + volume probe -> /workspaces/probe",
+                    "  runArgs[0]: --pids-limit=4096 -> --pids-limit=4097",
+                ],
+                "described: {described}"
+            );
+        }
+    }
+
+    #[test]
+    fn truncates_after_grouping() {
+        let before: Inputs = (0..20)
+            .map(|index| {
+                (
+                    format!("containerEnv.FIXTURE_{index:02}"),
+                    item("old", None),
+                )
+            })
+            .collect();
+        let mut after = mount_inputs(
+            &[
+                "type=bind,source=/src,target=/workspace",
+                "type=tmpfs,target=/scratch",
+            ],
+            true,
         );
-        assert!(lines.iter().any(|line| line.contains("changed")));
+        after.extend(before.keys().map(|name| (name.clone(), item("new", None))));
+        let mut before = before;
+        before.extend(mount_inputs(
+            &["type=bind,source=/src,target=/workspace"],
+            true,
+        ));
+        let lines = diff(&before, &after);
+        assert_eq!(lines.len(), MAX_REPORTED_CHANGES + 1);
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("  and 9 more changes")
+        );
+        // One line over the limit is one more change, not "1 more changes".
+        let over: Vec<_> = before.keys().take(MAX_REPORTED_CHANGES + 1).collect();
+        let (mut old, mut new) = (Inputs::new(), Inputs::new());
+        for name in over {
+            old.insert(name.clone(), item("old", None));
+            new.insert(name.clone(), item("new", None));
+        }
+        assert_eq!(
+            diff(&old, &new).last().map(String::as_str),
+            Some("  and 1 more change")
+        );
+    }
+
+    #[test]
+    fn oversized_records_drop_mount_descriptions_first() -> Result<()> {
+        let mounts: Vec<String> = (0..40)
+            .map(|index| {
+                format!(
+                    "type=bind,source=/{}/{index},target=/data/{index}",
+                    "long".repeat(60)
+                )
+            })
+            .collect();
+        let full = mount_inputs(&mounts, true);
+        assert!(serde_json::to_vec(&full)?.len() > PLAINTEXT_LIMIT);
+        let kept = bounded(mount_inputs(&mounts, true))?;
+        assert_eq!(kept.len(), full.len());
+        assert!(kept.values().all(|item| item.literal.is_none()));
+        let record = encrypt(&[42; 32], "v1:first", &kept)?;
+        assert!(record.len() <= CREATION_DETAILS_LIMIT);
+        // Digests still match the current configuration.
+        assert_eq!(
+            diff(&decrypt(&[42; 32], "v1:first", &record)?, &full),
+            Vec::<String>::new()
+        );
+
+        let small = mount_inputs(&["type=bind,source=/src,target=/workspace"], true);
+        assert!(bounded(small)?.values().all(|item| item.literal.is_some()));
+        Ok(())
+    }
+
+    #[test]
+    fn the_plaintext_limit_fills_the_label_exactly() -> Result<()> {
+        let inputs = |padding: usize| -> Inputs {
+            Inputs::from([("image".into(), item(&"x".repeat(padding), None))])
+        };
+        let overhead = serde_json::to_vec(&inputs(0))?.len();
+        let record = encrypt(&[42; 32], "v1:first", &inputs(PLAINTEXT_LIMIT - overhead))?;
+        assert!(record.len() <= CREATION_DETAILS_LIMIT);
+        assert!(record.len() + 4 > CREATION_DETAILS_LIMIT);
         assert!(
-            !lines
-                .iter()
-                .any(|line| line.contains(['\u{1b}', '\u{202e}']))
+            encrypt(
+                &[42; 32],
+                "v1:first",
+                &inputs(PLAINTEXT_LIMIT - overhead + 3)
+            )
+            .is_err()
         );
+        Ok(())
     }
 }

@@ -4,6 +4,15 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
+## Unreleased
+
+### Fixed
+- Explain mount drift by container target instead of position. `up` reports
+  each added, removed, or changed mount once with its type, source, target,
+  and options, orders indexed settings by number, and limits the list after
+  grouping. Containers recorded by 0.8.2 resume and are explained from their
+  mount digests.
+
 ## [0.8.2] - 2026-12-18
 
 ### Fixed

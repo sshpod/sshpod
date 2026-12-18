@@ -1657,6 +1657,44 @@ only for container environment and build arguments. Literal numeric runtime
 options can include the old and new values. Session-only settings such as
 `remoteEnv` stay outside the creation fingerprint.
 
+Mounts are matched by their container target, which is unique within a
+container, not by their position in `mounts`. Each mount that differs is
+listed once, by what it is:
+
+```text
+Changed creation settings:
+  mounts: + volume worktrees -> /workspaces/worktrees
+  mounts: - bind /srv/cache -> /cache (readonly)
+  mounts: /home/dev/.config: source dev-config -> shared-config
+  runArgs[0]: --pids-limit=4096 -> --pids-limit=4097
+```
+
+`+` is an added mount, `-` a removed one, and a target followed by a colon is a
+mount whose type, source, target spelling, or options changed. The same mounts
+in another order are reported as `mounts: order changed`. Volume names, targets,
+types, and bind-mount source paths are printed: a bind source is a path on the
+provider that `podman inspect` and the project's own configuration already
+show, and it is what tells two bind mounts apart. An option value is printed
+only when it is one of the fixed words or numbers its key defines, such as
+`readonly=true`, `bind-propagation=rslave`, or `tmpfs-size=64m`; any other value
+shows as `<redacted>` after the option name, and a field whose name Podman does
+not define shows as `<redacted>` alone, because the explanation is printed
+before Podman validates the mount. A string mount in which a variable supplies
+a comma or a field name is not described at all and is reported by its
+position, such as `mounts: + mounts[3] (its fields are ambiguous)`. Targets are compared as Podman cleans them,
+so `/cache/` and `/x/../cache` are one target. Indexed settings are ordered by
+number, and at most twelve lines are listed, counted after mounts are matched.
+The number in `runArgs[N]` counts the runtime options recorded for this
+explanation, in order, not every element of `runArgs`.
+
+Containers created by sshpod 0.8.2 recorded only the position and a digest of
+each mount. They resume as before. An added mount is still described in
+full. A different mount at the same position is reported by that position and
+what it holds now, such as `mounts: mounts[1] changed; now volume other ->
+/home/dev`, because the record cannot show what was there before. A removed one
+is named by its earlier position, such as `mounts: - earlier mounts[3]`. A
+rebuild records the full description.
+
 The details are encrypted and authenticated with a key kept in the client's private
 configuration directory. A container with only a fingerprint, or a client
 without the key, reports that details are unavailable. Restore the creation

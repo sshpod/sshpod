@@ -94,7 +94,7 @@ fn reports_creation_changes_and_redacts_values_on_both_transports() -> Result<()
         let error = String::from_utf8(output.stderr)?;
         for expected in [
             "runArgs[0]: --pids-limit=4096 -> --pids-limit=4097",
-            "mounts[0]: added",
+            "mounts: + volume worktrees -> /workspace/worktrees",
             "containerEnv.ENV_INPUT: changed",
             "build.args.BUILD_INPUT: changed",
             "The existing container has been preserved",
@@ -142,5 +142,282 @@ fn reports_creation_changes_and_redacts_values_on_both_transports() -> Result<()
             "{error}"
         );
     }
+    Ok(())
+}
+
+const PROBE: &str = "type=volume,source=probe,target=/workspaces/probe";
+
+/// Three mounts of different kinds, then enough volumes that a positional
+/// comparison of an insertion would overflow the report.
+fn base_mounts() -> Vec<serde_json::Value> {
+    let mut mounts = vec![
+        json!("type=volume,source=cache,target=/cache"),
+        json!({"type": "volume", "source": "home", "target": "/home/dev"}),
+        json!("type=bind,source=/opt/tools,target=/tools,readonly"),
+    ];
+    mounts.extend((0..11).map(|index| {
+        json!(format!(
+            "type=volume,source=data-{index},target=/data/{index}"
+        ))
+    }));
+    mounts
+}
+
+fn write_mounts(
+    fixture: &Fixture,
+    mounts: &[serde_json::Value],
+    pids: u32,
+    environment: &str,
+) -> Result<()> {
+    let document = json!({
+        "image": "base",
+        "workspaceFolder": "/workspace",
+        "workspaceMount": "type=bind,source=/src,target=/workspace",
+        "runArgs": [format!("--pids-limit={pids}")],
+        "mounts": mounts,
+        "containerEnv": {"ENV_INPUT": environment}
+    });
+    fs::write(
+        fixture.0.join("project/.devcontainer.json"),
+        serde_json::to_vec(&document)?,
+    )?;
+    Ok(())
+}
+
+fn mount_fixture() -> Result<Fixture> {
+    let fixture = namespace_fixture(serde_json::Value::Null)?;
+    script(
+        &fixture.0.join("custom podman"),
+        include_str!("../../fixtures/podman-rebuild.sh"),
+    )?;
+    Ok(fixture)
+}
+
+/// The settings `up` lists when it refuses the existing container.
+fn reported_changes(fixture: &Fixture) -> Result<Vec<String>> {
+    let output = run(fixture, "local", "up")?;
+    ensure!(
+        !output.status.success(),
+        "up accepted a changed configuration"
+    );
+    let error = String::from_utf8(output.stderr)?;
+    let (_, changes) = error
+        .split_once("Changed creation settings:\n")
+        .with_context(|| format!("no creation settings in {error}"))?;
+    Ok(changes
+        .lines()
+        .take_while(|line| line.starts_with("  "))
+        .map(|line| line.trim().to_owned())
+        .collect())
+}
+
+#[test]
+fn reports_each_mount_change_once_by_target() -> Result<()> {
+    let fixture = mount_fixture()?;
+    let base = base_mounts();
+    write_mounts(&fixture, &base, 4096, INITIAL)?;
+    must_succeed(&run(&fixture, "local", "up")?)?;
+
+    let with = |index: usize, mount: serde_json::Value| {
+        let mut mounts = base.clone();
+        mounts.insert(index, mount);
+        mounts
+    };
+    let replaced = |index: usize, mount: serde_json::Value| {
+        let mut mounts = base.clone();
+        if let Some(slot) = mounts.get_mut(index) {
+            *slot = mount;
+        }
+        mounts
+    };
+    let mut without_home = base.clone();
+    without_home.remove(1);
+    let mut reordered = base.clone();
+    reordered.swap(0, 2);
+    for (case, mounts, expected) in [
+        (
+            "appended",
+            with(base.len(), json!(PROBE)),
+            "mounts: + volume probe -> /workspaces/probe",
+        ),
+        (
+            "inserted",
+            with(0, json!(PROBE)),
+            "mounts: + volume probe -> /workspaces/probe",
+        ),
+        (
+            "removed",
+            without_home,
+            "mounts: - volume home -> /home/dev",
+        ),
+        (
+            "changed source",
+            replaced(
+                1,
+                json!({"type": "volume", "source": "other", "target": "/home/dev"}),
+            ),
+            "mounts: /home/dev: source home -> other",
+        ),
+        (
+            "changed options",
+            replaced(2, json!("type=bind,source=/opt/tools,target=/tools")),
+            "mounts: /tools: options readonly -> none",
+        ),
+        ("reordered", reordered, "mounts: order changed"),
+    ] {
+        write_mounts(&fixture, &mounts, 4096, INITIAL)?;
+        assert_eq!(reported_changes(&fixture)?, [expected], "{case}");
+    }
+
+    // The object and the string syntax of one mount are the same setting.
+    write_mounts(
+        &fixture,
+        &replaced(1, json!("type=volume,source=home,target=/home/dev")),
+        4096,
+        INITIAL,
+    )?;
+    must_succeed(&run(&fixture, "local", "up")?)?;
+
+    // One inserted mount leaves room for every other change.
+    write_mounts(&fixture, &with(0, json!(PROBE)), 4097, UPDATED)?;
+    assert_eq!(
+        reported_changes(&fixture)?,
+        [
+            "containerEnv.ENV_INPUT: changed",
+            "mounts: + volume probe -> /workspaces/probe",
+            "runArgs[0]: --pids-limit=4096 -> --pids-limit=4097",
+        ]
+    );
+    assert_eq!(fs::read_to_string(fixture.0.join("sequence"))?.trim(), "1");
+    Ok(())
+}
+
+/// What sshpod 0.8.2 recorded for `base_mounts` under `DUMMY_KEY`: the
+/// container's fingerprint, then its creation details (positions and digests
+/// only). Captured from the 0.8.2 sources with this fixture's configuration.
+const RECORDED_BY_0_8_2: &str = include_str!("../../fixtures/drift-record-0.8.2.txt");
+/// Not a secret: the fixture record above is encrypted with it.
+const DUMMY_KEY: &str = "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a";
+
+#[test]
+fn explains_changes_for_containers_recorded_by_0_8_2() -> Result<()> {
+    let fixture = mount_fixture()?;
+    let key = fixture.0.join("sshpod/creation-details-key");
+    fs::write(&key, DUMMY_KEY)?;
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
+    let base = base_mounts();
+    write_mounts(&fixture, &base, 4096, INITIAL)?;
+    must_succeed(&run(&fixture, "local", "up")?)?;
+
+    // Give the container the labels 0.8.2 wrote for this configuration.
+    let (fingerprint, record) = RECORDED_BY_0_8_2
+        .trim_end()
+        .split_once('\n')
+        .context("fixture has a fingerprint and a record")?;
+    let container = fixture.0.join(format!("containers/{:064x}", 1));
+    let current = fs::read_to_string(container.join("fingerprint"))?;
+    // The fingerprint format did not change, so the 0.8.2 record authenticates
+    // against this container and the container still resumes.
+    assert_eq!(current, fingerprint);
+    fs::write(container.join("creation-details"), record)?;
+    must_succeed(&run(&fixture, "local", "up")?)?;
+
+    let mut appended = base.clone();
+    appended.push(json!(PROBE));
+    let mut inserted = base.clone();
+    inserted.insert(0, json!(PROBE));
+    let mut removed = base.clone();
+    removed.remove(1);
+    let mut changed = base.clone();
+    if let Some(slot) = changed.get_mut(1) {
+        *slot = json!({"type": "volume", "source": "other", "target": "/home/dev"});
+    }
+    let mut reordered = base.clone();
+    reordered.swap(0, 2);
+    for (case, mounts, expected) in [
+        (
+            "appended",
+            appended,
+            "mounts: + volume probe -> /workspaces/probe",
+        ),
+        (
+            "inserted",
+            inserted.clone(),
+            "mounts: + volume probe -> /workspaces/probe",
+        ),
+        (
+            "removed",
+            removed,
+            "mounts: - earlier mounts[1] (not described in this container's record)",
+        ),
+        (
+            "changed source",
+            changed,
+            "mounts: mounts[1] changed; now volume other -> /home/dev (its earlier value was not recorded)",
+        ),
+        ("reordered", reordered, "mounts: order changed"),
+    ] {
+        write_mounts(&fixture, &mounts, 4096, INITIAL)?;
+        assert_eq!(reported_changes(&fixture)?, [expected], "{case}");
+    }
+    write_mounts(&fixture, &inserted, 4097, UPDATED)?;
+    assert_eq!(
+        reported_changes(&fixture)?,
+        [
+            "containerEnv.ENV_INPUT: changed",
+            "mounts: + volume probe -> /workspaces/probe",
+            "runArgs[0]: --pids-limit=4096 -> --pids-limit=4097",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_mount_field_brought_in_by_a_variable_is_not_repeated() -> Result<()> {
+    let fixture = mount_fixture()?;
+    let mut mounts = base_mounts();
+    // The variable is expanded before the mount is split into fields, so its
+    // value can hold a separator and a source of its own.
+    mounts.push(json!(
+        "type=tmpfs,target=/expanded,tmpfs-mode=${localEnv:FIXTURE_MODE}"
+    ));
+    write_mounts(&fixture, &mounts, 4096, INITIAL)?;
+    let up = |mode: Option<&str>| -> Result<Output> {
+        let mut command = fixture.command("local");
+        command.args([
+            "up",
+            "demo",
+            "--provider",
+            "local",
+            "--allow",
+            "raw-run-args",
+        ]);
+        match mode {
+            Some(mode) => command.env("FIXTURE_MODE", mode),
+            None => command.env_remove("FIXTURE_MODE"),
+        };
+        Ok(command.output()?)
+    };
+    let smuggled = "1777,source=fixture-marker";
+    must_succeed(&up(Some(smuggled))?)?;
+    must_succeed(&up(Some(smuggled))?)?;
+
+    // Neither the changed mount nor the record of the earlier one repeats it.
+    for mode in [Some("0755,source=fixture-other-marker"), None] {
+        let output = up(mode)?;
+        assert!(!output.status.success());
+        let error = String::from_utf8(output.stderr)?;
+        assert!(error.contains("Changed creation settings:"), "{error}");
+        assert!(error.contains("mounts[14]"), "{error}");
+        assert!(!error.contains("marker"), "{error}");
+    }
+    mounts.pop();
+    write_mounts(&fixture, &mounts, 4096, INITIAL)?;
+    let error = String::from_utf8(up(None)?.stderr)?;
+    assert!(
+        error.contains("mounts: - earlier mounts[14] (not described in this container's record)"),
+        "{error}"
+    );
+    assert!(!error.contains("marker"), "{error}");
     Ok(())
 }
