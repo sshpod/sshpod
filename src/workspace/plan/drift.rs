@@ -237,10 +237,6 @@ fn encrypt(key: &[u8; 32], fingerprint: &str, inputs: &Inputs) -> Result<String>
     let mut nonce = [0; NONCE_LEN];
     File::open("/dev/urandom")?.read_exact(&mut nonce)?;
     let json = serde_json::to_vec(inputs)?;
-    ensure!(
-        json.len() <= CREATION_DETAILS_LIMIT,
-        "creation details are too large"
-    );
     let encrypted = XChaCha20Poly1305::new(key.into())
         .encrypt(
             &nonce.into(),
