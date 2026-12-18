@@ -23,8 +23,8 @@ pub(super) fn directive(line: &str) -> (&str, &str) {
 
 pub(in super::super) struct Entry<'a> {
     source: &'a str,
-    pub(in super::super) workspace: &'a str,
-    pub(in super::super) provider: &'a str,
+    workspace: &'a str,
+    provider: &'a str,
     pub(in super::super) executable: String,
     executable_span: Range<usize>,
     pub(in super::super) transport: Transport,
