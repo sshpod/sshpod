@@ -21,7 +21,8 @@ may be combined or rewritten as the prototype evolves.
   Use a dedicated named volume for worktrees that need to survive a rebuild.
 - Add `provider show` with SSH settings, workspace state, JSON, and optional
   readiness checks. Probe Podman availability once per provider when listing
-  workspace state. Include `ssh_args` in the provider list JSON.
+  workspace state, and report the cause when the SSH settings probe fails to
+  start. Include `ssh_args` in the provider list JSON.
 
 ## [0.7.0] - 2026-12-16
 

@@ -185,3 +185,31 @@ fn provider_show_json_handles_a_non_utf8_config_path() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn provider_show_keeps_the_cause_when_ssh_cannot_start() -> Result<()> {
+    let f = Fixture::new()?;
+    script(
+        &f.0.join("ssh"),
+        &format!("#!{}\n", f.0.join("missing-interpreter").display()),
+    )?;
+    let output = f
+        .command("remote")
+        .env("PATH", &f.0)
+        .args(["provider", "show", "remote", "--output", "json"])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report.get("effective"), Some(&Value::Null));
+    let error = report
+        .get("effective_error")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(error.contains("start read SSH client configuration"));
+    assert!(error.contains("os error 2"));
+    Ok(())
+}

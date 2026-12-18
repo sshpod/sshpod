@@ -55,7 +55,7 @@ pub fn execute(name: &str, json_output: bool, check: bool) -> Result<()> {
         .map(|args| format!("ssh {}", shell_words(&args)));
     let (effective, effective_error) = match executor.effective_ssh() {
         Ok(fields) => (fields, None),
-        Err(error) => (None, Some(error.to_string())),
+        Err(error) => (None, Some(format!("{error:#}"))),
     };
     let targets = workspace::list_configured(&config, Some(name));
     let workspaces = targets
