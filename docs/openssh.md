@@ -83,8 +83,9 @@ The launcher uses the workspace's resolved `HOME`, `XDG_STATE_HOME`, and `PATH` 
 start the server, so an existing host-key volume remains in use. The encoded
 environment is bounded to 120 KiB. Quote or backslash escapes require the
 OpenSSH 8.7+ parser. Because OpenSSH splits configuration files at literal
-newlines, stdio rejects multiline assignments before launching the server.
-Use the embedded transport for multiline non-sensitive values and workspace
+newlines, stdio skips multiline assignments and warns with each variable's
+name. `check` and `up` also warn when they find literal or resolved multiline
+values. Use the embedded transport for multiline non-sensitive values and workspace
 secret files for sensitive data.
 
 ```sh

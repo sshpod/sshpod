@@ -12,7 +12,9 @@ use super::{
     runtime_policy::{RuntimeRequest, classify},
 };
 use crate::config::{AllowList, InvalidSubdir, WorkspaceSubdir};
-use crate::devcontainer::{ContainerSource, Diagnostic, HostRequirements, RuntimeOptions, WaitFor};
+use crate::devcontainer::{
+    ContainerSource, Diagnostic, HostRequirements, RuntimeOptions, Variables, WaitFor,
+};
 pub(crate) use features::FeatureReport;
 
 pub(crate) struct Compatibility {
@@ -107,7 +109,7 @@ pub(crate) fn check_compatibility(root: &Path, selected: Option<&str>) -> Result
         config_path: project.config_path().to_owned(),
         unsupported,
         provider_checks,
-        diagnostics: config.diagnostics.clone(),
+        diagnostics: diagnostics(&project)?,
         needs_compose: matches!(config.source, ContainerSource::Compose(_)),
         mapping_notice: (matches!(config.source, ContainerSource::Compose(_))
             && config.environment.update_remote_user_uid != Some(false))
@@ -130,6 +132,26 @@ pub(crate) fn check_compatibility(root: &Path, selected: Option<&str>) -> Result
         approval,
         features,
     })
+}
+
+fn diagnostics(project: &super::Project) -> Result<Vec<Diagnostic>> {
+    let config = project.config();
+    let diagnostics = config
+        .diagnostics
+        .iter()
+        .cloned()
+        .chain(super::ssh_environment::multiline_diagnostics(
+            &config.environment.remote,
+            &Variables {
+                source: project.root()?,
+                folder: "/workspace",
+                workspace: "check",
+                provider: "local",
+            },
+            |key| Ok(std::env::var(key).ok()),
+        ))
+        .collect();
+    Ok(diagnostics)
 }
 
 /// The project's requests and those its local Features declare.

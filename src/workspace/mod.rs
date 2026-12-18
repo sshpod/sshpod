@@ -453,6 +453,36 @@ fn start_target(
     })
 }
 
+fn warn_multiline_remote_environment(
+    executor: &Executor,
+    project: &Project,
+    workspace: &str,
+) -> Result<()> {
+    let source = project.root()?;
+    let variables = crate::devcontainer::Variables {
+        source,
+        folder: project
+            .config()
+            .workspace
+            .folder
+            .as_deref()
+            .unwrap_or("/workspace"),
+        workspace,
+        provider: executor.provider_name(),
+    };
+    for diagnostic in ssh_environment::multiline_diagnostics(
+        &project.config().environment.remote,
+        &variables,
+        |key| executor.environment(key),
+    ) {
+        crate::progress::emit(
+            crate::progress::Level::Warn,
+            format_args!("{}: {}", diagnostic.path, diagnostic.message),
+        );
+    }
+    Ok(())
+}
+
 fn start_project(
     checkpoint: &mut startup::Checkpoint<'_>,
     executor: &Executor,
@@ -486,6 +516,9 @@ fn start_project(
         workspace_name,
         selection::Prompt::Terminal,
     )?;
+    if matches!(request, StartRequest::Up { .. }) {
+        warn_multiline_remote_environment(executor, &project, workspace_name)?;
+    }
     // A new binding learns where its subdirectory leads here; later reads
     // must find the same directory.
     if let Some(physical) = project.physical_subdir() {

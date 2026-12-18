@@ -154,16 +154,38 @@ printf '%s\0' "$@"
 }
 
 #[test]
-fn stdio_rejects_multiline_environment_before_launching_a_process_with_it() -> Result<()> {
+fn stdio_skips_multiline_environment_and_preflight_names_it() -> Result<()> {
     let f = fixture()?;
     fs::write(
         f.0.join("project/.devcontainer.json"),
-        r#"{"image":"alpine","workspaceFolder":"/work tree","remoteUser":"developer","remoteEnv":{"SSHPOD_TEST_PRIVATE":"first\nlast","OTHER":"synthetic"}}"#,
+        r#"{"image":"alpine","workspaceFolder":"/work tree","remoteUser":"developer","remoteEnv":{"SSHPOD_TEST_PRIVATE":"first\nlast","INDIRECT":"${localEnv:FIXTURE_LINES}","OTHER":"synthetic"}}"#,
     )?;
-    let output = command(&f, "local", "ssh-proxy").output()?;
-    assert!(!output.status.success());
-    assert!(String::from_utf8(output.stderr)?.contains("multiline remoteEnv"));
-    assert!(!f.0.join("relay-executions").exists());
+    let state = f.0.join(".local/state/sshpod-sshd");
+    fs::create_dir_all(&state)?;
+    fs::write(state.join("ssh_host_ed25519_key"), "fixture key")?;
+    script(&f.0.join("sshd"), "#!/bin/sh\ncat \"$3\"\n")?;
+    let output = command(&f, "local", "ssh-proxy")
+        .env("FIXTURE_LINES", "first\nlast")
+        .output()?;
+    let stderr = String::from_utf8(output.stderr.clone())?;
+    let stdout = String::from_utf8(succeeded(output)?)?;
+    assert!(stdout.contains("OTHER=synthetic") && !stdout.contains("SSHPOD_TEST_PRIVATE"));
+    let check = f
+        .command("local")
+        .current_dir(f.0.join("project"))
+        .env("FIXTURE_LINES", "first\nlast")
+        .args(["check", "--config", ".devcontainer.json"])
+        .output()?;
+    for output in [stderr, String::from_utf8(succeeded(check)?)?] {
+        assert!(
+            output.contains("SSHPOD_TEST_PRIVATE") && output.contains("INDIRECT"),
+            "{output}"
+        );
+        assert!(
+            !output.contains("first") && !output.contains("last"),
+            "{output}"
+        );
+    }
     Ok(())
 }
 
@@ -623,5 +645,31 @@ case "$1 $2" in"#,
     assert!(String::from_utf8(succeeded(verify()?)?)?.contains("received SSH banner"));
     assert_eq!(fs::metadata(&state)?.mode() & 0o777, 0o755);
     assert_eq!(fs::read_to_string(key)?, "fixture key");
+    Ok(())
+}
+
+#[test]
+fn up_warns_about_multiline_remote_env_without_showing_values() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.0.join("project/.devcontainer.json"),
+        r#"{"image":"alpine","userEnvProbe":"none","remoteEnv":{"UF":"${localEnv:FIXTURE_LINES}"}}"#,
+    )?;
+    script(
+        &f.0.join("custom podman"),
+        include_str!("../../fixtures/podman-rebuild.sh"),
+    )?;
+    let output = f
+        .command("local")
+        .env("FIXTURE_LINES", "hidden-first\nhidden-last")
+        .args(["up", "demo", "--provider", "local"])
+        .output()?;
+    let stderr = String::from_utf8(output.stderr.clone())?;
+    succeeded(output)?;
+    assert!(
+        stderr.contains("remoteEnv.\"UF\"") && stderr.contains("line break"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("hidden-first") && !stderr.contains("hidden-last"));
     Ok(())
 }
