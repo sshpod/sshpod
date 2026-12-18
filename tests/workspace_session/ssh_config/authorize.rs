@@ -593,7 +593,7 @@ fn reports_authorized_keys_without_key_material_even_when_the_entry_is_kept() ->
     assert_eq!(
         stdout,
         format!(
-            "{from_agent}Kept OpenSSH host \"demo.local.sshpod\" to {}\n",
+            "{from_agent}Kept OpenSSH host \"demo.local.sshpod\" in {}\n",
             file.display()
         )
     );

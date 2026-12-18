@@ -208,9 +208,10 @@ pub(super) fn write(
         )?;
     }
     let report = if changed { "Wrote" } else { "Kept" };
+    let place = if changed { "to" } else { "in" };
     writeln!(
         out,
-        "{report} OpenSSH host {alias:?} to {}",
+        "{report} OpenSSH host {alias:?} {place} {}",
         target_file.path().display()
     )?;
     for change in option_updates {
