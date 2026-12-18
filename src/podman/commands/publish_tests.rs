@@ -21,6 +21,7 @@ fn spec(published_ports: &[PublishedPort], network_mode: Option<NetworkMode>) ->
         image_defaults: None,
         mapping: &crate::identity::Mapping::Disabled,
         fingerprint: "v1:test",
+        creation_details: None,
         rebuild_token: None,
         subdir_identity: None,
         features: None,

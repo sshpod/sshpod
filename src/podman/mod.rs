@@ -126,6 +126,8 @@ fn version_output(output: Output) -> Result<String> {
     Ok(version.to_owned())
 }
 
+pub(crate) use inspect::CREATION_DETAILS_LIMIT;
+
 #[cfg(test)]
 mod tests {
     use super::version_with;

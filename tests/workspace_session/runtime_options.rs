@@ -13,6 +13,8 @@ mod app_port;
 mod approval;
 #[path = "runtime_options/capabilities.rs"]
 mod capabilities;
+#[path = "runtime_options/drift.rs"]
+mod drift;
 #[path = "runtime_options/features.rs"]
 mod features;
 #[path = "runtime_options/init.rs"]

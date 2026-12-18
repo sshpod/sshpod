@@ -82,6 +82,7 @@ pub(crate) struct ContainerSpec<'a> {
     pub(crate) image_defaults: Option<&'a crate::devcontainer::image_metadata::DefaultsRecord>,
     pub(crate) mapping: &'a crate::identity::Mapping,
     pub(crate) fingerprint: &'a str,
+    pub(crate) creation_details: Option<&'a str>,
     pub(crate) subdir_identity: Option<&'a str>,
     pub(crate) rebuild_token: Option<&'a str>,
     pub(crate) folder: &'a str,
@@ -457,6 +458,15 @@ fn labels(spec: &ContainerSpec<'_>) -> Vec<String> {
                 .join(",")
         ),
     ];
+    // Clear any claim inherited from the base image even when details
+    // were unavailable at creation.
+    args.extend([
+        "--label".into(),
+        format!(
+            "sshpod.creation-details={}",
+            spec.creation_details.unwrap_or_default()
+        ),
+    ]);
     if let Some(identity) = spec.subdir_identity {
         args.extend([
             "--label".into(),

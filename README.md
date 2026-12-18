@@ -1644,10 +1644,19 @@ observations never enter the fingerprint. Feature settings, the lockfile and loc
 Feature contents also participate in the fingerprint. The runtime settings
 Features request derive from these inputs and are not compared separately, so
 an unchanged `up` performs no Feature build, and containers created before
-Feature runtime settings were applied resume without a rebuild. A mismatch stops `up` and preserves
-the current container. Restore the creation settings to resume, or run
-`sshpod rebuild myproject --provider sandbox` to apply the changes. Older
-managed containers can still be resumed with a warning that their compatibility could not be verified.
+Feature runtime settings were applied resume without a rebuild. A mismatch stops
+`up` and preserves the current container. For standalone containers created with
+drift details, the error lists the changed creation settings. It shows names
+only for container environment and build arguments. Literal numeric runtime
+options can include the old and new values. Session-only settings such as
+`remoteEnv` stay outside the creation fingerprint.
+
+The details are encrypted and authenticated with a key kept in the client's private
+configuration directory. A container with only a fingerprint, or a client
+without the key, reports that details are unavailable. Restore the creation
+settings to resume, or run `sshpod rebuild myproject --provider sandbox` to
+apply the changes. Older managed containers can still be resumed with a
+warning that their compatibility could not be verified.
 Host mode appends canonical `network_mode: "host"` after capability additions;
 absence omits the field and preserves existing v1 fingerprints. Both accepted
 network spellings have the same identity. Adding or removing host mode requires

@@ -5,9 +5,10 @@
 use std::{
     env,
     ffi::OsStr,
+    fmt::Write as _,
     fs,
-    io::Write,
-    os::unix::fs::OpenOptionsExt,
+    io::{Read, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -64,6 +65,30 @@ impl Store {
         })?;
         set_private_directory_permissions(parent, new)?;
         Ok(parent)
+    }
+
+    /// Private encryption key for the creation diagnostics attached to containers.
+    /// Resume only reads it. Serialize first use so concurrent creates agree.
+    pub(crate) fn creation_key(&self, create: bool) -> Result<Option<[u8; 32]>> {
+        let path = self.path.with_file_name("creation-details-key");
+        if !create {
+            return read_creation_key(&path);
+        }
+        if let Some(key) = read_creation_key(&path)? {
+            return Ok(Some(key));
+        }
+        let _lock = lock::configuration(self.directory()?)?;
+        if let Some(key) = read_creation_key(&path)? {
+            return Ok(Some(key));
+        }
+        let mut key = [0; 32];
+        fs::File::open("/dev/urandom")?.read_exact(&mut key)?;
+        let mut contents = String::with_capacity(64);
+        for byte in key {
+            write!(contents, "{byte:02x}")?;
+        }
+        write_private(&path, &contents)?;
+        Ok(Some(key))
     }
 
     /// Exclude every other operation on one workspace target; fails fast.
@@ -281,6 +306,33 @@ impl Config {
         save_receipts(&receipts, &update.before, &update.after)
             .map_err(|error| ReceiptCleanupError(error).into())
     }
+}
+
+fn read_creation_key(path: &Path) -> Result<Option<[u8; 32]>> {
+    use rustix::fs::{Mode, OFlags, open};
+
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW;
+    let file = match open(path, flags, Mode::empty()).map_err(std::io::Error::from) {
+        Ok(fd) => fs::File::from(fd),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).context("open private creation details key"),
+    };
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file()
+            && !Mode::from_raw_mode(metadata.permissions().mode())
+                .intersects(Mode::RWXG | Mode::RWXO),
+        "creation details key must be a private regular file"
+    );
+    let mut contents = Vec::new();
+    file.take(65).read_to_end(&mut contents)?;
+    ensure!(contents.len() == 64, "invalid creation details key length");
+    let mut key = [0; 32];
+    for (byte, hex) in key.iter_mut().zip(contents.as_chunks::<2>().0) {
+        *byte = u8::from_str_radix(std::str::from_utf8(hex)?, 16)
+            .map_err(|_| anyhow::anyhow!("invalid creation details key"))?;
+    }
+    Ok(Some(key))
 }
 
 /// Replace the configuration file. A failure once the new file is in place

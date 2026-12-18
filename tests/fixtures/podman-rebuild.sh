@@ -119,6 +119,12 @@ case "$1" in
                 fingerprint=
                 [ ! -f "$container/fingerprint" ] ||
                     fingerprint=$(printf '"sshpod.fingerprint":"%s",' "$(cat "$container/fingerprint")")
+                case "$4" in *'"sshpod.creation-details"'*)
+                    if [ -s "$container/creation-details" ]; then
+                        detail=$(sed 's/\\/\\\\/g;s/"/\\"/g' "$container/creation-details")
+                        fingerprint=$fingerprint$(printf '"sshpod.creation-details":"%s",' "$detail")
+                    fi ;;
+                esac
                 identity=
                 [ ! -f "$container/subdir-identity" ] ||
                     identity=$(printf '"sshpod.subdir-identity":"%s",' "$(sed 's/\\/\\\\/g;s/"/\\"/g' "$container/subdir-identity")")
@@ -168,6 +174,7 @@ case "$1" in
                 --env-file) env_file=1 ;;
                 sshpod.subdir-identity=*) printf '%s' "${arg#*=}" > "$container/subdir-identity" ;;
                 sshpod.fingerprint=*) printf '%s' "${arg#*=}" > "$container/fingerprint" ;;
+                sshpod.creation-details=*) printf '%s' "${arg#*=}" > "$container/creation-details" ;;
                 sshpod.image-metadata=*) printf '%s' "${arg#*=}" > "$container/metadata-record" ;;
                 sshpod.user-mapping=*) printf '%s' "${arg#*=}" > "$container/mapping-record" ;;
                 sshpod.rebuild=*) printf '%s' "${arg#*=}" > "$container/token" ;;

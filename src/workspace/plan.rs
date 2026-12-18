@@ -14,12 +14,14 @@ use super::{
     resolved_mounts, substituted_workspace_folder,
 };
 use crate::{
-    config::RestartPolicy,
+    config::{RestartPolicy, Store},
     devcontainer::{self, ContainerSource, RuntimeOptions, feature_metadata::FeatureRuntime},
     identity::{Automatic, Ids},
     podman,
     provider::{Executor, Provider},
 };
+
+mod drift;
 
 /// Hash only resolved creation inputs. Per-session environment and user
 /// settings are read when a command starts and need no replacement.
@@ -532,6 +534,7 @@ impl<'a> CreationPlan<'a> {
         // Accepted limit: another process can replace a path between this last
         // verification and Podman's own bind resolution: the bind source passed
         // to Podman is still a pathname, not an open directory descriptor.
+        let creation_details = self.creation_details(options.store, fingerprint);
         let id = self.project.reverify_root(executor).and_then(|()| {
             podman::create(
                 executor,
@@ -550,6 +553,7 @@ impl<'a> CreationPlan<'a> {
                         .as_ref()
                         .context("missing user mapping decision")?,
                     fingerprint,
+                    creation_details: creation_details.as_deref(),
                     subdir_identity: self.project.subdir_identity()?.as_deref(),
                     rebuild_token,
                     agent: agent.as_ref().map(|generation| podman::AgentMount {
@@ -772,6 +776,7 @@ fn claim_created(
 }
 
 pub(super) struct CreationOptions<'a> {
+    pub(super) store: &'a Store,
     pub(super) rebuild_token: Option<&'a str>,
     pub(super) inventory: &'a mut super::agent::Recorder<'a>,
 }

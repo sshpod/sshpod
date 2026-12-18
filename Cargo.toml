@@ -16,6 +16,8 @@ exclude = [".github/**"]
 [dependencies]
 anstream = { version = "1", default-features = false, features = ["auto"] }
 anyhow = "1"
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 clap = "4.6"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 indexmap = { version = "2.15", features = ["serde"] }

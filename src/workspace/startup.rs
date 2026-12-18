@@ -431,7 +431,15 @@ fn plan_for<'a>(
     if let Some(existing) = current {
         plan.apply_image_defaults(executor, workspace, defaults)?;
         plan.mapping.clone_from(&existing.mapping);
-        verify_resume(&mut plan, project, existing, name, workspace, provider)?;
+        verify_resume(
+            &mut plan,
+            project,
+            existing,
+            name,
+            workspace,
+            provider,
+            checkpoint.store,
+        )?;
         if existing.is_stopped() {
             publish::check_retained(executor, &plan.runtime, &existing.id, workspace)?;
         } else {
@@ -444,7 +452,15 @@ fn plan_for<'a>(
                 .with_restart(restart);
             plan.apply_image_defaults(executor, workspace, defaults)?;
             plan.mapping.clone_from(&existing.mapping);
-            verify_resume(&mut plan, project, existing, name, workspace, provider)?;
+            verify_resume(
+                &mut plan,
+                project,
+                existing,
+                name,
+                workspace,
+                provider,
+                checkpoint.store,
+            )?;
             publish::check_engine(executor, &plan.runtime)?;
         }
         if existing.fingerprint.is_some() {
@@ -612,6 +628,7 @@ fn create_container(
     let fingerprint = plan.fingerprint()?;
     checkpoint.save(Some(Hook::OnCreate))?;
     let options = super::plan::CreationOptions {
+        store: checkpoint.store,
         rebuild_token: None,
         inventory: &mut |change| checkpoint.update_generations(&change),
     };
@@ -739,6 +756,7 @@ fn verify_resume(
     name: &str,
     workspace: &str,
     provider: &str,
+    store: &Store,
 ) -> Result<()> {
     let Some(previous) = existing.fingerprint.as_deref() else {
         return Ok(());
@@ -754,10 +772,24 @@ fn verify_resume(
             .as_ref()
             .and_then(crate::identity::Mapping::automatic)
             .is_some();
-    ensure!(
-        (previous == fingerprint || legacy_default) && !disabled_existing_mapping,
-        "configuration drift for {name}; run sshpod rebuild {workspace} --provider {provider} to replace it or restore its creation settings. The existing container has been preserved"
-    );
+    if (previous != fingerprint && !legacy_default) || disabled_existing_mapping {
+        let changes = existing
+            .creation_details
+            .as_deref()
+            .and_then(|record| plan.drift_changes(store, previous, record));
+        let mut lines = changes.unwrap_or_default();
+        if disabled_existing_mapping {
+            lines.push("  updateRemoteUserUID: automatic mapping is now disabled".into());
+        }
+        let detail = if lines.is_empty() {
+            "Creation setting details are unavailable for this container.".into()
+        } else {
+            format!("Changed creation settings:\n{}", lines.join("\n"))
+        };
+        bail!(
+            "configuration drift for {name}; run sshpod rebuild {workspace} --provider {provider} to replace it or restore its creation settings. The existing container has been preserved\n{detail}"
+        );
+    }
     if legacy_default && plan.default_mount_selinux {
         crate::progress::emit(
             crate::progress::Level::Warn,

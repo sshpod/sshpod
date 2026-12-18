@@ -50,6 +50,7 @@ pub(crate) struct ManagedContainer {
     pub(crate) started_at: Option<String>,
     pub(crate) health: Option<String>,
     pub(crate) fingerprint: Option<String>,
+    pub(crate) creation_details: Option<String>,
     pub(crate) subdir_identity: Option<String>,
     pub(crate) folder: Option<String>,
     pub(crate) image_metadata: Option<String>,
@@ -146,12 +147,15 @@ impl Label {
 /// projection is built from this list, so the parser cannot read a label the
 /// projection omits: a missing one silently reads as absent, which once
 /// disabled every agent generation on a real provider.
-const LABELS: [Label; 13] = [
+pub(crate) const CREATION_DETAILS_LIMIT: usize = 12 * 1024;
+
+const LABELS: [Label; 14] = [
     Label::any("sshpod.managed"),
     Label::any("sshpod.provider"),
     Label::any("sshpod.workspace"),
     Label::any("sshpod.folder"),
     Label::any("sshpod.fingerprint"),
+    Label::bounded("sshpod.creation-details", CREATION_DETAILS_LIMIT),
     Label::any("sshpod.subdir-identity"),
     Label::any("sshpod.rebuild"),
     Label::any("com.docker.compose.project"),
@@ -222,6 +226,7 @@ fn inspect(
         workspace_label,
         folder,
         fingerprint,
+        creation_details,
         subdir_identity,
         rebuild_token,
         compose_project,
@@ -278,6 +283,8 @@ fn inspect(
             .health_status
             .filter(|value| !value.is_empty()),
         fingerprint,
+        creation_details: creation_details
+            .filter(|details| !details.is_empty() && details.len() <= CREATION_DETAILS_LIMIT),
         subdir_identity,
         folder: folder.filter(|folder| valid_folder(folder)),
         image_metadata,

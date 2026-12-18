@@ -126,6 +126,12 @@ impl RawRunArg {
         &self.argument
     }
 
+    /// Only literal numeric and resource-limit arguments are safe in a
+    /// creation diagnostic. A resolved variable can contain a secret.
+    pub(crate) fn drift_value(&self) -> Option<&str> {
+        (!self.from_variable && self.name != RawRunArgName::Hostname).then(|| self.argument())
+    }
+
     pub(crate) const fn index(&self) -> usize {
         self.index
     }

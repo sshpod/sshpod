@@ -341,7 +341,8 @@ fn label_run_args_do_not_change_runtime_argv() -> Result<()> {
         )?;
         success(command(&f, "local", "exec").args(["--", "true"]))?;
         assert_eq!(fs::read_to_string(f.0.join("exec-attempts"))?, "exec\n");
-        // Each create stages its environment file under a fresh random path.
+        // Each create stages a private environment file and uses a new nonce
+        // for the encrypted creation details. Compare the runtime arguments.
         let create = fs::read_to_string(f.0.join("create-args"))?;
         let mut previous = "";
         let create = create
@@ -349,6 +350,8 @@ fn label_run_args_do_not_change_runtime_argv() -> Result<()> {
             .map(|line| {
                 let masked = if previous == "--env-file" {
                     "<private>"
+                } else if line.starts_with("sshpod.creation-details=") {
+                    "sshpod.creation-details=<encrypted>"
                 } else {
                     line
                 };

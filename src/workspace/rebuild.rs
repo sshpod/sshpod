@@ -161,6 +161,7 @@ impl<'a> Replacement<'a> {
         let staging = self.staging.clone();
         let (executor, workspace) = (self.executor, self.workspace);
         let options = super::plan::CreationOptions {
+            store: self.store,
             rebuild_token: Some(&token),
             inventory: &mut |change| {
                 change.apply(&mut self.target()?.agent_generations);
