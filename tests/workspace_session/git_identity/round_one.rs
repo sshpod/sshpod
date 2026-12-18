@@ -286,9 +286,9 @@ fn recorded_fixture() -> Result<Fixture> {
     script(
         &podman,
         &fs::read_to_string(&podman)?
-            .replace(r#""Id":"%s""#, &extra)
-            .replace(r#""sshpod.workspace":"demo""#, &labels)
-            .replace(
+            .patch(r#""Id":"%s""#, &extra)
+            .patch(r#""sshpod.workspace":"demo""#, &labels)
+            .patch(
                 "test \"$FIXTURE_USER\" = session-user",
                 "test \"$FIXTURE_USER\" = 1001:1002",
             ),
@@ -366,7 +366,7 @@ pub(super) fn agent_fixture(recovery: bool) -> Result<Fixture> {
     let config = f.0.join("sshpod/config.yaml");
     fs::write(
         &config,
-        fs::read_to_string(&config)?.replace("type: local", "type: local\n    forwardAgent: true"),
+        fs::read_to_string(&config)?.patch("type: local", "type: local\n    forwardAgent: true"),
     )?;
     fs::write(f.0.join("image-env"), "SSH_AUTH_SOCK=/image-socket\n")?;
     fs::write(

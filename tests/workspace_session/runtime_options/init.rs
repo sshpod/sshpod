@@ -1,6 +1,7 @@
 //! Init creation, reuse, and failure handling through both provider transports.
 
 use super::{Fixture, namespace_fixture, script};
+use crate::Patch as _;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::fs;
@@ -49,7 +50,7 @@ fn image_and_dockerfile_creation_merge_init_once_on_both_providers() -> Result<(
                     let podman = f.0.join("custom podman");
                     script(
                         &podman,
-                        &fs::read_to_string(&podman)?.replace(
+                        &fs::read_to_string(&podman)?.patch(
                             "    create)",
                             "    build) printf '%s\\n' \"$@\" > build-args; echo \"$CID\" ;;\n    create)",
                         ),
@@ -164,7 +165,7 @@ fn toggling_init_requires_rebuild_and_preserves_original_until_replacement() -> 
             let f = namespace_fixture(Value::Null)?;
             script(
                 &f.0.join("custom podman"),
-                &include_str!("../../fixtures/podman-rebuild.sh").replace(
+                &include_str!("../../fixtures/podman-rebuild.sh").patch(
                     "case \"$1\" in",
                     "printf '%s\\n' \"$1\" >> operations\ncase \"$1\" in",
                 ),
@@ -286,7 +287,7 @@ fn creation_hint_is_conditional_and_retains_missing_binary_and_unrelated_causes(
                 let f = namespace_fixture(Value::Null)?;
                 write_config(&f, &json!({"init":enabled}))?;
                 let podman = f.0.join("custom podman");
-                script(&podman, &fs::read_to_string(&podman)?.replace(
+                script(&podman, &fs::read_to_string(&podman)?.patch(
                     "    create)",
                     &format!("    create) printf '%s\\n' '{cause}' >&2; exit 125 ;;\n    unused-create)"),
                 ))?;
@@ -329,7 +330,7 @@ fn init_start_failure_has_no_creation_hint() -> Result<()> {
         let podman = f.0.join("custom podman");
         script(
             &podman,
-            &fs::read_to_string(&podman)?.replace(
+            &fs::read_to_string(&podman)?.patch(
                 "    start|stop)",
                 "    start) echo '/run/podman-init: no such file' >&2; exit 125 ;;\n    stop)",
             ),

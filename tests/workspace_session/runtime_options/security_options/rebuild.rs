@@ -4,7 +4,7 @@ fn created_fixture(provider: &str) -> Result<Fixture> {
     let f = namespace_fixture(Value::Null)?;
     script(
         &f.0.join("custom podman"),
-        &include_str!("../../../fixtures/podman-rebuild.sh").replace(
+        &include_str!("../../../fixtures/podman-rebuild.sh").patch(
             "case \"$1\" in",
             "printf '%s\\n' \"$1\" >> operations\ncase \"$1\" in",
         ),
@@ -42,13 +42,9 @@ fn fingerprintless_container_does_not_report_configured_elevations_in_effect() -
         for state in ["running", "exited"] {
             let f = namespace_fixture(Value::Null)?;
             write_config(&f, &json!({"securityOpt":["label=disable"]}))?;
-            let podman = f.0.join("custom podman");
-            script(
-                &podman,
-                &fs::read_to_string(&podman)?
-                    .replace(r#","sshpod.fingerprint":"%s""#, "")
-                    .replace(r#" "$(cat fingerprint)""#, ""),
-            )?;
+            // The fixture reports no fingerprint label until a container is created
+            // through it, so the existing container is one from before fingerprints.
+            assert!(!f.0.join("fingerprint").exists());
             fs::write(f.0.join("state"), state)?;
             let output = f
                 .command(provider)

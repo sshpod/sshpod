@@ -142,7 +142,7 @@ fn creation_authorizes_each_explicit_capability_before_hooks_build_or_create() -
             let podman = f.0.join("custom podman");
             script(
                 &podman,
-                &fs::read_to_string(&podman)?.replace(
+                &fs::read_to_string(&podman)?.patch(
                     "    create)",
                     "    build) printf '%s\\n' \"$@\" > build-args; echo \"$CID\" ;;\n    create)",
                 ),
@@ -242,7 +242,7 @@ fn created_fixture(provider: &str) -> Result<Fixture> {
     let f = namespace_fixture(Value::Null)?;
     script(
         &f.0.join("custom podman"),
-        &include_str!("../../fixtures/podman-rebuild.sh").replace(
+        &include_str!("../../fixtures/podman-rebuild.sh").patch(
             "case \"$1\" in",
             "printf '%s\\n' \"$1\" >> operations\ncase \"$1\" in",
         ),

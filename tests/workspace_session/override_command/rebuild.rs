@@ -1,6 +1,7 @@
 //! Rebuild rollback and committed recovery with `overrideCommand: false`.
 //! Container fates name the fixture points in `podman-rebuild.sh`.
 
+use crate::Patch as _;
 use std::{fs, path::PathBuf};
 
 use anyhow::Result;
@@ -60,11 +61,11 @@ fn a_directory_sync_failure_at_promotion_keeps_the_committed_replacement() -> Re
     // Allow the rename but deny opening the directory for sync between
     // promotion and backup removal. Record which container gets removed.
     let podman = REBUILD
-        .replace(
+        .patch(
             "befall \"$container\" renamed",
             r#"if [ -s "$container/token" ]; then chmod 300 "$HOME/sshpod"; fi"#,
         )
-        .replace(
+        .patch(
             "rm -r -- \"$container\"",
             r#"chmod 700 "$HOME/sshpod"
         cp "$HOME/sshpod/config.yaml" promoted
@@ -355,7 +356,7 @@ fn committed(provider: &str) -> Result<Fixture> {
     script(&f.0.join("it's podman"), REBUILD)?;
     fs::write(
         f.0.join("sshpod/config.yaml"),
-        settings(&f)?.replace("custom podman", "it''s podman"),
+        settings(&f)?.patch("custom podman", "it''s podman"),
     )?;
     success(&run(&f, provider, "up", &[])?)?;
     configure(&f, &serde_json::from_str(IMAGE)?)?;

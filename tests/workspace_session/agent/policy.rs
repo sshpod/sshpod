@@ -1,4 +1,5 @@
 use super::{fixture, script};
+use crate::Patch as _;
 use anyhow::{Result, ensure};
 use std::{fs, io::ErrorKind, os::unix::net::UnixListener};
 
@@ -33,8 +34,7 @@ fn check_restarts(provider: &str) -> Result<()> {
         let settings = root.join("sshpod/config.yaml");
         fs::write(
             &settings,
-            fs::read_to_string(&settings)?
-                .replace("type: ssh", "type: ssh\n    forwardAgent: true"),
+            fs::read_to_string(&settings)?.patch("type: ssh", "type: ssh\n    forwardAgent: true"),
         )?;
     }
     let created = run("up").env_remove("SSH_AUTH_SOCK").output()?;
@@ -48,13 +48,13 @@ fn check_restarts(provider: &str) -> Result<()> {
     script(
         &podman,
         &fs::read_to_string(&podman)?
-            .replace(r#""Status":"running""#, r#""Status":"%s""#)
-            .replace(r#""$CID" "$labels""#, r#""$CID" "$(cat status)" "$labels""#)
-            .replace(
+            .patch(r#""Status":"running""#, r#""Status":"%s""#)
+            .patch(r#""$CID" "$labels""#, r#""$CID" "$(cat status)" "$labels""#)
+            .patch(
                 "start:*) ;;",
                 r#"start:*) test "$2" = "$CID"; test -d "$(cat source)"; echo running > status;; "#,
             )
-            .replace("create:*)", "create:*) exit 94;"),
+            .patch("create:*)", "create:*) exit 94;"),
     )?;
     for action in ["up", "ssh"] {
         fs::write(root.join("status"), "exited")?;
@@ -161,7 +161,7 @@ fn ssh_transport_never_probes_the_agent_or_starts_an_agent_lease() -> Result<()>
     let podman = root.join("custom podman");
     script(
         &podman,
-        &fs::read_to_string(&podman)?.replace("exec:*)", "exec:*) printf 'SSH-2.0-Fixture\\r\\n';"),
+        &fs::read_to_string(&podman)?.patch("exec:*)", "exec:*) printf 'SSH-2.0-Fixture\\r\\n';"),
     )?;
     let socket = root.join("client.sock");
     let listener = UnixListener::bind(&socket)?;

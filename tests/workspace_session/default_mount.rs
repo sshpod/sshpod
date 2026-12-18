@@ -1,6 +1,7 @@
 //! Default workspace mount planning, guards, and migration.
 
 use super::Fixture;
+use crate::Patch as _;
 use anyhow::{Result, ensure};
 use std::{fs, os::unix::fs::symlink};
 
@@ -16,7 +17,7 @@ fn mount_fixture() -> Result<Fixture> {
     let ssh = fs::read_to_string(f.0.join("ssh"))?;
     super::script(
         &f.0.join("ssh"),
-        &ssh.replace(
+        &ssh.patch(
             "exec /bin/sh",
             r#"
 case "$6" in
@@ -641,7 +642,7 @@ fn pre_relabel_fixture(provider: &str, document: &serde_json::Value) -> Result<F
     let runtime = f.0.join("custom podman");
     super::script(
         &runtime,
-        &fs::read_to_string(&runtime)?.replace(
+        &fs::read_to_string(&runtime)?.patch(
             "    create)",
             "    build) echo 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ;;\n    create)",
         ),

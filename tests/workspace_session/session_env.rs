@@ -1,5 +1,6 @@
 //! Verify session environment precedence and diagnostics without Podman.
 
+use crate::Patch as _;
 use std::fs;
 
 use anyhow::{Result, ensure};
@@ -18,7 +19,7 @@ fn applies_literal_session_overrides_without_saving_them() -> Result<()> {
     )?;
     let podman = f.0.join("custom podman");
     let fixture = fs::read_to_string(&podman)?;
-    let remote_check = fixture.replace(
+    let remote_check = fixture.patch(
         r#" case "$TARGET:$5" in
  local:--env-file) [ "$(cat "$6")" = 'MODE=hi there' ];;
  remote:--env) [ "$6" = 'MODE=hi there' ];;

@@ -143,7 +143,7 @@ fn forwarding_allowed_modes_reach_probe_and_listener_binding() -> Result<()> {
         let podman = f.0.join("custom podman");
         script(
             &podman,
-            &fs::read_to_string(&podman)?.replace(
+            &fs::read_to_string(&podman)?.patch(
                 "                test -f state || exit 125",
                 r#"                test -f state || exit 125
                 case "$4" in *NetworkMode*)

@@ -1,5 +1,6 @@
 //! Verify that hostRequirements are advisory in `up`, `check`, and `doctor`.
 
+use crate::Patch as _;
 use std::fs;
 
 use anyhow::{Context, Result, ensure};
@@ -41,7 +42,7 @@ fn count_ssh_calls(f: &Fixture) -> Result<()> {
 fn wrap_remote(f: &Fixture, run: &str) -> Result<()> {
     let ssh = f.0.join("ssh");
     let fixture = fs::read_to_string(&ssh)?;
-    script(&ssh, &fixture.replace("exec /bin/sh -c \"$6\"", run))
+    script(&ssh, &fixture.patch("exec /bin/sh -c \"$6\"", run))
 }
 
 fn up(f: &Fixture, target: &str) -> Result<std::process::Output> {

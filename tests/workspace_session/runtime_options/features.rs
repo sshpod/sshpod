@@ -48,7 +48,7 @@ fn feature_fixture(project: &Value, entries: &Value) -> Result<Fixture> {
                 "printf '%s\\n' \"$1\" >> operations\ncase \"$1\" in\n",
                 1,
             )
-            .replace(
+            .patch(
                 IMAGE,
                 r#"    buildx) echo fixture ;;
     build) echo "$CID" ;;

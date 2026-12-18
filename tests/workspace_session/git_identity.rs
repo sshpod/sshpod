@@ -1,4 +1,5 @@
 //! Run real Git in separate client, provider, and container configuration trees.
+use crate::Patch as _;
 use std::{
     collections::BTreeMap,
     fs,
@@ -129,7 +130,7 @@ fn fixture() -> Result<Fixture> {
     let ssh = f.0.join("ssh");
     script(
         &ssh,
-        &fs::read_to_string(&ssh)?.replace(
+        &fs::read_to_string(&ssh)?.patch(
             "exec /bin/sh",
             r#"export HOME="$FIXTURE_ROOT/provider" XDG_CONFIG_HOME="$FIXTURE_ROOT/provider/xdg"
 unset GIT_CONFIG_GLOBAL
@@ -138,14 +139,14 @@ exec /bin/sh"#,
         ),
     )?;
     let podman = include_str!("../fixtures/podman-lifecycle.sh")
-        .replace("cd \"$HOME\"", "echo podman >> \"$FIXTURE_ROOT/contact\"\nHOME=$FIXTURE_ROOT\ncd \"$HOME\"")
-        .replace("        unset FIXTURE_USER", r#"        unset FIXTURE_USER GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_DIR GIT_WORK_TREE
+        .patch("cd \"$HOME\"", "echo podman >> \"$FIXTURE_ROOT/contact\"\nHOME=$FIXTURE_ROOT\ncd \"$HOME\"")
+        .patch("        unset FIXTURE_USER", r#"        unset FIXTURE_USER GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_DIR GIT_WORK_TREE
         export HOME="$FIXTURE_ROOT/container" XDG_CONFIG_HOME="$FIXTURE_ROOT/container/xdg" GIT_CONFIG_SYSTEM="$FIXTURE_ROOT/container/system"
         if [ -f "$FIXTURE_ROOT/image-env" ]; then
             while IFS= read -r line; do export "$line"; done < "$FIXTURE_ROOT/image-env"
         fi"#)
-        .replace("                --user)", "                --workdir) folder=$2; shift ;;\n                --user)")
-        .replace(r#"        exec "$@" ;;"#, r#"        test "$FIXTURE_USER" = session-user
+        .patch("                --user)", "                --workdir) folder=$2; shift ;;\n                --user)")
+        .patch(r#"        exec "$@" ;;"#, r#"        test "$FIXTURE_USER" = session-user
         test "$folder" = "$HOME/repo"
         cd "$folder"
         case " $* " in *' sshpod-git-identity '*)
@@ -738,7 +739,7 @@ fn client_trace_and_config_overrides_never_reach_client_git() -> Result<()> {
     );
     // Model an SSH boundary that leaves client-only variables on the client.
     let ssh = f.0.join("ssh");
-    script(&ssh, &fs::read_to_string(&ssh)?.replace("unset GIT_CONFIG_GLOBAL", "unset GIT_CONFIG_GLOBAL GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_TRACE GIT_TRACE2_EVENT GIT_WORK_TREE"))?;
+    script(&ssh, &fs::read_to_string(&ssh)?.patch("unset GIT_CONFIG_GLOBAL", "unset GIT_CONFIG_GLOBAL GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_TRACE GIT_TRACE2_EVENT GIT_WORK_TREE"))?;
     success(
         &cmd.env("GIT_CONFIG", &file)
             .env("GIT_TRACE", &file)

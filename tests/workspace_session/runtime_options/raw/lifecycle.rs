@@ -72,7 +72,7 @@ fn raw_changes_require_rebuild_and_denial_preserves_existing_container_and_journ
         let f = namespace_fixture(Value::Null)?;
         script(
             &f.0.join("custom podman"),
-            &include_str!("../../../fixtures/podman-rebuild.sh").replace(
+            &include_str!("../../../fixtures/podman-rebuild.sh").patch(
                 "case \"$1\" in",
                 "printf '%s\\n' \"$1\" >> operations\ncase \"$1\" in",
             ),
@@ -156,13 +156,9 @@ fn raw_changes_require_rebuild_and_denial_preserves_existing_container_and_journ
 fn legacy_container_reuse_does_not_apply_new_raw_options() -> Result<()> {
     for provider in ["local", "remote"] {
         let f = namespace_fixture(json!(["--shm-size=1g"]))?;
-        let podman = f.0.join("custom podman");
-        script(
-            &podman,
-            &fs::read_to_string(&podman)?
-                .replace(r#","sshpod.fingerprint":"%s""#, "")
-                .replace(r#" "$(cat fingerprint)""#, ""),
-        )?;
+        // The fixture reports no fingerprint label until a container is created
+        // through it, so the existing container is one from before fingerprints.
+        assert!(!f.0.join("fingerprint").exists());
         fs::write(f.0.join("state"), "running")?;
         let output = f
             .command(provider)

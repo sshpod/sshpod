@@ -1,4 +1,5 @@
 use super::{Fixture, script};
+use crate::Patch as _;
 use anyhow::{Context, Result, ensure};
 use std::{fs, io, os::unix::fs::PermissionsExt, path::Path, process::Output};
 
@@ -80,8 +81,7 @@ esac
     let settings = f.0.join("sshpod/config.yaml");
     fs::write(
         &settings,
-        fs::read_to_string(&settings)?
-            .replace("type: local", "type: local\n    forwardAgent: true"),
+        fs::read_to_string(&settings)?.patch("type: local", "type: local\n    forwardAgent: true"),
     )?;
     fs::write(
         f.0.join("project/.devcontainer.json"),
@@ -232,7 +232,7 @@ fn missing_mount_warns_for_default_but_refuses_explicit_requests() -> Result<()>
     let config = f.0.join("sshpod/config.yaml");
     fs::write(
         &config,
-        fs::read_to_string(&config)?.replace("type: local", "type: local\n    forwardAgent: true"),
+        fs::read_to_string(&config)?.patch("type: local", "type: local\n    forwardAgent: true"),
     )?;
     let invoke = |flags: &[&str]| -> Result<_> {
         Ok(f.command("local")
@@ -321,7 +321,7 @@ fn ssh_start_only_grants_pending_and_attach_hooks_an_explicit_lease() -> Result<
             r#"{"image":"base","onCreateCommand":"startup","postAttachCommand":"ls /run/sshpod-agent > attach","remoteEnv":{"SSH_AUTH_SOCK":"/repository"}}"#,
         )?;
         let podman = f.0.join("custom podman");
-        script(&podman, &fs::read_to_string(&podman)?.replace(
+        script(&podman, &fs::read_to_string(&podman)?.patch(
             "printf '%s\\n' \"$@\" > hook-args",
             r#"case "$*" in *" startup") stage=startup;; *" attach") stage=attach;; *) stage=session;; esac
             ls "$(cat source)" > "$stage-entries"
@@ -412,7 +412,7 @@ fn explicit_hooks_and_foreground_client_hold_distinct_leases_until_exit() -> Res
     let upstream = runtime.join("client.sock");
     let worker = fake_agent(&f, 2)?;
     let fake = f.0.join("custom podman");
-    let text = fs::read_to_string(&fake)?.replace(
+    let text = fs::read_to_string(&fake)?.patch(
         "printf '%s\\n' \"$@\" > hook-args",
         r#"
         for arg do

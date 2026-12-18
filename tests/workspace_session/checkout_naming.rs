@@ -1,5 +1,6 @@
 //! Verify how SSH Git checkouts choose their directory name.
 
+use crate::Patch as _;
 use std::{fmt::Write, fs, path::PathBuf, process::Output};
 
 use anyhow::{Context, Result, ensure};
@@ -178,7 +179,7 @@ fn overlong_checkout_path_component_is_rejected_before_cloning() -> Result<()> {
     let ssh = f.0.join("ssh");
     script(
         &ssh,
-        &fs::read_to_string(&ssh)?.replace(
+        &fs::read_to_string(&ssh)?.patch(
             "exec /bin/sh",
             &format!(
                 "printf '%s\\n' \"$6\" >> \"$HOME/remote-commands\"\ncase \"$6\" in *sshpod-start-directory*) printf '%s\\0' '{home}'; exit 0 ;; esac\nexec /bin/sh"

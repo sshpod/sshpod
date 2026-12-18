@@ -1,4 +1,5 @@
 //! Recovery must use the same verified root and descriptor as ordinary loads.
+use crate::Patch as _;
 use std::{fs, os::unix::fs::symlink, path::PathBuf};
 
 use anyhow::{Context, Result};
@@ -17,7 +18,7 @@ fn subdirectory(config: &[u8]) -> Result<(Fixture, PathBuf)> {
     // A valid checkout-root configuration must never replace the selected one.
     fs::write(checkout.join(".devcontainer.json"), VALID)?;
     let settings = f.0.join("sshpod/config.yaml");
-    let contents = fs::read_to_string(&settings)?.replace(
+    let contents = fs::read_to_string(&settings)?.patch(
         &format!("      remote:\n        source: '{}/project'", f.0.display()),
         "      remote:\n        source: git@example.invalid:org/repo.git\n        devcontainer: .devcontainer.json",
     );

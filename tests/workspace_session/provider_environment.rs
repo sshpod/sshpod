@@ -1,6 +1,7 @@
 //! Provider variables are read once per operation, through the fake SSH host,
 //! without Podman or SSH.
 
+use crate::Patch as _;
 use std::{collections::BTreeSet, fmt::Write, fs, process::Output};
 
 use anyhow::{Context, Result, ensure};
@@ -121,7 +122,7 @@ fn fixture(config: &Value, remote: &str) -> Result<Fixture> {
     f.configure_linux_ssh()?;
     script(
         &f.0.join("custom podman"),
-        &include_str!("../fixtures/podman-lifecycle.sh").replace(
+        &include_str!("../fixtures/podman-lifecycle.sh").patch(
             "    create)",
             "    build) printf '%s\\n' \"$@\" > build-args; echo \"$CID\" ;;\n    create)",
         ),

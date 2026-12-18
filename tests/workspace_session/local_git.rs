@@ -1,5 +1,6 @@
 //! Exercise local Git targets with an isolated home, caller directories and Podman.
 
+use crate::Patch as _;
 use std::{
     ffi::OsString,
     fs,
@@ -66,15 +67,15 @@ impl LocalGit {
             .context("fixture providers")?;
         fs::write(config, providers)?;
         let podman = include_str!("../fixtures/podman-rebuild.sh")
-            .replace(
+            .patch(
                 "lookup \"$5\" || exit 125",
                 "lookup \"$5\" || exit 125\n                if [ \"$4\" = '{{json .Mounts}}' ]; then exec cat mounts; fi",
             )
-            .replace(
+            .patch(
                 "--env) export",
                 "--workdir) workdir=$2; shift ;;\n                --env) export",
             )
-            .replace(
+            .patch(
                 "        exec \"$@\" ;;",
                 "        if [ -d \"${workdir:-}\" ]; then cd \"$workdir\"; fi\n        exec \"$@\" ;;",
             );

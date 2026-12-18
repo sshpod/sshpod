@@ -3,7 +3,7 @@ use super::*;
 fn status_fixture() -> Result<Fixture> {
     let f = namespace_fixture(Value::Null)?;
     let podman = f.0.join("custom podman");
-    script(&podman, &fs::read_to_string(&podman)?.replace(
+    script(&podman, &fs::read_to_string(&podman)?.patch(
         "                test -f state || exit 125",
         r#"                test -f state || exit 125
                 case "$4" in '{"SecurityOpt":{{json .HostConfig.SecurityOpt}},"CapAdd":{{json .HostConfig.CapAdd}},"NetworkMode":{{json .HostConfig.NetworkMode}},"UsernsMode":{{json .HostConfig.UsernsMode}},"IDMappings":{{json .HostConfig.IDMappings}},"RawRunArgs":{{json (index .Config.Labels "sshpod.raw-run-args")}},"Fingerprint":{{json (index .Config.Labels "sshpod.fingerprint")}},"AgentSources":[{{range .Mounts}}{{if and (eq .Destination "/run/sshpod-agent") (eq .Type "bind")}}{{json .Source}},{{end}}{{end}}null]}')

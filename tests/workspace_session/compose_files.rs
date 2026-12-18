@@ -1,5 +1,6 @@
 //! Verify multiple `dockerComposeFile` entries at the CLI boundary.
 
+use crate::Patch as _;
 use std::{
     fs,
     os::unix::fs::symlink,
@@ -488,7 +489,7 @@ fn a_stalled_remote_resolution_fails_promptly_and_is_killed() -> Result<()> {
     let fake = fs::read_to_string(&ssh)?;
     script(
         &ssh,
-        &fake.replace(
+        &fake.patch(
             "exec /bin/sh -c \"$6\"",
             "case \"$6\" in *sshpod-compose-files*) printf '%s' \"$$\" > \"$HOME/stalled-pid\"; exec sleep 30 ;; esac\nexec /bin/sh -c \"$6\"",
         ),

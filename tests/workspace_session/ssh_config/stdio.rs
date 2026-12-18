@@ -1,5 +1,6 @@
 //! Exercise the native inetd-mode transport through both provider types.
 
+use crate::Patch as _;
 use std::{
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
@@ -49,7 +50,7 @@ pub(super) fn fixture() -> Result<Fixture> {
 "#,
         &shim[end..]
     );
-    let shim = shim.replace(
+    let shim = shim.patch(
         "case \"$1 $2\" in",
         r#"case "$*" in
     *SSHPOD_TEST_PRIVATE*) touch "$HOME/env-visible-in-argv" ;;
@@ -252,7 +253,7 @@ fn stdio_reports_missing_openssh_on_both_providers() -> Result<()> {
     fs::write(f.0.join("sshd"), "#!/bin/sh\nexit 0\n")?;
     let filtered = provider_fixture::path_without(&f, "sshd")?;
     // Keep the simulated provider's GNU utilities and SSH wrapper on macOS.
-    let path = provider_fixture::path(&f).replace("/usr/bin:/bin", &filtered);
+    let path = provider_fixture::path(&f).patch("/usr/bin:/bin", &filtered);
     for provider in ["local", "remote"] {
         let failure = command(&f, provider, "ssh-proxy")
             .env("PATH", &path)
@@ -357,7 +358,7 @@ esac
     )?;
     let path = config(&f, "custom sshd_config")?;
     let remote = f.0.join("ssh");
-    let shim = fs::read_to_string(&remote)?.replace(
+    let shim = fs::read_to_string(&remote)?.patch(
         "#!/bin/sh\n",
         "#!/bin/sh\n[ \"$1\" = -o ] && [ \"$2\" = BatchMode=yes ] || exit 98\n",
     );
@@ -630,7 +631,7 @@ fn stdio_forwards_safe_workspace_identity_markers_via_setenv() -> Result<()> {
 fn verification_never_creates_or_chmods_managed_stdio_host_keys() -> Result<()> {
     let f = fixture()?;
     let podman = f.0.join("custom podman");
-    let shim = fs::read_to_string(&podman)?.replace(
+    let shim = fs::read_to_string(&podman)?.patch(
         "case \"$1 $2\" in",
         r#"case "$*" in
     *sshpod-ssh-check-keys*) exit 0 ;;

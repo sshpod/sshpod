@@ -72,15 +72,15 @@ pub(super) fn publishing_podman(f: &Fixture, fixture: &str) -> Result<()> {
     script(
         &podman,
         &fixture
-            .replace(MAPPING, &format!("{ENGINE}{MAPPING}"))
-            .replace(NETWORK, &format!("{PORTS}{NETWORK_HOOKS}{NETWORK}")),
+            .patch(MAPPING, &format!("{ENGINE}{MAPPING}"))
+            .patch(NETWORK, &format!("{PORTS}{NETWORK_HOOKS}{NETWORK}")),
     )
 }
 
 /// The rebuild fixture, logging every call's arguments to `operations`.
 fn rebuild_fixture(settings: &Value) -> Result<Fixture> {
     let f = namespace_fixture(Value::Null)?;
-    let podman = include_str!("../../fixtures/podman-rebuild.sh").replace(
+    let podman = include_str!("../../fixtures/podman-rebuild.sh").patch(
         "case \"$1\" in",
         "printf '%s\\n' \"$*\" >> operations\ncase \"$1\" in",
     );
@@ -259,7 +259,7 @@ fn redirect_machine_marker(f: &Fixture, marker: &str) -> Result<()> {
     let ssh = f.0.join("ssh");
     script(
         &ssh,
-        &fs::read_to_string(&ssh)?.replace(
+        &fs::read_to_string(&ssh)?.patch(
             "exec /bin/sh -c \"$6\"",
             &format!(
                 "exec /bin/sh -c \"$(printf '%s' \"$6\" | sed \"s#/etc/containers/podman-machine#$HOME/{marker}#\")\""

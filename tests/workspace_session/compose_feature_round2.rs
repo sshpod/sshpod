@@ -49,7 +49,7 @@ fn replacement_identity_blocks_attach_exec_and_restart_before_container_executio
             } else {
                 script(
                     &f.0.join("compose-runtime"),
-                    &include_str!("../fixtures/podman-compose.sh").replace(
+                    &include_str!("../fixtures/podman-compose.sh").patch(
                         "# A service image",
                         "fingerprint=replacement\n        # A service image",
                     ),
@@ -211,7 +211,7 @@ fn all_image_inspections_bound_stalls_and_endless_stderr() -> Result<()> {
             if stage == "container" {
                 succeeded(workspace_command(&f, "local", "up", &[])?)?;
                 clear_execution(&f)?;
-                source = source.replace("test \"$5\" = -- && test \"$6\" = \"$CID\"", body);
+                source = source.patch("test \"$5\" = -- && test \"$6\" = \"$CID\"", body);
             } else {
                 let pattern = match stage {
                     "base" => "alpine",

@@ -1,6 +1,7 @@
 //! Purge regressions through the CLI: provider prerequisites, receipts,
 //! repository layouts, provider scoping, reuse and refusal.
 
+use crate::Patch as _;
 use std::{
     fmt::Write,
     fs,
@@ -58,7 +59,7 @@ fn record_transport(f: &Fixture) -> Result<()> {
             "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$HOME/ssh-argv\"\n",
             1,
         )
-        .replace(
+        .patch(
             "exec /bin/sh -c \"$6\"",
             "tee -a \"$HOME/ssh-stdin\" | /bin/sh -c \"$6\"",
         );
@@ -487,7 +488,7 @@ fn a_rejected_second_client_leaves_the_owner_able_to_purge() -> Result<()> {
     fs::remove_file(receipts(&f))?;
     fs::write(
         &settings,
-        owner.replace(source::URL, "git@example.invalid:org/other.git"),
+        owner.patch(source::URL, "git@example.invalid:org/other.git"),
     )?;
     let rejected = f.command("remote").args(["up", "demo"]).output()?;
     assert!(!rejected.status.success());
@@ -502,7 +503,7 @@ fn a_rejected_second_client_leaves_the_owner_able_to_purge() -> Result<()> {
 fn oversized_clone_output_fails_without_saving_a_receipt() -> Result<()> {
     let f = source::git_fixture()?;
     let ssh = f.0.join("ssh");
-    let flooding = fs::read_to_string(&ssh)?.replace(
+    let flooding = fs::read_to_string(&ssh)?.patch(
         "exec /bin/sh -c \"$6\"",
         "case \"$6\" in *sshpod-clone*) /bin/sh -c \"$6\"; status=$?; yes flood | head -c 1048576; exit \"$status\";; esac\nexec /bin/sh -c \"$6\"",
     );
@@ -634,7 +635,7 @@ fn provider_paths_with_spaces_quotes_and_newlines_cross_the_transport() -> Resul
         .args(["topic", "record"])
         .output()?;
     let published = success(clone)?;
-    let receipt = fs::read_to_string(receipts(&f))?.replace(&token(&f)?, published.trim());
+    let receipt = fs::read_to_string(receipts(&f))?.patch(&token(&f)?, published.trim());
     fs::write(receipts(&f), receipt)?;
     absent_podman(&f)?;
     let report = success(delete_command(&f, false).env("HOME", &home).output()?)?;

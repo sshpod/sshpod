@@ -1,5 +1,6 @@
 //! Exercise the pull command against real Git repositories and a Podman shim.
 
+use crate::Patch as _;
 use std::{fs, path::PathBuf, process::Output};
 
 use anyhow::{Context, Result, ensure};
@@ -78,7 +79,7 @@ impl PullFixture {
  exec "$@";;
 *) exit 99;;
 esac
-"#).replace("'container inspect') [", r#"'container inspect')
+"#).patch("'container inspect') [", r#"'container inspect')
  if [ "$4" = '{{json .Mounts}}' ]; then cat "$HOME/mounts"; exit; fi
  ["#),
         )?;

@@ -11,7 +11,7 @@ fn grant_provider(f: &Fixture, provider: &str) -> Result<()> {
     let transport = if provider == "local" { "local" } else { "ssh" };
     fs::write(
         &path,
-        fs::read_to_string(&path)?.replace(
+        fs::read_to_string(&path)?.patch(
             &format!("type: {transport}"),
             &format!("type: {transport}\n    allow: [raw-run-args]"),
         ),
@@ -38,7 +38,7 @@ fn raw_approval_precedes_hooks_build_creation_and_journal_on_both_transports() -
             let podman = f.0.join("custom podman");
             script(
                 &podman,
-                &fs::read_to_string(&podman)?.replace(
+                &fs::read_to_string(&podman)?.patch(
                     "    create)",
                     "    build) printf '%s\\n' \"$@\" > build-args; echo \"$CID\" ;;\n    create)",
                 ),
@@ -54,7 +54,7 @@ fn raw_approval_precedes_hooks_build_creation_and_journal_on_both_transports() -
                 script(
                     &ssh,
                     &fs::read_to_string(&ssh)?
-                        .replace("exec /bin/sh", "export H=SENTINELHOST\nexec /bin/sh"),
+                        .patch("exec /bin/sh", "export H=SENTINELHOST\nexec /bin/sh"),
                 )?;
                 command.env("H", "wrong-client-value");
             } else {
@@ -232,7 +232,7 @@ fn check_reports_raw_requirements_without_authorizing_and_compose_never_requests
             script(
                 &podman,
                 &fs::read_to_string(&podman)?
-                    .replace("    --version)", "    info) exit 0 ;;\n    --version)"),
+                    .patch("    --version)", "    info) exit 0 ;;\n    --version)"),
             )?;
         }
         let mut command = f.command("local");

@@ -544,7 +544,7 @@ fn resolution_failure_withholds_output_and_empty_inherited_records_are_normalize
     let f = fixture()?;
     script(
         &f.0.join("devcontainer"),
-        &include_str!("../fixtures/compose-feature-builder.sh").replace(
+        &include_str!("../fixtures/compose-feature-builder.sh").patch(
             "cat \"$HOME/manifests/${4##*@sha256:}\"",
             "echo private-property-value; exit 9",
         ),

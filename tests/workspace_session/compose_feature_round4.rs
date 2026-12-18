@@ -169,7 +169,7 @@ fn builder_requires_a_fifo_and_either_session_launcher() -> Result<()> {
             fs::remove_file(f.0.join("without-setsid/perl"))?;
         }
         // Keep the simulated provider's GNU utilities on macOS.
-        let path = provider_fixture::path(&f).replace("/usr/bin:/bin", &filtered);
+        let path = provider_fixture::path(&f).patch("/usr/bin:/bin", &filtered);
         let output = f
             .command("local")
             .current_dir(f.0.join("project"))

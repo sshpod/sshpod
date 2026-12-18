@@ -256,7 +256,7 @@ fn a_root_git_target_accepts_linked_ancestors_and_exact_start_directory_whitespa
     let ssh = f.0.join("ssh");
     script(
         &ssh,
-        &fs::read_to_string(&ssh)?.replace("cd \"$HOME\"", "cd \"$START_DIRECTORY\""),
+        &fs::read_to_string(&ssh)?.patch("cd \"$HOME\"", "cd \"$START_DIRECTORY\""),
     )?;
     for (directory, name) in [("start", "first"), ("start ", "second")] {
         let start = f.0.join(directory);

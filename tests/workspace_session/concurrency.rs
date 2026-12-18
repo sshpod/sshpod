@@ -2,6 +2,7 @@
 //! processes. A Podman fixture parks one process at a chosen call through a
 //! pair of named pipes, so every interleaving below is deterministic.
 
+use crate::Patch as _;
 use std::{
     fmt::Write,
     fs::{self, DirBuilder, File},
@@ -481,9 +482,9 @@ fn a_rebuild_installs_the_dotfiles_its_journal_checkpoint_saved() -> Result<()> 
         let parked = Parked::start(&f, "rebuild", &mut rebuild, None)?;
         let before = settings(&f)?;
         let edited = if change {
-            before.replace("script: bootstrap.sh\n", "script: other.sh\n")
+            before.patch("script: bootstrap.sh\n", "script: other.sh\n")
         } else {
-            before.replace(DOTFILES, "")
+            before.patch(DOTFILES, "")
         };
         ensure!(edited != before, "the dotfiles were not edited: {before}");
         fs::write(&path, &edited)?;
@@ -687,7 +688,7 @@ fn a_provider_delete_in_progress_refuses_a_second_delete_and_a_re_add() -> Resul
     // Once the held delete has committed, a second delete still never reads
     // the configuration while the first holds the lock: it is refused as
     // busy, not as a missing provider.
-    let committed = before.replace("extra:", "spare:");
+    let committed = before.patch("extra:", "spare:");
     ensure!(
         committed != before,
         "the provider was not renamed: {before}"

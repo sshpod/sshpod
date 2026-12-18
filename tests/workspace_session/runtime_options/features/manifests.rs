@@ -317,7 +317,7 @@ fn transitive_oci_features_need_a_frozen_lock_and_runtime_approval() -> Result<(
         ]);
         set_label(&f, &entries)?;
         let builder = f.0.join("devcontainer");
-        let stub = fs::read_to_string(&builder)?.replace(
+        let stub = fs::read_to_string(&builder)?.patch(
             "build) echo build",
             "build) for last do :; done; test \"$last\" = --frozen-lockfile; echo build",
         );

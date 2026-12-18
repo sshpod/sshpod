@@ -249,7 +249,7 @@ fn container_checks_gits_default_system_config_when_enabled() -> Result<()> {
     script(
         &podman,
         &fs::read_to_string(&podman)?
-            .replace(r#" GIT_CONFIG_SYSTEM="$FIXTURE_ROOT/container/system""#, ""),
+            .patch(r#" GIT_CONFIG_SYSTEM="$FIXTURE_ROOT/container/system""#, ""),
     )?;
     script(
         &f.0.join("git"),

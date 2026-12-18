@@ -1,5 +1,6 @@
 //! Pull shares runtime authorization, saved identity, and verified config reads.
 use super::{PullFixture, fixture_git, script};
+use crate::Patch as _;
 use anyhow::Result;
 use serde_json::json;
 use std::fs;
@@ -16,13 +17,13 @@ fn pull_uses_verified_feature_environment_and_rejects_a_changed_label() -> Resul
     fs::write(&image_label, LABEL)?;
     let original = fs::read_to_string(&podman)?;
     let record = format!("v3:v1:pull:0/{BASE_DIGEST}///{LABEL_DIGEST}");
-    let updated = original.replace(
+    let updated = original.patch(
         r#""sshpod.provider":"%s""#,
         &format!(r#""sshpod.provider":"%s","sshpod.fingerprint":"v1:pull","sshpod.image-metadata":"{record}""#),
-    ).replace(
+    ).patch(
         "if [ \"$4\" = '{{json .Mounts}}'",
         "if [ \"$4\" = '{{index .Config.Labels \"devcontainer.metadata\"}}' ]; then cat \"$HOME/container-label\"; exit; fi\n if [ \"$4\" = '{{json .Mounts}}'",
-    ).replace("'MODE=hi there'", "'MODE=hi there\nZ_FEATURE=feature-env'");
+    ).patch("'MODE=hi there'", "'MODE=hi there\nZ_FEATURE=feature-env'");
     script(&podman, &updated)?;
     let expected = f.update_upstream("with-environment")?;
     let output = f.pull()?;
@@ -32,7 +33,7 @@ fn pull_uses_verified_feature_environment_and_rejects_a_changed_label() -> Resul
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(f.head()?, expected);
-    fs::write(&image_label, LABEL.replace("feature-env", "tampered"))?;
+    fs::write(&image_label, LABEL.patch("feature-env", "tampered"))?;
     f.update_upstream("after-tampering")?;
     f.rejects("container Feature environment metadata changed since creation")?;
     assert_eq!(f.head()?, expected);
@@ -71,10 +72,10 @@ fn pull_uses_numeric_identity_and_refuses_a_changed_selector() -> Result<()> {
     let f = PullFixture::new()?;
     let podman = f.fixture.0.join("custom podman");
     let original = fs::read_to_string(&podman)?;
-    let mapped = original.replace(
+    let mapped = original.patch(
         r#""sshpod.provider":"%s""#,
         r#""sshpod.provider":"%s","sshpod.fingerprint":"v1:pull","sshpod.user-mapping":"v1:v1:pull:auto:1234:5678:0:0:remoteUser=developer""#,
-    ).replace("[ \"$5\" = developer ]", "[ \"$5\" = 1234:5678 ]");
+    ).patch("[ \"$5\" = developer ]", "[ \"$5\" = 1234:5678 ]");
     assert_ne!(mapped, original);
     script(&podman, &mapped)?;
     assert!(f.pull()?.status.success());
@@ -139,7 +140,7 @@ fn pull_authorizes_recorded_feature_requests_with_provider_grants() -> Result<()
     let f = PullFixture::new()?;
     let podman = f.fixture.0.join("custom podman");
     let original = fs::read_to_string(&podman)?;
-    let recorded = original.replace(
+    let recorded = original.patch(
         r#""sshpod.provider":"%s""#,
         r#""sshpod.provider":"%s","sshpod.fingerprint":"v1:pull","sshpod.feature-runtime":"v1:v1:pull:capAdd CHOWN""#,
     );
@@ -182,7 +183,7 @@ fn pull_authorizes_recorded_feature_requests_with_provider_grants() -> Result<()
     let original = fs::read_to_string(&settings)?;
     fs::write(
         settings,
-        original.replace(
+        original.patch(
             "  remote:\n    type: ssh",
             "  remote:\n    allow: [cap-add:CHOWN]\n    type: ssh",
         ),
@@ -216,7 +217,7 @@ fn pull_agent_forwarding_respects_flags_and_provider_default() -> Result<()> {
     let original = fs::read_to_string(&settings)?;
     fs::write(
         &settings,
-        original.replace(
+        original.patch(
             "  remote:\n    type: ssh",
             "  remote:\n    forwardAgent: true\n    type: ssh",
         ),

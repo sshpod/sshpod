@@ -35,7 +35,7 @@ fn grant_provider(f: &Fixture, provider: &str) -> Result<()> {
     let transport = if provider == "local" { "local" } else { "ssh" };
     fs::write(
         &path,
-        fs::read_to_string(&path)?.replace(
+        fs::read_to_string(&path)?.patch(
             &format!("type: {transport}"),
             &format!("type: {transport}\n    allow: [selinux-label-disable]"),
         ),
@@ -62,7 +62,7 @@ fn label_disable_requires_user_approval_before_any_creation_side_effect() -> Res
             let podman = f.0.join("custom podman");
             script(
                 &podman,
-                &fs::read_to_string(&podman)?.replace(
+                &fs::read_to_string(&podman)?.patch(
                     "    create)",
                     "    build) printf '%s\\n' \"$@\" > build-args; echo \"$CID\" ;;\n    create)",
                 ),
@@ -124,7 +124,7 @@ fn check_reports_security_requirements_and_provider_grants_without_creation() ->
     let podman = f.0.join("custom podman");
     script(
         &podman,
-        &fs::read_to_string(&podman)?.replace("    create)", "    info) exit 0 ;;\n    create)"),
+        &fs::read_to_string(&podman)?.patch("    create)", "    info) exit 0 ;;\n    create)"),
     )?;
     write_config(
         &f,
@@ -483,7 +483,7 @@ fn creation_failure_propagates_without_retrying_weaker_security_options() -> Res
         let podman = f.0.join("custom podman");
         script(
             &podman,
-            &fs::read_to_string(&podman)?.replace(
+            &fs::read_to_string(&podman)?.patch(
                 "        test -s fingerprint",
                 "        printf 'security creation failed\\n' >&2\n        exit 125",
             ),

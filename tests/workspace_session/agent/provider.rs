@@ -1,4 +1,5 @@
 use super::{Fixture, fake_agent, fixture, script};
+use crate::Patch as _;
 use anyhow::{Context, Result, ensure};
 use std::fs;
 
@@ -8,7 +9,7 @@ pub(super) fn remote_fixture() -> Result<Fixture> {
     let podman = f.0.join("custom podman");
     script(
         &podman,
-        &fs::read_to_string(&podman)?.replace(
+        &fs::read_to_string(&podman)?.patch(
             r#""sshpod.provider":"local""#,
             r#""sshpod.provider":"remote""#,
         ),
@@ -24,7 +25,7 @@ fn remote_transport(f: &Fixture) -> Result<()> {
     // A lease records its argv. OpenSSH would create the remote listener;
     // a bound socket models it, and LEASE_DONE receives the lease's status
     // once its script exits.
-    script(&ssh, &fs::read_to_string(&ssh)?.replace(
+    script(&ssh, &fs::read_to_string(&ssh)?.patch(
         "while [ \"$1\" = -o ]; do shift 2; done",
         r#"argv=$(printf '%s\n' "$@")
 while [ "$1" = -o ]; do shift 2; done
@@ -39,7 +40,7 @@ if [ "$1" = -T ] && [ "$2" = -R ]; then
     [ -z "${LEASE_DONE:-}" ] || printf '%s\n' "$status" > "$LEASE_DONE"
     exit "$status"
 fi"#)
-    .replace(
+    .patch(
         r#"exec /bin/sh -c "$6""#,
         r#"case "$6" in *' sshpod-agent-generation '*)
     exec /bin/sh -c "\"\$HOME/generation-shell\" ${6#/bin/sh }";;
@@ -149,7 +150,7 @@ fn forward_by_default(f: &Fixture) -> Result<()> {
     let config = f.0.join("sshpod/config.yaml");
     fs::write(
         &config,
-        fs::read_to_string(&config)?.replace("type: ssh", "type: ssh\n    forwardAgent: true"),
+        fs::read_to_string(&config)?.patch("type: ssh", "type: ssh\n    forwardAgent: true"),
     )?;
     Ok(())
 }
@@ -176,7 +177,7 @@ fn ssh_lease_publishes_a_shared_socket_and_unlinks_it_on_exit() -> Result<()> {
     let podman = f.0.join("custom podman");
     script(
         &podman,
-        &fs::read_to_string(&podman)?.replace(
+        &fs::read_to_string(&podman)?.patch(
             "printf '%s\\n' \"$@\" > hook-args",
             r#"printf '%s\n' "$@" > hook-args
     for arg do
@@ -321,7 +322,7 @@ fn ssh_rollback_restores_a_wiped_generation_through_the_provider_script() -> Res
     remote_transport(&f)?;
     forward_by_default(&f)?;
     let root = f.0.canonicalize()?;
-    let podman = include_str!("../../fixtures/podman-rebuild.sh").replace(
+    let podman = include_str!("../../fixtures/podman-rebuild.sh").patch(
         "[ ! -f fail-stop ] || exit 1",
         r#"[ ! -f fail-stop ] || exit 1
                 if [ -f wipe-on-stop ] && case "$(cat "$container/name")" in sshpod-demo-remote.*) true;; *) false;; esac; then

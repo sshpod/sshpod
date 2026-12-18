@@ -291,7 +291,7 @@ fn a_dockerfile_workspace_publishes_through_preparation_and_creation() -> Result
         let podman = f.0.join("custom podman");
         script(
             &podman,
-            &fs::read_to_string(&podman)?.replace(
+            &fs::read_to_string(&podman)?.patch(
                 "    create)",
                 "    build) printf '%s\\n' \"$@\" > build-args; echo \"$CID\" ;;\n    create)",
             ),

@@ -1,5 +1,6 @@
 //! Verify SSH host entries and the stdio transport through the CLI.
 
+use crate::Patch as _;
 use std::fs;
 
 use anyhow::{Result, ensure};
@@ -33,7 +34,7 @@ fn stalling_inspection(provider: &str) -> Result<()> {
     let podman = f.0.join("custom podman");
     script(
         &podman,
-        &fs::read_to_string(&podman)?.replace(
+        &fs::read_to_string(&podman)?.patch(
             " echo observed",
             " printf '%s\\n' \"$$\" > \"$HOME/inspection-pid\"\n exec sleep 35\n echo observed",
         ),
@@ -200,7 +201,7 @@ workspaces:
 fn checks_the_relay_for_an_ssh_banner_before_printing_the_entry() -> Result<()> {
     let f = Fixture::new()?;
     let ssh = f.0.join("ssh");
-    let fixture = fs::read_to_string(&ssh)?.replace(
+    let fixture = fs::read_to_string(&ssh)?.patch(
         "#!/bin/sh\n",
         "#!/bin/sh\n[ \"$1\" = -o ] && [ \"$2\" = BatchMode=yes ] || exit 98\nwhile [ \"$1\" = -o ]; do shift 2; done\n",
     );

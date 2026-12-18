@@ -1,5 +1,6 @@
 //! Check the structured inspection contract through the binary.
 
+use crate::Patch as _;
 use std::{fs, os::unix::fs::symlink};
 
 use anyhow::{Context, Result, ensure};
@@ -11,7 +12,7 @@ use super::Fixture;
 fn reports_remote_health_and_uptime_only_for_a_running_container() -> Result<()> {
     let f = Fixture::new()?;
     let podman = f.0.join("custom podman");
-    let script = fs::read_to_string(&podman)?.replace(
+    let script = fs::read_to_string(&podman)?.patch(
         r#""State":{"Status":"%s"}"#,
         r#""State":{"Status":"%s","StartedAt":"2025-12-01T03:04:05Z","HealthStatus":"unhealthy"}"#,
     );
@@ -118,7 +119,7 @@ fn prints_structured_inspection_results_and_redacts_repository_credentials() -> 
     let saved = fs::read_to_string(&settings)?;
     fs::write(
         &settings,
-        saved.replace("        pendingHook: postStart\n", ""),
+        saved.patch("        pendingHook: postStart\n", ""),
     )?;
     let complete = read(&["status", "demo", "--provider", "local"])?;
     assert_eq!(complete.get("setup"), Some(&Value::from("complete")));

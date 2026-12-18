@@ -1,5 +1,6 @@
 //! Verify how `dockerComposeFile` entries and their paths reach the provider.
 
+use crate::Patch as _;
 use std::{fs, os::unix::fs::symlink, path::Path};
 
 use anyhow::{Context, Result};
@@ -212,7 +213,7 @@ fn a_dropped_ssh_connection_names_the_stage_without_remote_output() -> Result<()
         // OpenSSH exits 255 when the connection drops, after its own diagnostic.
         script(
             &ssh,
-            &fake.replace(
+            &fake.patch(
                 "exec /bin/sh -c \"$6\"",
                 &format!(
                     r#"drop=$(cat "$HOME/ssh-drop")

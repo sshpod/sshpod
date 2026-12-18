@@ -1,5 +1,6 @@
 //! Verify Compose lifecycle and workspace service configuration at the CLI boundary.
 
+use crate::Patch as _;
 use std::{fs, process::Output};
 
 use anyhow::{Context, Result, ensure};
@@ -168,7 +169,7 @@ fn compose_relabels_only_the_new_checkout_bind_on_selinux_providers() -> Result<
     let ssh = f.0.join("ssh");
     script(
         &ssh,
-        &fs::read_to_string(&ssh)?.replace(
+        &fs::read_to_string(&ssh)?.patch(
             "exec /bin/sh -c \"$6\"",
             r#"command=$(printf '%s' "$6" | sed "s|/sys/fs/selinux/enforce|$HOME/selinux-enforce|g")
 exec /bin/sh -c "$command""#,
@@ -371,8 +372,8 @@ fn compose_observed_host_network_blocks_forward_and_checked_ssh_configuration() 
         script(
             &podman,
             &fs::read_to_string(&podman)?
-                .replace("compose_project_default", "host")
-                .replace(
+                .patch("compose_project_default", "host")
+                .patch(
                     "    'exec '*)",
                     "    'exec '*)\n        echo exec >> \"$HOME/relay-executions\"",
                 ),
@@ -411,8 +412,7 @@ fn compose_attach_and_exec_keep_custom_socket_after_one_default_warning() -> Res
     let settings = f.0.join("sshpod/config.yaml");
     fs::write(
         &settings,
-        fs::read_to_string(&settings)?
-            .replace("type: local", "type: local\n    forwardAgent: true"),
+        fs::read_to_string(&settings)?.patch("type: local", "type: local\n    forwardAgent: true"),
     )?;
     let default_up = workspace_command(&f, "local", "up", &[])?;
     assert!(succeeded(default_up)?.contains("created and started"));
@@ -428,7 +428,7 @@ fn compose_attach_and_exec_keep_custom_socket_after_one_default_warning() -> Res
     let podman = f.0.join("custom podman");
     script(
         &podman,
-        &fs::read_to_string(&podman)?.replace(
+        &fs::read_to_string(&podman)?.patch(
             "cd \"$HOME/project\"",
             r#"if [ "$2" = -i ]; then
             printf '%s\n' "$@"
@@ -543,7 +543,7 @@ fn rejects_foreign_or_changed_stack_and_invalid_service_selection() -> Result<()
     let f = fixture()?;
     let config = f.0.join("project/.devcontainer/devcontainer.json");
     let compose = f.0.join("project/compose.yaml");
-    fs::write(&config, CONFIG.replace("\"db\"", "\"-db\""))?;
+    fs::write(&config, CONFIG.patch("\"db\"", "\"-db\""))?;
     let invalid = workspace_command(&f, "local", "up", &[])?;
     assert!(!invalid.status.success());
     assert!(
@@ -552,7 +552,7 @@ fn rejects_foreign_or_changed_stack_and_invalid_service_selection() -> Result<()
 
     fs::write(
         &config,
-        CONFIG.replace("../compose.yaml", "../../outside.yaml"),
+        CONFIG.patch("../compose.yaml", "../../outside.yaml"),
     )?;
     fs::write(f.0.join("outside.yaml"), SERVICES)?;
     let outside = workspace_command(&f, "local", "up", &[])?;
@@ -562,7 +562,7 @@ fn rejects_foreign_or_changed_stack_and_invalid_service_selection() -> Result<()
 
     fs::write(&config, CONFIG)?;
     succeeded(workspace_command(&f, "local", "up", &[])?)?;
-    fs::write(&compose, SERVICES.replace("alpine", "busybox"))?;
+    fs::write(&compose, SERVICES.patch("alpine", "busybox"))?;
     let drift = workspace_command(&f, "local", "up", &[])?;
     assert!(!drift.status.success());
     assert!(String::from_utf8_lossy(&drift.stderr).contains("Compose configuration drift"));
@@ -590,11 +590,11 @@ fn resumes_a_failed_creation_hook_in_the_existing_compose_service() -> Result<()
     let f = fixture()?;
     let config = f.0.join("project/.devcontainer/devcontainer.json");
     let setup = CONFIG
-        .replace(
+        .patch(
             "\"postCreateCommand\"",
             "\"onCreateCommand\": \"echo on-create >> trace\", \"postCreateCommand\"",
         )
-        .replace(
+        .patch(
             "echo create >> trace",
             "test -f ready && echo create >> trace",
         );
@@ -661,7 +661,7 @@ fn retries_changed_compose_configuration_if_no_service_was_created() -> Result<(
     let project = fs::read_to_string(f.0.join("compose-project"))?;
     fs::write(
         f.0.join("project/compose.yaml"),
-        SERVICES.replace("alpine", "busybox"),
+        SERVICES.patch("alpine", "busybox"),
     )?;
     succeeded(workspace_command(&f, "local", "up", &[])?)?;
     assert_eq!(fs::read_to_string(f.0.join("compose-project"))?, project);
@@ -673,11 +673,11 @@ fn selects_a_profiled_primary_with_the_default_services() -> Result<()> {
     let f = fixture()?;
     fs::write(
         f.0.join("project/.devcontainer/devcontainer.json"),
-        CONFIG.replace(r#", "runServices": ["db"]"#, ""),
+        CONFIG.patch(r#", "runServices": ["db"]"#, ""),
     )?;
     fs::write(
         f.0.join("project/compose.yaml"),
-        SERVICES.replace(
+        SERVICES.patch(
             "app: {image: alpine}",
             "app: {image: alpine, profiles: [dev]}",
         ),
@@ -759,7 +759,7 @@ fn legacy_compose_binding_keeps_its_name_and_fingerprint() -> Result<()> {
         "missing Compose fingerprint: {saved}"
     );
     // An earlier release saved the Compose state without the name.
-    let legacy = saved.replace(recorded, "");
+    let legacy = saved.patch(recorded, "");
     ensure!(legacy != saved, "missing recorded name: {saved}");
 
     for remove_service in [false, true] {

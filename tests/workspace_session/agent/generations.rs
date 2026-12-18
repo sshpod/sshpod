@@ -1,4 +1,5 @@
 use super::{Fixture, fake_agent, script};
+use crate::Patch as _;
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, DirBuilder},
@@ -46,13 +47,13 @@ fn stoppable(f: &Fixture) -> Result<()> {
     script(
         &podman,
         &fs::read_to_string(&podman)?
-            .replace(r#""Status":"running""#, r#""Status":"%s""#)
-            .replace(r#""$CID" "$labels""#, r#""$CID" "$(cat status)" "$labels""#)
-            .replace(
+            .patch(r#""Status":"running""#, r#""Status":"%s""#)
+            .patch(r#""$CID" "$labels""#, r#""$CID" "$(cat status)" "$labels""#)
+            .patch(
                 "start:*) ;;",
                 r#"start:*) test -d "$(cat source)" || exit 125; echo running > status;; "#,
             )
-            .replace("create:*)", "create:*) exit 94;"),
+            .patch("create:*)", "create:*) exit 94;"),
     )?;
     fs::write(f.0.join("status"), "exited")?;
     Ok(())
@@ -64,7 +65,7 @@ fn failed_creates_leave_no_generation_records_or_directories() -> Result<()> {
     let podman = f.0.join("custom podman");
     script(
         &podman,
-        &fs::read_to_string(&podman)?.replace(
+        &fs::read_to_string(&podman)?.patch(
             "touch created",
             "echo 'fixture create failure' >&2\n        exit 42",
         ),
@@ -233,7 +234,7 @@ fn failed_create_reports_both_creation_and_cleanup_failure() -> Result<()> {
     let podman = f.0.join("custom podman");
     script(
         &podman,
-        &fs::read_to_string(&podman)?.replace(
+        &fs::read_to_string(&podman)?.patch(
             "touch created",
             r#"
         mkdir "$(cat source)/blocked"
@@ -259,13 +260,13 @@ fn failed_create_reports_both_creation_and_cleanup_failure() -> Result<()> {
 fn rebuild_commits_or_rolls_back_only_its_own_generation() -> Result<()> {
     let f = Fixture::new()?;
     let root = f.0.canonicalize()?;
-    let podman = include_str!("../../fixtures/podman-rebuild.sh").replace(
+    let podman = include_str!("../../fixtures/podman-rebuild.sh").patch(
         "[ ! -f fail-stop ] || exit 1",
         r#"[ ! -f fail-stop ] || exit 1
                 if [ -f "$HOME/wipe-on-stop" ] && case "$(cat "$container/name")" in sshpod-demo-local.*) true;; *) false;; esac; then
                     rmdir "$(cat "$container/source")" && touch "$HOME/wiped"
                 fi"#,
-    ).replace(
+    ).patch(
         "        rm -r -- \"$container\"\n",
         r#"        case "$(cat "$container/name")" in sshpod-previous-*)
             if [ -f "$container/source" ]; then

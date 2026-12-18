@@ -1,5 +1,6 @@
 //! Verify SSH Git targets that use a checkout subdirectory as the workspace.
 
+use crate::Patch as _;
 use std::{
     fs,
     os::unix::fs::symlink,
@@ -353,7 +354,7 @@ fn reports_a_failed_resolution_transport() -> Result<()> {
     let f = monorepo(&[], &[])?;
     success(up(&f, "current")?)?;
     let ssh = f.0.join("ssh");
-    let shim = fs::read_to_string(&ssh)?.replace(
+    let shim = fs::read_to_string(&ssh)?.patch(
         "exec /bin/sh",
         "case \"$6\" in *sshpod-subdir*) exit 255 ;; esac\nexec /bin/sh",
     );
@@ -379,7 +380,7 @@ fn mount_checks_apply_to_the_physical_directory() -> Result<()> {
         ("co:lon", None),
     ] {
         let config = format!("{name}/.devcontainer.json");
-        let with_hook = PLAIN_CONFIG.replace(
+        let with_hook = PLAIN_CONFIG.patch(
             "\"image\":",
             "\"initializeCommand\":\"touch \\\"$HOME/init\\\"\",\"image\":",
         );
@@ -430,7 +431,7 @@ fn builds_relative_to_the_selected_configuration() -> Result<()> {
         ],
         &[],
     )?;
-    let podman = include_str!("../fixtures/podman-lifecycle.sh").replace(
+    let podman = include_str!("../fixtures/podman-lifecycle.sh").patch(
         "build) echo \"$IMAGE_ID\" ;;",
         "build) printf '%s\\n' \"$@\" > build-args; echo \"$IMAGE_ID\" ;;",
     );

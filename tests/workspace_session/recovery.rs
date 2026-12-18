@@ -1,5 +1,6 @@
 //! End-to-end recovery and locking checks using disposable CLI fixtures.
 
+use crate::Patch as _;
 use std::fs;
 
 use anyhow::{Result, ensure};
@@ -109,8 +110,8 @@ fn rebuild_recovery_removes_the_container_selected_by_the_commit_point() -> Resu
     )?;
     let settings = f.0.join("sshpod/config.yaml");
     let original = fs::read_to_string(&settings)?
-        .replace("type: local", "type: local\n    allow: [host-network]")
-        .replace("type: ssh", "type: ssh\n    allow: [selinux-label-disable]");
+        .patch("type: local", "type: local\n    allow: [host-network]")
+        .patch("type: ssh", "type: ssh\n    allow: [selinux-label-disable]");
     let initial: serde_json::Value = serde_saphyr::from_str(&original)?;
     let operations = f.0.join("recovery-operations");
     let replacement = "b".repeat(64);

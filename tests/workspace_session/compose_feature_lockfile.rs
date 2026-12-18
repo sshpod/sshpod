@@ -151,7 +151,7 @@ fn locked_manifests_are_fetched_only_by_digest_and_must_match_the_lockfile() -> 
     )?;
     script(
         &f.0.join("devcontainer"),
-        &include_str!("../fixtures/compose-feature-builder.sh").replace(
+        &include_str!("../fixtures/compose-feature-builder.sh").patch(
             "cat \"$HOME/manifests/${4##*@sha256:}\"",
             "cat \"$HOME/manifests/${4##*@sha256:}\" >&2; exit 9",
         ),

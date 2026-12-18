@@ -1,6 +1,7 @@
 //! Read-only object mounts across provider transport and container reuse.
 
 use super::{Fixture, script};
+use crate::Patch as _;
 use anyhow::{Result, ensure};
 use std::fs;
 
@@ -35,7 +36,7 @@ fn mount_fixture(readonly: Option<bool>) -> Result<Fixture> {
     write_mount_config(&f, readonly)?;
     script(
         &f.0.join("custom podman"),
-        &include_str!("../fixtures/podman-lifecycle.sh").replace(
+        &include_str!("../fixtures/podman-lifecycle.sh").patch(
             "cd \"$HOME\"\n",
             "cd \"$HOME\"\nprintf '%s\\n' \"$1\" >> operations\n",
         ),

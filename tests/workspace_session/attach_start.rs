@@ -1,5 +1,6 @@
 //! Verify startup and local provisioning logs through the CLI.
 
+use crate::Patch as _;
 use std::{fs, os::unix::fs::PermissionsExt, process::Output};
 
 use anyhow::{Context, Result, ensure};
@@ -98,7 +99,7 @@ fn warm_git_workspace_attach_uses_three_ssh_invocations() -> Result<()> {
     )?;
 
     let ssh = f.0.join("ssh");
-    let fixture = fs::read_to_string(&ssh)?.replace(
+    let fixture = fs::read_to_string(&ssh)?.patch(
         r#"exec /bin/sh -c "$6""#,
         r#"case "$6" in
     *"container inspect"*) echo inspect ;;

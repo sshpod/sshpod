@@ -1,6 +1,7 @@
 //! Purge regressions through the CLI: receipt durability and damage, retry
 //! safety, settled vetoes after shutdown, and status guidance.
 
+use crate::Patch as _;
 use std::{
     fmt::Write,
     fs,
@@ -697,7 +698,7 @@ case "$1 $2" in
 *) exit 99;;
 esac
 "#
-            .replace("LABELS", labels),
+            .patch("LABELS", labels),
         )?;
         let recovery = "sshpod delete demo --provider remote --purge";
         let status = |json: bool| -> Result<String> {

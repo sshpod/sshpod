@@ -1,3 +1,4 @@
+use crate::Patch as _;
 use std::{fs, process::Output};
 
 use anyhow::{Context, Result, ensure};
@@ -56,7 +57,7 @@ esac"#,
     )?;
     projecting_podman(f, ROOTLESS_INFO, "--version")?;
     let fixture = fs::read_to_string(f.0.join("custom podman"))?;
-    Ok(fixture.replace(
+    Ok(fixture.patch(
         "--version) exit 0 ;;",
         "--version) printf '%s\\n' \"$PODMAN_VERSION\"; exit 0 ;;",
     ))
@@ -143,7 +144,7 @@ fn doctor_grades_the_installed_restart_unit_even_with_a_conflicting_version() ->
         let body = if scope == "user" {
             fixture.clone()
         } else {
-            fixture.replace(ROOTLESS_INFO, "[false,false,false,null,null]")
+            fixture.patch(ROOTLESS_INFO, "[false,false,false,null,null]")
         };
         script(&podman, &body)?;
         fs::write(
@@ -175,7 +176,7 @@ fn doctor_accepts_a_unit_that_names_the_executable_by_its_resolved_path() -> Res
     let resolved = resolved.to_str().context("fixture needs a UTF-8 path")?;
     fs::write(
         f.0.join("restart.service"),
-        NEW.replace("@@PODMAN@@", resolved),
+        NEW.patch("@@PODMAN@@", resolved),
     )?;
     let output = doctor(&f, "user", "enabled", true, "podman version 5.8.2")?;
     verify_restart_rows(
@@ -196,12 +197,12 @@ fn doctor_keeps_unverifiable_executables_and_oversized_versions_advisory() -> Re
         .context("fixture needs a UTF-8 Podman path")?;
     fs::write(
         f.0.join("restart.service"),
-        NEW.replace("@@PODMAN@@", executable),
+        NEW.patch("@@PODMAN@@", executable),
     )?;
 
     script(
         &podman,
-        &fixture.replace(
+        &fixture.patch(
             "printf '%s\\n' \"$PODMAN_VERSION\"; exit 0",
             "exec head -c 70000 /dev/zero",
         ),
@@ -287,8 +288,8 @@ fn doctor_advises_enabling_the_service_only_when_the_unit_would_honor_the_policy
     let executable = podman
         .to_str()
         .context("fixture needs a UTF-8 Podman path")?;
-    let new = NEW.replace("@@PODMAN@@", executable);
-    let old = OLD.replace("@@PODMAN@@", executable);
+    let new = NEW.patch("@@PODMAN@@", executable);
+    let old = OLD.patch("@@PODMAN@@", executable);
     let advice = "enable podman-restart.service";
 
     // Podman older than 5.8: the unit ignores the policy, enabled or not.

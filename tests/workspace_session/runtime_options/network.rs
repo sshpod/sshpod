@@ -11,7 +11,7 @@ fn grant_provider(f: &Fixture, provider: &str) -> Result<()> {
     let transport = if provider == "local" { "local" } else { "ssh" };
     fs::write(
         &path,
-        fs::read_to_string(&path)?.replace(
+        fs::read_to_string(&path)?.patch(
             &format!("type: {transport}"),
             &format!("type: {transport}\n    allow: [host-network]"),
         ),
@@ -27,7 +27,7 @@ fn check_with_provider_reports_approved_host_network() -> Result<()> {
     let podman = f.0.join("custom podman");
     script(
         &podman,
-        &fs::read_to_string(&podman)?.replace("'--version ')", "'info ') exit 0;;\n'--version ')"),
+        &fs::read_to_string(&podman)?.patch("'--version ')", "'info ') exit 0;;\n'--version ')"),
     )?;
     let output = f
         .command("local")
@@ -123,7 +123,7 @@ fn host_network_approval_precedes_initialization_build_create_and_journal() -> R
             let podman = f.0.join("custom podman");
             script(
                 &podman,
-                &fs::read_to_string(&podman)?.replace(
+                &fs::read_to_string(&podman)?.patch(
                     "    create)",
                     "    build) printf '%s\\n' \"$@\" > build-args; echo \"$CID\" ;;\n    create)",
                 ),
@@ -251,7 +251,7 @@ fn network_drift_both_ways_requires_rebuild_and_denial_has_no_side_effects() -> 
         let f = namespace_fixture(Value::Null)?;
         script(
             &f.0.join("custom podman"),
-            &include_str!("../../fixtures/podman-rebuild.sh").replace(
+            &include_str!("../../fixtures/podman-rebuild.sh").patch(
                 "case \"$1\" in",
                 "printf '%s\\n' \"$1\" >> operations\ncase \"$1\" in",
             ),
@@ -326,13 +326,9 @@ fn network_drift_both_ways_requires_rebuild_and_denial_has_no_side_effects() -> 
 fn legacy_fingerprintless_container_is_reused_without_applying_host_mode() -> Result<()> {
     for provider in ["local", "remote"] {
         let f = namespace_fixture(json!(["--network=host"]))?;
-        let podman = f.0.join("custom podman");
-        script(
-            &podman,
-            &fs::read_to_string(&podman)?
-                .replace(r#","sshpod.fingerprint":"%s""#, "")
-                .replace(r#" "$(cat fingerprint)""#, ""),
-        )?;
+        // The fixture reports no fingerprint label until a container is created
+        // through it, so the existing container is one from before fingerprints.
+        assert!(!f.0.join("fingerprint").exists());
         for state in ["running", "exited"] {
             fs::write(f.0.join("state"), state)?;
             let output = f

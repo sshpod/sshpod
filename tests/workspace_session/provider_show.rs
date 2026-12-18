@@ -1,5 +1,6 @@
 //! Exercise provider inspection through the CLI and the system SSH boundary.
 
+use crate::Patch as _;
 use std::fs;
 
 use anyhow::{Result, ensure};
@@ -23,7 +24,7 @@ fn provider_show_projects_ssh_configuration_and_only_the_targets_on_that_provide
     let original = fs::read_to_string(&ssh)?;
     script(
         &ssh,
-        &original.replace(
+        &original.patch(
             "#!/bin/sh\n",
             r#"#!/bin/sh
 if [ "$1" = -G ]; then
@@ -109,7 +110,7 @@ fn provider_show_reports_the_restart_setting() -> Result<()> {
     ensure!(configured.contains(anchor), "{configured}");
     fs::write(
         &settings,
-        configured.replace(anchor, &format!("{anchor}    restart: unless-stopped\n")),
+        configured.patch(anchor, &format!("{anchor}    restart: unless-stopped\n")),
     )?;
     let text = f
         .command("remote")
@@ -136,7 +137,7 @@ fn provider_show_probes_availability_once_for_multiple_workspaces() -> Result<()
     let original = fs::read_to_string(&ssh)?;
     script(
         &ssh,
-        &original.replace(
+        &original.patch(
             "exec /bin/sh",
             r#"
 case "$6" in

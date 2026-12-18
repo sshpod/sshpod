@@ -1,6 +1,7 @@
 //! How each provider discovers and reads the selected configuration, and
 //! which read failures stay errors instead of permitting recovery.
 
+use crate::Patch as _;
 use std::fs;
 
 use anyhow::Result;
@@ -225,7 +226,7 @@ fn both_providers_apply_one_size_limit() -> Result<()> {
         bytes.extend_from_slice(close.as_bytes());
         bytes
     };
-    let malformed = VALID.replace(r#""image":"#, r#""image" "#);
+    let malformed = VALID.patch(r#""image":"#, r#""image" "#);
     for target in ["local", "remote"] {
         for (config, len) in [
             (VALID, LIMIT),

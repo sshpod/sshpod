@@ -252,7 +252,7 @@ fn recovery_requires_confirmed_creation_bindings_and_a_publishing_network() -> R
             let podman = f.0.join("custom podman");
             script(
                 &podman,
-                &fs::read_to_string(&podman)?.replace(
+                &fs::read_to_string(&podman)?.patch(
                     "case \"$4\" in *PortBindings*)",
                     r#"case "$4" in *PortBindings*)
                     case "$CREATION_BINDINGS" in

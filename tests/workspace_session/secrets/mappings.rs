@@ -32,28 +32,28 @@ fn mapped_runtime() -> Result<Fixture> {
     )?;
     let engine = f.0.join("custom podman");
     let script_text = include_str!("../../fixtures/podman-rebuild.sh")
-        .replace("    create)", "    build) echo \"$CID\" ;;\n    create)")
-        .replace("echo start >> \"$container/starts\"", r#"mkdir -p "$container/s"
+        .patch("    create)", "    build) echo \"$CID\" ;;\n    create)")
+        .patch("echo start >> \"$container/starts\"", r#"mkdir -p "$container/s"
                 echo start >> "$container/starts""#)
-        .replace("echo exited > \"$container/state\"", r#"chmod -R u+w "$container/s"
+        .patch("echo exited > \"$container/state\"", r#"chmod -R u+w "$container/s"
                 rm -r "$container/s"
                 if [ "$FAULT" = rotate ]; then printf changed > input; fi
                 echo exited > "$container/state""#)
-        .replace("rm -r -- \"$container\"", r#"chmod -R u+w "$container"
+        .patch("rm -r -- \"$container\"", r#"chmod -R u+w "$container"
         rm -r -- "$container""#)
-        .replace("        exec \"$@\" ;;", r#"        export SECRETS_DIR="$HOME/$container/s"
+        .patch("        exec \"$@\" ;;", r#"        export SECRETS_DIR="$HOME/$container/s"
         exec "$@" ;;"#)
-        .replace("sshpod.fingerprint=*)", "sshpod.secret-user=?*) echo \"${arg#*=}\" > \"$container/secret-user\" ;;\n                sshpod.fingerprint=*)")
-        .replace("identity=\n", r#"identity=
+        .patch("sshpod.fingerprint=*)", "sshpod.secret-user=?*) echo \"${arg#*=}\" > \"$container/secret-user\" ;;\n                sshpod.fingerprint=*)")
+        .patch("identity=\n", r#"identity=
                 if test -s "$container/secret-user"; then
                     fingerprint=$fingerprint$(printf '"sshpod.secret-user":"%s",' "$(cat "$container/secret-user")")
                 fi
 "#)
-        .replace("# Creation-time bindings", r#"case "$4" in *HostConfig.Tmpfs*)
+        .patch("# Creation-time bindings", r#"case "$4" in *HostConfig.Tmpfs*)
                     printf '["/run/sshpod-secrets",null]'; exit ;;
                 esac
                 # Creation-time bindings"#)
-        .replace("    exec)\n", r#"    exec)
+        .patch("    exec)\n", r#"    exec)
         if [ "${3:-}" = --detach-keys= ]; then
         test "$2" = -i
         shift 3
@@ -301,7 +301,7 @@ fn rebuild_preserves_mapping_removal_during_image_preparation() -> Result<()> {
     object(&mut edited, "/targetOptions/demo/local")?.remove("secretMappings");
     fs::write(f.0.join("edited.yaml"), serde_saphyr::to_string(&edited)?)?;
     let engine = f.0.join("custom podman");
-    let script_text = fs::read_to_string(&engine)?.replace(
+    let script_text = fs::read_to_string(&engine)?.patch(
         "image) test",
         "image) if test -f edited.yaml; then mv edited.yaml sshpod/config.yaml; fi; test",
     );
@@ -535,7 +535,7 @@ fn compose_mapping_registration_checks_the_physical_mount_before_delivery() -> R
     use super::super::compose;
     let f = compose::fixture()?;
     let podman = f.0.join("custom podman");
-    let runtime = fs::read_to_string(&podman)?.replace(
+    let runtime = fs::read_to_string(&podman)?.patch(
         "case \"$1 ${2-}\" in",
         r#"case "$1:${4-}" in
     info:*) echo false; exit 0 ;;

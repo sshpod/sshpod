@@ -3,6 +3,7 @@ use super::{
     FINGERPRINT, Labels, NOTICE, SESSION, UNKNOWN_USER, UNPARSABLE, VALID, assert_unrecovered,
     clean_stderr, command, count, fixture, run, save_selection, script, session_arg, ssh_prelude,
 };
+use crate::Patch as _;
 use anyhow::{Context, Result};
 use std::{
     fmt::Write,
@@ -244,7 +245,7 @@ fn recovery_refuses_failed_malformed_or_different_image_inspections() -> Result<
         ] {
             let f = fixture(UNPARSABLE)?;
             let path = f.0.join("custom podman");
-            let body = fs::read_to_string(&path)?.replace(
+            let body = fs::read_to_string(&path)?.patch(
                 " 'image inspect') printf '[\"%s\",%s]' \"$CID\" \"${INHERITED_LABELS:-false}\";;",
                 &format!(" 'image inspect') {response};;"),
             );

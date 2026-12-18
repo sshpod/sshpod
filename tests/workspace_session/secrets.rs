@@ -1,5 +1,6 @@
 //! Exercise CLI, transport and real shell scripts. Substitute just the
 //! container's procfs evidence and optional faults in the fake engine.
+use crate::Patch as _;
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
@@ -33,8 +34,8 @@ fn install_runtime(f: Fixture) -> Result<Fixture> {
     fs::write(f.0.join("empty"), "")?;
     fs::write(f.0.join("fdinfo"), "mnt_id:\t42\n")?;
     let podman = include_str!("../fixtures/podman-lifecycle.sh")
-        .replace("> exec-args", ">> exec-args")
-        .replace("cd \"$HOME\"",r#"cd "$HOME"
+        .patch("> exec-args", ">> exec-args")
+        .patch("cd \"$HOME\"",r#"cd "$HOME"
 printf '%s\n' "$1" >> invocations
 stall() { echo "$$" > held; exec sleep 30; }
 case "$1:$2" in
@@ -62,7 +63,7 @@ case "$1:$2" in
           *) test "$4 $5 $6" = "--user developer $CID" ;;
        esac ;;
 esac"#)
-        .replace("        exec \"$@\" ;;",r#"        test "$1 $2 $4" = "/bin/sh -c sh"
+        .patch("        exec \"$@\" ;;",r#"        test "$1 $2 $4" = "/bin/sh -c sh"
         printf '%s\n' "$5" >> operations
         if [ "$FAULT" = evidence ]; then stall; fi
         # Adapt the simulated procfs paths, leaving the scripts' stdin intact.
@@ -304,7 +305,7 @@ fn only_explicit_status_probes_metadata_text_and_json() -> Result<()> {
     assert!(check(status(&["--secrets"])?, true)?.contains("Secrets: none"));
     let probes = fs::read_to_string(f.0.join("invocations"))?;
     assert_eq!(probes.matches("exec\n").count(), 1);
-    assert_eq!(probes.replace("exec\n", ""), baseline);
+    assert_eq!(probes.patch("exec\n", ""), baseline);
     check(put(&f, "remote").output()?, true)?;
     let text = check(status(&["--secrets"])?, true)?;
     assert!(text.contains(&format!("Secrets: {}/s/app", f.0.display())));
@@ -744,7 +745,7 @@ esac
     let generation = fs::read_link(&link)?;
     fs::write(
         &project,
-        fs::read_to_string(&project)?.replace("developer", "replacement"),
+        fs::read_to_string(&project)?.patch("developer", "replacement"),
     )?;
     for mut cmd in [remove(&f), status(&f)] {
         let error = check(cmd.env("COMPOSE_LABEL", &label).output()?, false)?;
@@ -783,7 +784,7 @@ fn changed_session_user_cannot_inspect_or_remove_published_files() -> Result<()>
                 .output()?,
             true,
         )?;
-        let config = fs::read_to_string(&project)?.replace("developer", "replacement");
+        let config = fs::read_to_string(&project)?.patch("developer", "replacement");
         fs::write(&project, config)?;
         for mut cmd in [status(&f), remove(&f)] {
             let error = check(

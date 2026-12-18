@@ -1,5 +1,6 @@
 //! Compose Features exercised through isolated provider and builder processes.
 
+use crate::Patch as _;
 use std::fs;
 
 use anyhow::{Context, Result};
@@ -77,7 +78,7 @@ pub(super) fn fixture() -> Result<Fixture> {
     let realpath = f.0.join("realpath");
     script(
         &realpath,
-        &fs::read_to_string(&realpath)?.replace(
+        &fs::read_to_string(&realpath)?.patch(
             "#!/bin/sh",
             "#!/bin/sh\nif [ \"$1\" = -e ]; then shift; [ -e \"$2\" ] || exit 1; fi",
         ),
@@ -623,7 +624,7 @@ fn declaration_order_changes_the_compose_fingerprint() -> Result<()> {
     fs::remove_file(f.0.join("compose-up-args"))?;
     fs::write(
         path,
-        config.replace(
+        config.patch(
             &format!(r#""{FEATURE}":{{}},"{SECOND}":{{}}"#),
             &format!(r#""{SECOND}":{{}},"{FEATURE}":{{}}"#),
         ),

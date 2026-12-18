@@ -1,5 +1,6 @@
 //! Exercise checked login detection and authorization through both providers.
 
+use crate::Patch as _;
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
@@ -22,7 +23,7 @@ fn fixture() -> Result<Fixture> {
         "#!/bin/sh\nprintf 'SSH-2.0-Fixture\\r\\n'\n",
     )?;
     let podman = f.0.join("custom podman");
-    let shim = fs::read_to_string(&podman)?.replace(
+    let shim = fs::read_to_string(&podman)?.patch(
         "case \"$1 $2\" in",
         r#"
 case "$*" in
@@ -63,7 +64,7 @@ case "$1 $2" in"#,
     script(
         &podman,
         &shim
-            .replace(
+            .patch(
                 " [ \"$1\" = --workdir ]",
                 r#" if [ "${SESSION_SELECTOR:-}" = image-default ] && [ "$3" != --user ]; then
      shift 2
@@ -71,7 +72,7 @@ case "$1 $2" in"#,
  fi
  [ "$1" = --workdir ]"#,
             )
-            .replace(
+            .patch(
                 "[ \"$3\" = --user ] && [ \"$4\" = developer ] || exit 93",
                 "[ \"$3\" = --user ] && [ \"$4\" = \"${SESSION_SELECTOR:-developer}\" ] || exit 93",
             ),
@@ -244,7 +245,7 @@ fn authorizes_agent_and_files_with_clean_stdout_and_preserves_existing_restricti
         let ssh = f.0.join("ssh");
         script(
             &ssh,
-            &fs::read_to_string(&ssh)?.replace(
+            &fs::read_to_string(&ssh)?.patch(
                 "#!/bin/sh\n",
                 "#!/bin/sh\n[ \"$1\" = -o ] && [ \"$2\" = BatchMode=yes ] || exit 98\n",
             ),

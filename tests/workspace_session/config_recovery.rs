@@ -1,6 +1,7 @@
 //! `exec --recover` and `ssh --recover`: a running container whose
 //! configuration no longer parses or validates, without Podman.
 
+use crate::Patch as _;
 use std::{
     fs,
     io::Write,
@@ -177,7 +178,7 @@ fn run(
 fn ssh_prelude(f: &Fixture, prelude: &str) -> Result<()> {
     let ssh = f.0.join("ssh");
     let shim = fs::read_to_string(&ssh)?;
-    let changed = shim.replace(
+    let changed = shim.patch(
         "exec /bin/sh -c \"$6\"",
         &format!("{prelude}\nexec /bin/sh -c \"$6\""),
     );
@@ -194,7 +195,7 @@ fn ssh_failure(f: &Fixture, pattern: &str, code: u8) -> Result<()> {
 fn save_selection(f: &Fixture, path: &str) -> Result<()> {
     let settings = f.0.join("sshpod/config.yaml");
     let contents = fs::read_to_string(&settings)?;
-    let saved = contents.replace(
+    let saved = contents.patch(
         "/project'\n",
         &format!("/project'\n        devcontainer: '{path}'\n"),
     );
@@ -695,8 +696,8 @@ fn ssh_recover_with_a_valid_configuration_attaches_once() -> Result<()> {
 #[test]
 fn recovery_inherits_what_remote_env_null_removes() -> Result<()> {
     let print = r#"printf '%s\n' "${INHERITED-unset}""#;
-    let removing = VALID.replace(r#""MODE":"from-config""#, r#""INHERITED":null"#);
-    let invalid = INVALID.replace(r#""MODE""#, r#""INHERITED":null,"MODE""#);
+    let removing = VALID.patch(r#""MODE":"from-config""#, r#""INHERITED":null"#);
+    let invalid = INVALID.patch(r#""MODE""#, r#""INHERITED":null,"MODE""#);
     for target in ["local", "remote"] {
         for (config, args, expected) in [
             (&removing, [].as_slice(), "unset\n"),

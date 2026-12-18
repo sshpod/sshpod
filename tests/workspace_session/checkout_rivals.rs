@@ -1,6 +1,7 @@
 //! Verify that the bindings sharing a legacy checkout are only asked whether
 //! they own a container, so their own conflicts never block another target.
 
+use crate::Patch as _;
 use std::{fs, path::PathBuf, process::Output};
 
 use anyhow::{Result, ensure};
@@ -250,7 +251,7 @@ fn colliding_targets_on_two_ssh_providers_refuse_until_one_owner_is_known() -> R
 fn unreachable_rival_provider_refuses_without_hiding_the_target() -> Result<()> {
     let f = two_hosts()?;
     own(&f, "first", "a-b", "c")?;
-    let config = fs::read_to_string(settings(&f))?.replace("host: second", "host: down");
+    let config = fs::read_to_string(settings(&f))?.patch("host: second", "host: down");
     fs::write(settings(&f), &config)?;
 
     let error = fail(up_on_c(&f)?)?;

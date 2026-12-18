@@ -14,7 +14,7 @@ fn before_remote_commands(f: &Fixture, prelude: &str) -> Result<()> {
 }
 
 fn with_hook(config: &str, marker: &str) -> String {
-    config.replace(
+    config.patch(
         "\"image\":",
         &format!("\"initializeCommand\":\"touch \\\"$HOME/{marker}\\\"\",\"image\":"),
     )
@@ -196,7 +196,7 @@ fn saved_sources_that_cannot_hold_a_subdirectory_are_refused_before_ssh() -> Res
             "must omit user information",
         ),
     ] {
-        fs::write(&config, saved.replace(URL, source))?;
+        fs::write(&config, saved.patch(URL, source))?;
         let error = failure(sshpod(
             &f,
             &["exec", "demo", "--provider", "remote", "--", "true"],

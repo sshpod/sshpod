@@ -1,5 +1,6 @@
 //! Runtime argument policy across static checks and provider execution.
 
+use crate::Patch as _;
 use std::fs;
 
 use anyhow::{Context, Result, ensure};
@@ -32,7 +33,7 @@ fn namespace_fixture(args: Value) -> Result<Fixture> {
     write_namespace(&f, args)?;
     script(
         &f.0.join("custom podman"),
-        &include_str!("../fixtures/podman-lifecycle.sh").replace(
+        &include_str!("../fixtures/podman-lifecycle.sh").patch(
             "cd \"$HOME\"\n",
             "cd \"$HOME\"\nprintf '%s\\n' \"$1\" >> operations\n",
         ),
@@ -73,7 +74,7 @@ fn legacy_namespace_prefix_substitution_preserves_baseline_on_both_providers() -
                 );
                 script(
                     &ssh,
-                    &contents.replace("exec /bin/sh", &format!("{environment}\nexec /bin/sh")),
+                    &contents.patch("exec /bin/sh", &format!("{environment}\nexec /bin/sh")),
                 )?;
             }
             let mut command = f.command(provider);
@@ -157,7 +158,7 @@ fn dockerfile_namespaces_accept_split_and_provider_values() -> Result<()> {
             let contents = fs::read_to_string(&podman)?;
             script(
                 &podman,
-                &contents.replace(
+                &contents.patch(
                     "    create)",
                     "    build) printf '%s\\n' \"$@\" > build-args; echo \"$CID\" ;;\n    create)",
                 ),
@@ -167,7 +168,7 @@ fn dockerfile_namespaces_accept_split_and_provider_values() -> Result<()> {
                 let contents = fs::read_to_string(&ssh)?;
                 script(
                     &ssh,
-                    &contents.replace("exec /bin/sh", "NS=keep-id; export NS\nexec /bin/sh"),
+                    &contents.patch("exec /bin/sh", "NS=keep-id; export NS\nexec /bin/sh"),
                 )?;
             }
             let output = f
@@ -306,7 +307,7 @@ fn joined_split_and_provider_namespaces_preserve_argv_and_baseline_fingerprints(
                 if provider == "remote" {
                     let ssh = f.0.join("ssh");
                     let contents = fs::read_to_string(&ssh)?;
-                    script(&ssh, &contents.replace(
+                    script(&ssh, &contents.patch(
                         "exec /bin/sh",
                         &format!(
                             "NS='{}'; PROVIDER_RUN_ARG='{}'; export NS PROVIDER_RUN_ARG\nexec /bin/sh",
@@ -739,7 +740,7 @@ fn rebuild_accepts_split_and_provider_resolved_namespaces() -> Result<()> {
             let contents = fs::read_to_string(&ssh)?;
             script(
                 &ssh,
-                &contents.replace(
+                &contents.patch(
                     "exec /bin/sh",
                     "NS='keep-id:uid=0001,gid=02'; export NS\nexec /bin/sh",
                 ),

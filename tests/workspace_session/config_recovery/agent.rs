@@ -1,6 +1,7 @@
 //! A recovery session forwards the client agent only on request, as an
 //! ordinary session does, locating the generation from the container.
 use super::{Labels, UNPARSABLE, clean_stderr, command, fixture, script};
+use crate::Patch as _;
 use anyhow::{Context, Result};
 use std::fs;
 
@@ -12,7 +13,7 @@ fn recovery_sessions_forward_the_agent_only_when_requested() -> Result<()> {
         let f = fixture(UNPARSABLE)?;
         let directory = f.0.join("runtime/sshpod-agent").join(GENERATION);
         let podman = f.0.join("custom podman");
-        let observed = fs::read_to_string(&podman)?.replace(
+        let observed = fs::read_to_string(&podman)?.patch(
             "'container inspect')\n",
             &format!(
                 "'container inspect')\n    case \"$4\" in *AgentSources*) printf '{{\"AgentSources\":[\"%s\",null]}}' '{}'; exit 0;; esac\n",

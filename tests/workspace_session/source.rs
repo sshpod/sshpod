@@ -1,5 +1,6 @@
 //! Verify how new SSH targets select and retain a Git ref.
 
+use crate::Patch as _;
 use std::{
     fs,
     path::Path,
@@ -507,7 +508,7 @@ fn checks_out_tags_and_commit_ids_with_a_workspace_name_override() -> Result<()>
         let commit = fixture_git(&f.0.join("project"), &["rev-parse", "topic"])?;
         let reference = if select_tag { "v1.0.0" } else { &commit };
         let mock = f.0.join("custom podman");
-        let fixture = fs::read_to_string(&mock)?.replace(
+        let fixture = fs::read_to_string(&mock)?.patch(
             r#""sshpod.workspace":"demo""#,
             r#""sshpod.workspace":"review""#,
         );
@@ -592,7 +593,7 @@ fn starts_the_same_workspace_on_local_and_ssh_providers() -> Result<()> {
     let project = f.0.join("project");
     fixture_git(&project, &["checkout", "-q", "topic"])?;
     fixture_git(&project, &["remote", "add", "origin", URL])?;
-    let podman = include_str!("../fixtures/podman-lifecycle.sh").replace(
+    let podman = include_str!("../fixtures/podman-lifecycle.sh").patch(
         "cd \"$HOME\"",
         "mkdir -p \"$HOME/$TARGET-runtime\"\ncd \"$HOME/$TARGET-runtime\"",
     );

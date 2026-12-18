@@ -1,5 +1,6 @@
 //! Exercise managed files through the CLI, with a real OpenSSH config parser.
 
+use crate::Patch as _;
 use std::{
     fmt::Write,
     fs,
@@ -56,7 +57,7 @@ fn creation_reauthorization_preserves_managed_login_options() -> Result<()> {
         f.0.join("project/.devcontainer.json"),
         r#"{"image":"alpine","userEnvProbe":"none"}"#,
     )?;
-    let podman = include_str!("../../fixtures/podman-rebuild.sh").replace(
+    let podman = include_str!("../../fixtures/podman-rebuild.sh").patch(
         "    exec)\n",
         r#"    exec)
         case "$*" in
@@ -622,8 +623,8 @@ fn refresh_replaces_only_executable_tokens_in_the_selected_file() -> Result<()> 
         repaired,
         format!(
             "{before}{}{}",
-            first.replace("'/retired/bin/sshpod'", &format!("'{binary}'")),
-            second.replace("ProxyCommand sshpod ", &format!("ProxyCommand '{binary}' "))
+            first.patch("'/retired/bin/sshpod'", &format!("'{binary}'")),
+            second.patch("ProxyCommand sshpod ", &format!("ProxyCommand '{binary}' "))
         )
     );
     let (out, _) = success(refresh()?)?;
@@ -684,7 +685,7 @@ fn check_retains_recorded_port_and_verify_does_not_write_an_entry() -> Result<()
     success(config(&f, &["--check"]).output()?)?;
     // The verification relay must run without the usual private environment file.
     let podman = f.0.join("custom podman");
-    let fixture = fs::read_to_string(&podman)?.replace(
+    let fixture = fs::read_to_string(&podman)?.patch(
         " case \"$TARGET:$5\" in",
         " if [ \"$5\" = \"$CID\" ]; then shift 5; exec \"$@\"; fi\n case \"$TARGET:$5\" in",
     );
@@ -695,7 +696,7 @@ fn check_retains_recorded_port_and_verify_does_not_write_an_entry() -> Result<()
     assert_eq!(fs::read_to_string(&file)?, original);
     assert_eq!(fs::metadata(&file)?.ino(), inode);
     assert_eq!(fs::read(f.0.join("sshpod/config.yaml"))?, yaml);
-    let broken = original.replace(env!("CARGO_BIN_EXE_sshpod"), "/missing/sshpod");
+    let broken = original.patch(env!("CARGO_BIN_EXE_sshpod"), "/missing/sshpod");
     fs::write(&file, &broken)?;
     let missing_binary = config(&f, &["--verify"]).output()?;
     assert!(!missing_binary.status.success());
@@ -809,7 +810,7 @@ fn copies_preserved_settings_to_an_explicit_file_and_refreshes_remembered_files(
     let custom = f.0.join("alternate hosts");
     let original = fs::read_to_string(&default)?;
     assert_eq!(fs::read_to_string(&custom)?, original);
-    let broken = original.replace(env!("CARGO_BIN_EXE_sshpod"), "/retired/sshpod");
+    let broken = original.patch(env!("CARGO_BIN_EXE_sshpod"), "/retired/sshpod");
     fs::write(&custom, &broken)?;
     fs::write(&default, &broken)?;
     success(

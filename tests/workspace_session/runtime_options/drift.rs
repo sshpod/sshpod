@@ -1,3 +1,4 @@
+use crate::Patch as _;
 use std::{fs, os::unix::fs::PermissionsExt, process::Output};
 
 use anyhow::{Context, Result, ensure};
@@ -69,7 +70,7 @@ fn reports_creation_changes_and_redacts_values_on_both_transports() -> Result<()
         script(
             &fixture.0.join("custom podman"),
             &include_str!("../../fixtures/podman-rebuild.sh")
-                .replace("    create)", "    build) echo \"$CID\" ;;\n    create)"),
+                .patch("    create)", "    build) echo \"$CID\" ;;\n    create)"),
         )?;
         fs::write(fixture.0.join("project/Dockerfile"), "FROM base\n")?;
         write_config(&fixture, 4096, INITIAL, BUILD_INITIAL, false, "first")?;

@@ -67,14 +67,14 @@ fn creation_and_rebuild_checkpoints_preserve_grants_and_temporary_grants_expire(
         fs::write(
             &settings,
             fs::read_to_string(&settings)?
-                .replace("type: local", "type: local\n    allow: [host-network]")
-                .replace("type: ssh", "type: ssh\n    allow: [selinux-label-disable]"),
+                .patch("type: local", "type: local\n    allow: [host-network]")
+                .patch("type: ssh", "type: ssh\n    allow: [selinux-label-disable]"),
         )?;
         let initial: Value = serde_saphyr::from_str(&fs::read_to_string(&settings)?)?;
         let providers = initial.get("providers").context("providers")?;
         script(
             &f.0.join("custom podman"),
-            &include_str!("../../../fixtures/podman-rebuild.sh").replace(
+            &include_str!("../../../fixtures/podman-rebuild.sh").patch(
                 "mkdir -p containers",
                 "mkdir -p containers checkpoints\ncount=$(find checkpoints -type f | wc -l)\ncp \"$XDG_CONFIG_HOME/sshpod/config.yaml\" \"checkpoints/$count.yaml\"",
             ),

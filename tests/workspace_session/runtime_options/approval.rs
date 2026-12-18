@@ -130,7 +130,7 @@ fn unsupported_requests_are_not_enabled_or_reported_as_approved() -> Result<()> 
     let f = namespace_fixture(json!(["--network=bridge"]))?;
     let settings = f.0.join("sshpod/config.yaml");
     let configured = fs::read_to_string(&settings)?
-        .replace("type: local", "type: local\n    allow: [host-network]");
+        .patch("type: local", "type: local\n    allow: [host-network]");
     fs::write(settings, configured)?;
     for args in [
         vec!["check"],
@@ -219,11 +219,11 @@ fn provider_listing_reports_only_each_providers_configured_grants() -> Result<()
     fs::write(
         &path,
         fs::read_to_string(&path)?
-            .replace(
+            .patch(
                 "type: local",
                 "type: local\n    allow: [host-network, 'cap-add:cap_net_raw']",
             )
-            .replace("type: ssh", "type: ssh\n    allow: [selinux-label-disable]"),
+            .patch("type: ssh", "type: ssh\n    allow: [selinux-label-disable]"),
     )?;
     let text = f.command("local").args(["provider", "list"]).output()?;
     ensure!(text.status.success());
@@ -265,7 +265,7 @@ fn existing_workspace_operations_do_not_authorize_the_changed_checkout() -> Resu
         script(
             &podman,
             &fs::read_to_string(&podman)?
-                .replace("    start|stop)", "    rm) rm state ;;\n    start|stop)"),
+                .patch("    start|stop)", "    rm) rm state ;;\n    start|stop)"),
         )?;
         let created = f
             .command(provider)

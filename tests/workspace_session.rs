@@ -148,6 +148,22 @@ impl Drop for Fixture {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+/// Fixture surgery that fails when its anchor is gone. A plain `replace`
+/// would leave the fixture unchanged and the test would stop testing.
+trait Patch {
+    fn patch(&self, anchor: &str, replacement: &str) -> String;
+}
+
+impl Patch for str {
+    fn patch(&self, anchor: &str, replacement: &str) -> String {
+        assert!(
+            self.contains(anchor),
+            "fixture anchor not found: {anchor:?}"
+        );
+        self.replace(anchor, replacement)
+    }
+}
+
 fn script(path: &Path, contents: &str) -> Result<()> {
     fs::write(path, contents)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
@@ -267,7 +283,7 @@ esac
         let fixture = fs::read_to_string(&ssh)?;
         script(
             &ssh,
-            &fixture.replace("exec /bin/sh", "cd \"$HOME\" || exit 97\nexec /bin/sh"),
+            &fixture.patch("exec /bin/sh", "cd \"$HOME\" || exit 97\nexec /bin/sh"),
         )?;
         // The SSH shim executes locally. Model the Linux provider's GNU
         // realpath call so the client test also runs on macOS.

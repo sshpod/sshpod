@@ -30,7 +30,7 @@ fn ancestor_links_are_allowed_and_mounts_use_the_physical_anchor() -> Result<()>
 fn starting_directories_that_differ_by_a_trailing_space_stay_distinct() -> Result<()> {
     let f = monorepo(&[], &[])?;
     let ssh = f.0.join("ssh");
-    let shim = fs::read_to_string(&ssh)?.replace("cd \"$HOME\"", "cd \"$START_DIRECTORY\"");
+    let shim = fs::read_to_string(&ssh)?.patch("cd \"$HOME\"", "cd \"$START_DIRECTORY\"");
     script(&ssh, &shim)?;
     for (directory, name) in [("start", "first"), ("start ", "second")] {
         let start = f.0.join(directory);
@@ -76,7 +76,7 @@ fn replacing_the_physical_directory_during_mount_planning_or_preparation_never_c
         let outside = f.0.join("outside");
         fs::create_dir(&outside)?;
         let ssh = f.0.join("ssh");
-        let shim = fs::read_to_string(&ssh)?.replace("exec /bin/sh", &format!(r#"
+        let shim = fs::read_to_string(&ssh)?.patch("exec /bin/sh", &format!(r#"
 case "$6" in
     {boundary})
         if [ -f "$HOME/init" ] && [ ! -f "$HOME/attacked" ]; then
@@ -234,7 +234,7 @@ fn status_treats_resolution_exit_255_as_transport_failure() -> Result<()> {
     let ssh = f.0.join("ssh");
     script(
         &ssh,
-        &fs::read_to_string(&ssh)?.replace(
+        &fs::read_to_string(&ssh)?.patch(
             "exec /bin/sh",
             "case \"$6\" in *sshpod-subdir*) exit 255 ;; esac\nexec /bin/sh",
         ),

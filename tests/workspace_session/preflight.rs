@@ -1,5 +1,6 @@
 //! Verify read-only compatibility checks and provider inspection contracts.
 
+use crate::Patch as _;
 use std::fs;
 
 use anyhow::{Context, Result, ensure};
@@ -30,7 +31,7 @@ fn up_rejects_readonly_environment_values_before_emitting_mount_arguments() -> R
     let fixture = fs::read_to_string(&podman)?;
     script(
         &podman,
-        &fixture.replace(
+        &fixture.patch(
             "#!/bin/sh\n",
             "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = --mount ]; then touch \"$HOME/mount-argument\"; fi\ndone\n",
         ),

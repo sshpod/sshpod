@@ -86,7 +86,7 @@ fn initialization_cannot_switch_engines_before_build_or_pull() -> Result<()> {
                 script(
                     &podman,
                     &fs::read_to_string(&podman)?
-                        .replace("    image) test", "    image) exit 125\n        test"),
+                        .patch("    image) test", "    image) exit 125\n        test"),
                 )?;
                 fs::write(f.0.join("operations"), "")?;
                 let stderr = failed(
@@ -120,7 +120,7 @@ fn a_denied_marker_lookup_under_a_searchable_parent_refuses_before_hooks() -> Re
     // and listable: test reports 1, exactly as it does for an absent path.
     script(
         &ssh,
-        &fs::read_to_string(&ssh)?.replace(
+        &fs::read_to_string(&ssh)?.patch(
             "s#/etc/containers/podman-machine#",
             "s/test -e /false /g;s/test -L /false /g;s#/etc/containers/podman-machine#",
         ),
@@ -215,7 +215,7 @@ fn oversized_successful_start_output_is_not_a_bind_refusal() -> Result<()> {
         let podman = f.0.join("custom podman");
         script(
             &podman,
-            &fs::read_to_string(&podman)?.replace(
+            &fs::read_to_string(&podman)?.patch(
                 "echo running > state",
                 "echo running > state\n                head -c 5000 /dev/zero",
             ),
