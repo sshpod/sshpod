@@ -2,6 +2,7 @@
 //! only explain an already detected mismatch and never authorize reuse.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fs::File,
     io::Read,
@@ -70,7 +71,13 @@ impl CreationPlan<'_> {
         let key = store.creation_key(false).ok()??;
         let before = decrypt(&key, fingerprint, record).ok()?;
         let after = self.drift_inputs().ok()?;
-        Some(diff(&before, &after))
+        let positions: Vec<_> = self
+            .runtime
+            .raw_run_args()
+            .iter()
+            .map(crate::devcontainer::RawRunArg::index)
+            .collect();
+        Some(diff(&before, &after, &positions))
     }
 
     /// The configured text of a string mount, before substitution. `None`
@@ -298,9 +305,13 @@ fn bounded(mut inputs: Inputs) -> Result<Inputs> {
     Ok(inputs)
 }
 
-fn diff(before: &Inputs, after: &Inputs) -> Vec<String> {
+/// `run_args` gives, for each recorded raw option of the current
+/// configuration, its position in the `runArgs` array. The record numbers
+/// only the options it holds, so a current option is shown by its position in
+/// the file and a removed one by its number in the record.
+fn diff(before: &Inputs, after: &Inputs, run_args: &[usize]) -> Vec<String> {
     let names: BTreeSet<_> = before.keys().chain(after.keys()).collect();
-    let mut changes: Vec<(&str, String)> = Vec::new();
+    let mut changes: Vec<(Cow<'_, str>, String)> = Vec::new();
     for name in names {
         // Mounts are matched by target below, not by their position.
         if mounts::Position::named(name).is_some() {
@@ -317,14 +328,28 @@ fn diff(before: &Inputs, after: &Inputs) -> Vec<String> {
             }
             _ => continue,
         };
-        changes.push((name, detail));
+        changes.push(match natural_order(name) {
+            ("runArgs", Some(recorded)) if after.contains_key(name.as_str()) => (
+                run_args.get(recorded).map_or_else(
+                    || Cow::Borrowed(name.as_str()),
+                    |position| Cow::Owned(format!("runArgs[{position}]")),
+                ),
+                detail,
+            ),
+            ("runArgs", Some(recorded)) => (
+                Cow::Borrowed("runArgs"),
+                format!("removed (option {recorded} of this container's record)"),
+            ),
+            _ => (Cow::Borrowed(name.as_str()), detail),
+        });
     }
-    changes.extend(mounts::changes(
-        &mount_entries(before),
-        &mount_entries(after),
-    ));
+    changes.extend(
+        mounts::changes(&mount_entries(before), &mount_entries(after))
+            .into_iter()
+            .map(|(name, detail)| (Cow::Borrowed(name), detail)),
+    );
     // Stable, so the lines of one setting keep their own order.
-    changes.sort_by(|left, right| natural_order(left.0).cmp(&natural_order(right.0)));
+    changes.sort_by(|left, right| natural_order(&left.0).cmp(&natural_order(&right.0)));
     // Count lines only now: a setting reported once cannot crowd out the rest.
     let hidden = changes.len().saturating_sub(MAX_REPORTED_CHANGES);
     let mut lines: Vec<_> = changes
@@ -373,7 +398,7 @@ fn change_line(name: &str, detail: &str) -> String {
     {
         bounded_quote(name).into()
     } else {
-        std::borrow::Cow::Borrowed(name)
+        Cow::Borrowed(name)
     };
     format!("  {name}: {detail}")
 }
@@ -399,7 +424,7 @@ mod tests {
         assert!(!first.contains("FIXTURE_TOKEN"));
         assert!(!first.contains("fixture-digest"));
         assert_eq!(
-            diff(&inputs, &decrypt(&key, "v1:first", &first)?),
+            diff(&inputs, &decrypt(&key, "v1:first", &first)?, &[]),
             Vec::<String>::new()
         );
         assert!(decrypt(&key, "v1:second", &first).is_err());
@@ -451,11 +476,37 @@ mod tests {
         let after: Inputs = (0..12)
             .map(|index| (format!("runArgs[{index}]"), item("new", None)))
             .collect();
-        let lines = diff(&before, &after);
+        let lines = diff(&before, &after, &[]);
         let expected: Vec<_> = (0..12)
             .map(|index| format!("  runArgs[{index}]: changed"))
             .collect();
         assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn run_args_are_shown_by_their_position_in_the_file() {
+        // The record numbers only the options it holds: `--init` and a
+        // label come first in the file and are not among them.
+        let before: Inputs = [
+            ("runArgs[0]".to_owned(), item("a", Some("--pids-limit=1"))),
+            ("runArgs[1]".to_owned(), item("b", None)),
+        ]
+        .into();
+        let after: Inputs = [("runArgs[0]".to_owned(), item("c", Some("--pids-limit=2")))].into();
+        assert_eq!(
+            diff(&before, &after, &[2]),
+            [
+                "  runArgs: removed (option 1 of this container's record)",
+                "  runArgs[2]: --pids-limit=1 -> --pids-limit=2",
+            ]
+        );
+        let added: Inputs = [
+            ("runArgs[0]".to_owned(), item("a", Some("--pids-limit=1"))),
+            ("runArgs[1]".to_owned(), item("b", None)),
+            ("runArgs[2]".to_owned(), item("d", None)),
+        ]
+        .into();
+        assert_eq!(diff(&before, &added, &[2, 3, 7]), ["  runArgs[7]: added"]);
     }
 
     #[test]
@@ -477,7 +528,7 @@ mod tests {
             before.insert("runArgs[0]".into(), item("old", Some("--pids-limit=4096")));
             after.insert("runArgs[0]".into(), item("new", Some("--pids-limit=4097")));
             assert_eq!(
-                diff(&before, &after),
+                diff(&before, &after, &[]),
                 [
                     "  containerEnv.FIXTURE: changed",
                     "  mounts: + volume probe -> /workspaces/probe",
@@ -511,7 +562,7 @@ mod tests {
             &["type=bind,source=/src,target=/workspace"],
             true,
         ));
-        let lines = diff(&before, &after);
+        let lines = diff(&before, &after, &[]);
         assert_eq!(lines.len(), MAX_REPORTED_CHANGES + 1);
         assert_eq!(
             lines.last().map(String::as_str),
@@ -525,7 +576,7 @@ mod tests {
             new.insert(name.clone(), item("new", None));
         }
         assert_eq!(
-            diff(&old, &new).last().map(String::as_str),
+            diff(&old, &new, &[]).last().map(String::as_str),
             Some("  and 1 more change")
         );
     }
@@ -549,7 +600,7 @@ mod tests {
         assert!(record.len() <= CREATION_DETAILS_LIMIT);
         // Digests still match the current configuration.
         assert_eq!(
-            diff(&decrypt(&[42; 32], "v1:first", &record)?, &full),
+            diff(&decrypt(&[42; 32], "v1:first", &record)?, &full, &[]),
             Vec::<String>::new()
         );
 

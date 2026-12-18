@@ -30,6 +30,9 @@ may be combined or rewritten as the prototype evolves.
   `Disk pressure:` and `Inode pressure:`.
 - Prefix the multiline `remoteEnv` warning of `up` with its diagnostic code,
   like its other diagnostics.
+- Number `runArgs[N]` in the drift explanation by the element's position in
+  `runArgs`, as the other diagnostics do, instead of by its place among the
+  recorded options.
 - Withhold the value of a rejected `--env`, `-e`, or `--env-merge` `runArgs`
   entry in `check`, `up`, and `rebuild` diagnostics. The variable name remains.
 - Stop `doctor` from advising to enable `podman-restart.service` when the

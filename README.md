@@ -1698,8 +1698,10 @@ a comma or a field name is not described at all and is reported by its
 position, such as `mounts: + mounts[3] (its fields are ambiguous)`. Targets are compared as Podman cleans them,
 so `/cache/` and `/x/../cache` are one target. Indexed settings are ordered by
 number, and at most twelve lines are listed, counted after mounts are matched.
-The number in `runArgs[N]` counts the runtime options recorded for this
-explanation, in order, not every element of `runArgs`.
+The number in `runArgs[N]` is the element's position in `runArgs`, as in the
+other diagnostics. An option that is no longer configured is shown as
+`runArgs: removed (option N of this container's record)`, because the record
+numbers only the options it holds.
 
 Containers created by sshpod 0.8.2 recorded only the position and a digest of
 each mount. They resume as before. An added mount is still described in
