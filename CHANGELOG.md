@@ -62,6 +62,8 @@ may be combined or rewritten as the prototype evolves.
   `provider show --check` now includes the same restart checks as the text report.
 - Use cgroup v2 working-set memory in `status --health`, `monitor`, and
   pressure alerts. JSON retains the total memory charge and inactive file cache.
+  This needs sshpod-agent 0.1.3, which sshpod now pins: mirrors set with
+  `sshpodAgent.releaseDir` or `sshpodAgent.releaseBaseUrl` must provide it.
 - Explain standalone container configuration drift in `up`, with changed
   creation settings and redacted environment and build argument values.
 
