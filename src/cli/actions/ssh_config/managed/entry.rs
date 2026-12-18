@@ -178,11 +178,19 @@ impl<'a> Entry<'a> {
                 self.transport_span.clone(),
                 String::from_utf8(args)?.trim_start().to_owned(),
             ));
-            changes.push(format!(
-                "ProxyCommand transport {} → {}",
-                self.transport.label(),
-                transport.label()
-            ));
+            let change = if matches!(
+                (&self.transport, &transport),
+                (Transport::Stdio(Some(_)), Transport::Stdio(Some(_)))
+            ) {
+                "ProxyCommand sshd_config path updated".to_owned()
+            } else {
+                format!(
+                    "ProxyCommand transport {} → {}",
+                    self.transport.label(),
+                    transport.label()
+                )
+            };
+            changes.push(change);
         }
         let mut insert = String::new();
         let newline = if self.source[..self.host_end].ends_with("\r\n") {

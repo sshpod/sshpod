@@ -800,3 +800,18 @@ fn copies_preserved_settings_to_an_explicit_file_and_refreshes_remembered_files(
     assert_eq!(fs::read_to_string(default)?, original);
     Ok(())
 }
+
+#[test]
+fn reports_an_explicit_custom_sshd_config_path_change() -> Result<()> {
+    let f = Fixture::new()?;
+    success(config(&f, &["--sshd-config", "/old sshd config"]).output()?)?;
+    let (out, _) = success(config(&f, &["--sshd-config", "/new sshd config"]).output()?)?;
+    assert!(
+        out.contains("ProxyCommand sshd_config path updated"),
+        "{out}"
+    );
+    assert!(
+        fs::read_to_string(f.0.join(".ssh/sshpod"))?.contains(" --sshd-config '/new sshd config'")
+    );
+    Ok(())
+}
