@@ -278,7 +278,7 @@ pub(crate) fn monitor_lines(
     location: (&str, Option<&str>),
     environment: &BTreeMap<String, Option<String>>,
     command: &[String],
-    interval: std::time::Duration,
+    (interval, line_limit): (std::time::Duration, usize),
     receive: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<()> {
     let (program, rest) = command.split_first().context("missing monitor command")?;
@@ -296,7 +296,7 @@ pub(crate) fn monitor_lines(
         &invocation.args,
         invocation.private_file(),
         interval + std::time::Duration::from_secs(30),
-        crate::companion::telemetry::MAX_BYTES,
+        line_limit,
         receive,
     )
 }

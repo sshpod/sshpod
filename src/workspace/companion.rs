@@ -90,7 +90,10 @@ impl CompanionSession<'_> {
             (self.folder, self.user),
             &env,
             &command,
-            Duration::from_secs(options.interval.unwrap_or(5)),
+            (
+                Duration::from_secs(options.interval.unwrap_or(5)),
+                telemetry::MAX_BYTES,
+            ),
             |line| monitor.display(line, options, &mut io::stdout().lock()),
         );
         self.cleanup_on_failure(&staged, result)
