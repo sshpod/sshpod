@@ -609,6 +609,12 @@ impl Config {
         self.providers.get(name).map(|provider| &provider.allow)
     }
 
+    pub(crate) fn provider_restart(&self, name: &str) -> super::RestartPolicy {
+        self.providers
+            .get(name)
+            .map_or_else(super::RestartPolicy::default, |provider| provider.restart)
+    }
+
     pub(crate) fn default_provider(&self) -> Result<Option<(&str, &Provider)>> {
         let Some(name) = self.default_provider.as_deref() else {
             return Ok(None);
@@ -747,6 +753,7 @@ impl Config {
             name.to_owned(),
             ProviderConfig {
                 forward_agent: false,
+                restart: super::RestartPolicy::No,
                 transport: provider,
                 allow: AllowList::new(),
             },

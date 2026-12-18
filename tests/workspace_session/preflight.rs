@@ -784,3 +784,115 @@ fn ssh_readiness_reads_runtime_facts_in_one_connection_without_hooks() -> Result
     assert!(!marker.exists());
     Ok(())
 }
+
+#[test]
+fn provider_restart_policy_is_opt_in_and_requires_rebuild_to_change() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.0.join("project/.devcontainer.json"),
+        r#"{"image":"alpine","userEnvProbe":"none"}"#,
+    )?;
+    script(
+        &f.0.join("custom podman"),
+        include_str!("../fixtures/podman-rebuild.sh"),
+    )?;
+    let run = |action| {
+        f.command("local")
+            .args([action, "demo", "--provider", "local"])
+            .output()
+    };
+    let up = run("up")?;
+    ensure!(
+        up.status.success(),
+        "{}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    assert!(!fs::read_to_string(f.0.join("create-args"))?.contains("--restart"));
+    let config = f.0.join("sshpod/config.yaml");
+    let contents = fs::read_to_string(&config)?.replacen(
+        "    type: local",
+        "    type: local\n    restart: unless-stopped",
+        1,
+    );
+    fs::write(&config, contents)?;
+    let drift = run("up")?;
+    assert!(!drift.status.success());
+    assert!(String::from_utf8(drift.stderr)?.contains("rebuild"));
+    let rebuilt = run("rebuild")?;
+    ensure!(
+        rebuilt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rebuilt.stderr)
+    );
+    assert!(
+        fs::read_to_string(f.0.join("create-args"))?
+            .lines()
+            .any(|arg| arg == "--restart=unless-stopped")
+    );
+    Ok(())
+}
+
+#[test]
+fn doctor_checks_persistent_restart_service_enablement_without_changing_it() -> Result<()> {
+    let f = Fixture::new()?;
+    projecting_podman(&f, ROOTLESS_INFO, "--version")?;
+    let systemctl = f.0.join("systemctl");
+    script(
+        &systemctl,
+        r#"#!/bin/sh
+[ "$1" != --user ] || shift
+[ "$1 $2" = 'is-enabled podman-restart.service' ] || exit 96
+printf '%s\n' "$UNIT_STATE""#,
+    )?;
+    let config = f.0.join("sshpod/config.yaml");
+    let original = fs::read_to_string(&config)?;
+    let doctor = |state| {
+        f.command("local")
+            .env("UNIT_STATE", state)
+            .args(["doctor", "--provider", "local", "--output", "json"])
+            .output()
+    };
+    let label = "Podman restart service";
+    let default = doctor("enabled")?;
+    ensure!(
+        default.status.success(),
+        "{}",
+        String::from_utf8_lossy(&default.stderr)
+    );
+    assert!(!String::from_utf8(default.stdout)?.contains(label));
+    let enabled = original.replacen(
+        "    type: local",
+        "    type: local\n    restart: unless-stopped",
+        1,
+    );
+    fs::write(&config, &enabled)?;
+    for (state, expected) in [
+        ("enabled", "pass"),
+        ("enabled-runtime", "warn"),
+        ("disabled", "warn"),
+    ] {
+        let output = doctor(state)?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout)?;
+        let check = report
+            .get("checks")
+            .and_then(Value::as_array)
+            .and_then(|checks| {
+                checks
+                    .iter()
+                    .find(|check| check.get("check").and_then(Value::as_str) == Some(label))
+            })
+            .context("missing restart service check")?;
+        assert_eq!(
+            check.get("status").and_then(Value::as_str),
+            Some(expected),
+            "{check}"
+        );
+        assert_eq!(fs::read_to_string(&config)?, enabled);
+    }
+    Ok(())
+}

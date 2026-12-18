@@ -7,12 +7,28 @@ use serde::{Deserialize, Serialize};
 use super::approval::{AllowList, deserialize_allow};
 use crate::provider::{Provider, default_local_podman, default_ssh_podman};
 
+/// Restart behavior chosen by the operator for standalone workspaces.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum RestartPolicy {
+    #[default]
+    No,
+    UnlessStopped,
+}
+
+impl RestartPolicy {
+    pub(crate) const fn disabled(self) -> bool {
+        matches!(self, Self::No)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(from = "StoredProvider", into = "StoredProvider")]
 pub(crate) struct ProviderConfig {
     pub(crate) transport: Provider,
     pub(crate) allow: AllowList,
     pub(crate) forward_agent: bool,
+    pub(crate) restart: RestartPolicy,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -25,6 +41,8 @@ enum StoredProvider {
             skip_serializing_if = "std::ops::Not::not"
         )]
         forward_agent: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restart: Option<RestartPolicy>,
         #[serde(
             default = "default_local_podman",
             skip_serializing_if = "local_default"
@@ -44,6 +62,8 @@ enum StoredProvider {
             skip_serializing_if = "std::ops::Not::not"
         )]
         forward_agent: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restart: Option<RestartPolicy>,
         host: String,
         #[serde(default = "default_ssh_podman", skip_serializing_if = "ssh_default")]
         podman: String,
@@ -73,19 +93,23 @@ impl From<StoredProvider> for ProviderConfig {
                 podman,
                 allow,
                 forward_agent,
+                restart,
             } => Self {
                 forward_agent,
+                restart: restart.unwrap_or_default(),
                 transport: Provider::Local { podman },
                 allow,
             },
             StoredProvider::Ssh {
                 forward_agent,
+                restart,
                 host,
                 podman,
                 ssh_args,
                 allow,
             } => Self {
                 forward_agent,
+                restart: restart.unwrap_or_default(),
                 transport: Provider::Ssh {
                     host,
                     podman,
@@ -102,6 +126,7 @@ impl From<ProviderConfig> for StoredProvider {
         match value.transport {
             Provider::Local { podman } => Self::Local {
                 forward_agent: value.forward_agent,
+                restart: (!value.restart.disabled()).then_some(value.restart),
                 podman,
                 allow: value.allow,
             },
@@ -111,6 +136,7 @@ impl From<ProviderConfig> for StoredProvider {
                 ssh_args,
             } => Self::Ssh {
                 forward_agent: value.forward_agent,
+                restart: (!value.restart.disabled()).then_some(value.restart),
                 host,
                 podman,
                 ssh_args,

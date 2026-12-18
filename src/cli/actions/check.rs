@@ -32,6 +32,7 @@ pub fn execute_with_provider(config: Option<&str>, provider: Option<&str>) -> Re
         |report| super::provider_doctor::Requirements {
             compose: report.needs_compose,
             features: report.needs_features,
+            ..super::provider_doctor::Requirements::default()
         },
     );
     let compatibility = report.and_then(|mut report| {

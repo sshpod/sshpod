@@ -110,6 +110,7 @@ impl<'a> Checkpoint<'a> {
                     preflight,
                     &runtime,
                     existing,
+                    self.config.provider_restart(self.provider),
                 )?;
             }
             _ if binds_subdir => super::plan::check_configured_inputs(
@@ -224,6 +225,7 @@ fn ensure_adoptable(
     preflight: Preflight<'_>,
     runtime: &crate::devcontainer::RuntimeOptions,
     existing: &podman::ManagedContainer,
+    restart: crate::config::RestartPolicy,
 ) -> Result<()> {
     ensure!(
         existing.subdir_identity == project.subdir_identity()?,
@@ -237,7 +239,8 @@ fn ensure_adoptable(
         workspace,
         preflight.purpose,
         runtime.clone(),
-    )?;
+    )?
+    .with_restart(restart);
     plan.mapping.clone_from(&existing.mapping);
     plan.apply_image_defaults(
         executor,
@@ -413,6 +416,7 @@ fn plan_for<'a>(
     defaults: &crate::devcontainer::image_metadata::ImageDefaults,
 ) -> Result<CreationPlan<'a>> {
     let (workspace, provider) = (checkpoint.workspace, checkpoint.provider);
+    let restart = checkpoint.config.provider_restart(provider);
     let preflight = Preflight::new(current, name);
     let (mut runtime, purpose) =
         runtime_for(checkpoint, executor, project, approval, current, name)?;
@@ -422,7 +426,8 @@ fn plan_for<'a>(
     if !publishing_resume {
         runtime = checkpoint.initialize(executor, project, runtime, preflight)?;
     }
-    let mut plan = CreationPlan::resolve(executor, project, workspace, purpose, runtime)?;
+    let mut plan = CreationPlan::resolve(executor, project, workspace, purpose, runtime)?
+        .with_restart(restart);
     if let Some(existing) = current {
         plan.apply_image_defaults(executor, workspace, defaults)?;
         plan.mapping.clone_from(&existing.mapping);
@@ -435,7 +440,8 @@ fn plan_for<'a>(
         if publishing_resume {
             let runtime = checkpoint.initialize(executor, project, plan.runtime, preflight)?;
             // Initialization can regenerate Dockerfiles and other creation inputs.
-            plan = CreationPlan::resolve(executor, project, workspace, purpose, runtime)?;
+            plan = CreationPlan::resolve(executor, project, workspace, purpose, runtime)?
+                .with_restart(restart);
             plan.apply_image_defaults(executor, workspace, defaults)?;
             plan.mapping.clone_from(&existing.mapping);
             verify_resume(&mut plan, project, existing, name, workspace, provider)?;

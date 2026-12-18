@@ -35,6 +35,7 @@ fn create_preserves_mount_argument_boundaries() -> anyhow::Result<()> {
         "type=bind,source=/host/key with spaces;$x,target=/run/secrets/key,readonly".to_owned(),
     ];
     let invocation = create_args(&ContainerSpec {
+        restart: crate::config::RestartPolicy::No,
         secrets: None,
         agent: None,
         name: "sshpod-demo-local",
@@ -128,6 +129,7 @@ fn create_labels_and_mounts_the_agent_generation() -> anyhow::Result<()> {
             relabel,
         });
         let args = create_args(&ContainerSpec {
+            restart: crate::config::RestartPolicy::No,
             secrets: None,
             agent,
             name: "sshpod-demo-local",
@@ -191,6 +193,7 @@ fn create_places_raw_options_between_host_network_and_entrypoint() -> anyhow::Re
         .and_then(|template| template.resolve_with(|_| anyhow::bail!("unexpected variable")))
         .map_err(|errors| anyhow::anyhow!("{errors:?}"))?;
     let invocation = create_args(&ContainerSpec {
+        restart: crate::config::RestartPolicy::No,
         secrets: None,
         agent: None,
         name: "sshpod-demo-local",
@@ -256,6 +259,7 @@ fn create_emits_exactly_one_joined_namespace_argument() -> anyhow::Result<()> {
     ] {
         for init in [false, true] {
             let args = create_args(&ContainerSpec {
+                restart: crate::config::RestartPolicy::No,
                 secrets: None,
                 agent: None,
                 name: "sshpod-demo-local",
@@ -320,6 +324,7 @@ fn create_ends_with_the_override_shell_or_only_the_image() -> anyhow::Result<()>
         (ContainerCommand::Image, ["--", "base"].as_slice()),
     ] {
         let args = create_args(&ContainerSpec {
+            restart: crate::config::RestartPolicy::No,
             secrets: None,
             agent: None,
             name: "sshpod-demo-local",
@@ -369,6 +374,7 @@ fn create_ends_with_the_override_shell_or_only_the_image() -> anyhow::Result<()>
 fn create_rejects_forbidden_capabilities_even_if_the_type_invariant_is_broken() {
     for capability in GrantableCapability::forbidden_test_values() {
         let spec = ContainerSpec {
+            restart: crate::config::RestartPolicy::No,
             secrets: None,
             agent: None,
             name: "sshpod-demo-local",

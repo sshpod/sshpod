@@ -71,7 +71,18 @@ failing the readiness checks.
 
 On an SSH provider, when `loginctl` reports the non-root account's lingering
 setting, the report includes **Login lingering**. A disabled setting produces
-an advisory because host logout policy can stop rootless Podman.
+an advisory because host logout policy can stop rootless Podman. On a
+systemd provider that should keep workspaces running after the last login
+ends, have an administrator run `sudo loginctl enable-linger USER` on the
+provider. This keeps the systemd user manager running after logout and starts
+it at boot. [loginctl manual](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html)
+
+With `restart: unless-stopped` configured on a provider, doctor checks that
+`podman-restart.service` is enabled for boot. The check is advisory and
+does not enable the service. For rootless Podman, run
+`systemctl --user enable podman-restart.service` as the provider login user.
+See [recovery after a provider reboot](../README.md#recover-after-a-provider-reboot)
+for workspace and session secret recovery.
 
 If the probe times out during a Podman runtime or Compose check, that check
 appears as skipped with an incomplete inspection. The report still records

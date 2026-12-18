@@ -9,6 +9,7 @@ static NO_ENVIRONMENT: BTreeMap<String, String> = BTreeMap::new();
 
 fn spec(published_ports: &[PublishedPort], network_mode: Option<NetworkMode>) -> ContainerSpec<'_> {
     ContainerSpec {
+        restart: crate::config::RestartPolicy::No,
         secrets: None,
         agent: None,
         name: "sshpod-demo-local",

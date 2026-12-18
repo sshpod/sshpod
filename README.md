@@ -191,9 +191,20 @@ Later starts reuse the remote checkout and its local edits. Run
 
 ### Keep remote agents running
 
-A running workspace stays up when a client disconnects. You can set
-`"shutdownAction": "none"` explicitly in `devcontainer.json`. Run
-`sshpod down` when you want to stop the workspace and its processes.
+sshpod leaves a workspace running after a client disconnects. On a systemd
+provider, enable lingering for the rootless Podman login account when
+workspaces must outlive the last login session:
+
+```sh
+sudo loginctl enable-linger USER
+```
+
+This keeps the account's systemd user manager running after logout and starts
+it at boot. Run it on the provider, replacing `USER` with the provider login
+account. [loginctl manual](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html#enable-linger%20USER%E2%80%A6)
+
+Use `"shutdownAction": "none"` in `devcontainer.json` for editor-managed
+sessions, and `sshpod down` when you want to stop the workspace.
 
 For persistent agent sessions inside the container, install `openssh-server`
 and add the alias reported by [`sshpod ssh-config`](docs/openssh.md) to Herdr:
@@ -207,10 +218,33 @@ Use the provider's SSH alias when the agents should run on the Podman host
 itself. See [Herdr machine setup](https://herdr.dev/tui/docs/connecting-machines/#add-a-machine)
 for remote setup and authentication.
 
-On systemd providers, `sshpod doctor --provider sandbox` can flag disabled
-[login lingering](docs/preflight.md). Host logout policy can affect rootless
-Podman. A workspace can keep doing work with no attached clients, so sshpod
-leaves it running until explicitly stopped or the provider stops it.
+### Recover after a provider reboot
+
+By default, standalone workspaces stay stopped after a reboot. Run
+`sshpod up myproject --provider sandbox` to start the existing container and
+reuse its checkout and persistent data. A reboot clears tmpfs session secrets.
+`up` republishes configured secret mappings, and files delivered by
+`sshpod secret put` need to be sent again.
+
+For optional automatic restart of standalone workspaces on a provider, add
+`restart: unless-stopped` to that provider in the client configuration:
+
+```yaml
+providers:
+  sandbox:
+    type: ssh
+    host: sandbox
+    restart: unless-stopped
+```
+
+Enable the service on the provider as the rootless Podman user with
+`systemctl --user enable podman-restart.service`, and enable lingering for
+that account. Run `sshpod doctor --provider sandbox` to check the service.
+The setting applies on creation or rebuild. Use a Podman release whose
+boot service honors `unless-stopped`; older versions have differed in
+their shutdown and restart behavior. Boot restarts come from Podman, so
+run `sshpod up` afterwards to reconcile automatic secret delivery. Compose
+services use their own restart settings. [Podman restart policies](https://docs.podman.io/en/stable/markdown/podman-create.1.html#restart-policy)
 
 Provider SSH uses the system OpenSSH client. To reuse connections, opt in on
 the provider's alias in your private `~/.ssh/config`:

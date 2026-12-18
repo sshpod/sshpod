@@ -14,6 +14,7 @@ use super::{
     resolved_mounts, substituted_workspace_folder,
 };
 use crate::{
+    config::RestartPolicy,
     devcontainer::{self, ContainerSource, RuntimeOptions, feature_metadata::FeatureRuntime},
     identity::{Automatic, Ids},
     podman,
@@ -26,6 +27,7 @@ pub(super) struct CreationPlan<'a> {
     project: &'a Project,
     pub(super) forward_agent: bool,
     pub(super) mapped_secrets: bool,
+    restart: RestartPolicy,
     image: Image,
     features: Option<super::features::FeaturePlan<'a>>,
     pub(super) mounts: Vec<String>,
@@ -342,6 +344,7 @@ impl<'a> CreationPlan<'a> {
             project,
             forward_agent: false,
             mapped_secrets: false,
+            restart: RestartPolicy::No,
             image,
             features,
             mounts,
@@ -361,6 +364,11 @@ impl<'a> CreationPlan<'a> {
                 hooks.post_create.as_ref(),
             ],
         })
+    }
+
+    pub(super) fn with_restart(mut self, restart: RestartPolicy) -> Self {
+        self.restart = restart;
+        self
     }
 
     pub(super) fn fingerprint(&self) -> Result<String> {
@@ -415,6 +423,8 @@ impl<'a> CreationPlan<'a> {
             // Appended last and omitted when empty, so earlier digests match.
             #[serde(skip_serializing_if = "Vec::is_empty")]
             published_ports: Vec<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            restart: Option<RestartPolicy>,
         }
         // This spelling belongs to the persisted v1 fingerprint format.
         let mapped_namespace = match self.runtime.user_namespace() {
@@ -470,6 +480,7 @@ impl<'a> CreationPlan<'a> {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
+            restart: (!self.restart.disabled()).then_some(self.restart),
         })?)
     }
 
@@ -526,6 +537,7 @@ impl<'a> CreationPlan<'a> {
                 executor,
                 &podman::ContainerSpec {
                     secrets: secrets.as_deref(),
+                    restart: self.restart,
                     name,
                     workspace,
                     provider: executor.provider_name(),

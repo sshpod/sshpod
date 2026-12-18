@@ -6,7 +6,7 @@ mod extensions;
 mod lock;
 mod model;
 mod provider;
-pub(crate) use provider::ProviderConfig;
+pub(crate) use provider::{ProviderConfig, RestartPolicy};
 mod receipts;
 mod store;
 mod subdir;

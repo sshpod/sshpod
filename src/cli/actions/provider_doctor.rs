@@ -65,6 +65,7 @@ const CHECKOUT_TOOLS: [(&str, &str, &str); 4] = [
 pub(super) struct Requirements {
     pub(super) compose: bool,
     pub(super) features: bool,
+    pub(super) restart: bool,
 }
 
 /// Check a registered local or SSH provider and print every result.
@@ -90,6 +91,10 @@ pub(super) fn execute_for_requirements(
     let provider = settings
         .provider(name)
         .with_context(|| format!("provider {name:?} does not exist"))?;
+    let requirements = Requirements {
+        restart: !settings.provider_restart(name).disabled(),
+        ..requirements
+    };
     let storage = storage_target(provider);
     let (checks, Facts { host, runtime }) = inspect(
         &Executor::new(name, provider).noninteractive(),
@@ -213,10 +218,19 @@ fn inspect(
             storage_mode,
             storage_path,
             crate::podman::RUNTIME_FORMAT.into(),
+            if requirements.restart { "restart" } else { "" }.into(),
         ],
     );
     let (output, trouble, facts) = outcome(probe::run(command, Duration::from_secs(10), |_| false));
-    let checks = report(remote, &output, trouble, requirements, &facts.runtime);
+    let mut checks = report(remote, &output, trouble, requirements, &facts.runtime);
+    if requirements.restart {
+        let has = |token| output.lines().any(|line| line == token);
+        checks.push(restart_check(
+            has("connected"),
+            has("restart-enabled"),
+            has("restart-unavailable"),
+        ));
+    }
     (checks, facts)
 }
 
@@ -265,6 +279,26 @@ fn outcome(result: Result<probe::ProbeOutput>) -> (String, Option<Cow<'static, s
             ))),
             unknown,
         ),
+    }
+}
+
+fn restart_check(connected: bool, enabled: bool, unavailable: bool) -> CheckResult {
+    let (status, detail) = match (connected, enabled, unavailable) {
+        (false, _, _) => (Outcome::Skip, "provider unavailable"),
+        (_, true, false) => (Outcome::Pass, "enabled for boot on the provider"),
+        (_, false, true) => (
+            Outcome::Warn,
+            "could not verify podman-restart.service; use systemctl --user is-enabled podman-restart.service on a rootless provider",
+        ),
+        _ => (
+            Outcome::Warn,
+            "podman-restart.service was not confirmed; enable the provider's boot unit for automatic restart",
+        ),
+    };
+    CheckResult {
+        check: "Podman restart service",
+        status,
+        detail: detail.into(),
     }
 }
 
@@ -348,7 +382,7 @@ fn report(
                 detail: if enabled {
                     "enabled for the SSH login account"
                 } else {
-                    "disabled; rootless Podman may stop on logout; ask the host admin about loginctl enable-linger"
+                    "disabled; for workspaces that must survive logout, ask the provider administrator to run sudo loginctl enable-linger USER"
                 }
                 .into(),
             });

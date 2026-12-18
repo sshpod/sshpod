@@ -71,6 +71,7 @@ pub(crate) struct AgentMount<'a> {
 
 pub(crate) struct ContainerSpec<'a> {
     pub(crate) secrets: Option<&'a str>,
+    pub(crate) restart: crate::config::RestartPolicy,
     pub(crate) agent: Option<AgentMount<'a>>,
     pub(crate) name: &'a str,
     pub(crate) workspace: &'a str,
@@ -520,6 +521,9 @@ fn create_args(spec: &ContainerSpec<'_>) -> Result<Invocation> {
         "--name".to_owned(),
         spec.name.to_owned(),
     ];
+    if spec.restart == crate::config::RestartPolicy::UnlessStopped {
+        args.push("--restart=unless-stopped".to_owned());
+    }
     args.extend(labels(spec));
     operator_mounts(&mut args, spec);
     if let Some(auto) = spec.mapping.automatic() {

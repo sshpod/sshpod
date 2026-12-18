@@ -213,6 +213,7 @@ mod tests {
             },
             allow: AllowList::new(),
             forward_agent: false,
+            restart: crate::config::RestartPolicy::No,
         };
         let view = ProviderView {
             name: "local",

@@ -756,7 +756,8 @@ fn rebuild_target_runtime(
     )?;
     project.reverify_root(&executor)?;
     let mut plan =
-        CreationPlan::resolve(&executor, &project, workspace, PlanPurpose::Create, runtime)?;
+        CreationPlan::resolve(&executor, &project, workspace, PlanPurpose::Create, runtime)?
+            .with_restart(config.provider_restart(&target.provider_name));
     plan.forward_agent = target.agent != super::agent::Policy::Off;
     plan.mapped_secrets = !saved.secret_mappings.is_empty();
     let image = plan.prepare(&executor, &project, workspace, approval)?;
