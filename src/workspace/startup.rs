@@ -771,16 +771,21 @@ fn verify_resume(
             .and_then(crate::identity::Mapping::automatic)
             .is_some();
     if (previous != fingerprint && !legacy_default) || disabled_existing_mapping {
-        let changes = existing
-            .creation_details
-            .as_deref()
-            .and_then(|record| plan.drift_changes(store, previous, record));
-        let mut lines = changes.unwrap_or_default();
+        let record = existing.creation_details.as_deref();
+        let changes = record.map(|record| plan.drift_changes(store, previous, record));
+        let unavailable = match &changes {
+            None => "the container has no record of them",
+            Some(None) => {
+                "this client cannot read the container's record. Another client created the container, or the record is damaged"
+            }
+            Some(Some(_)) => "the record does not cover the setting that changed",
+        };
+        let mut lines = changes.flatten().unwrap_or_default();
         if disabled_existing_mapping {
             lines.push("  updateRemoteUserUID: automatic mapping is now disabled".into());
         }
         let detail = if lines.is_empty() {
-            "Creation setting details are unavailable for this container.".into()
+            format!("Creation setting details are unavailable: {unavailable}.")
         } else {
             format!("Changed creation settings:\n{}", lines.join("\n"))
         };

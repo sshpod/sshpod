@@ -1701,8 +1701,9 @@ is named by its earlier position, such as `mounts: - earlier mounts[3]`. A
 rebuild records the full description.
 
 The details are encrypted and authenticated with a key kept in the client's private
-configuration directory. A container with only a fingerprint, or a client
-without the key, reports that details are unavailable. Restore the creation
+configuration directory. A container with only a fingerprint reports that it
+has no record of the details. A client without the key, such as a second
+client, reports that it cannot read the record. Restore the creation
 settings to resume, or run `sshpod rebuild myproject --provider sandbox` to
 apply the changes. Older managed containers can still be resumed with a
 warning that their compatibility could not be verified.

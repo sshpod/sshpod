@@ -12,6 +12,8 @@ may be combined or rewritten as the prototype evolves.
   and options, orders indexed settings by number, and limits the list after
   grouping. Containers recorded by 0.8.2 resume and are explained from their
   mount digests.
+- Say why creation setting details are unavailable for a drifted container:
+  it has no record, or this client cannot read the record another client wrote.
 - Withhold the value of a rejected `--env`, `-e`, or `--env-merge` `runArgs`
   entry in `check`, `up`, and `rebuild` diagnostics. The variable name remains.
 - Stop `doctor` from advising to enable `podman-restart.service` when the

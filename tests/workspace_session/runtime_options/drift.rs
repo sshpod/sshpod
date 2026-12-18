@@ -130,7 +130,9 @@ fn reports_creation_changes_and_redacts_values_on_both_transports() -> Result<()
         assert!(!output.status.success());
         let error = String::from_utf8(output.stderr)?;
         assert!(
-            error.contains("Creation setting details are unavailable"),
+            error.contains(
+                "Creation setting details are unavailable: this client cannot read the container's record."
+            ),
             "{error}"
         );
         // Nothing from a record that fails authentication is repeated.
@@ -141,7 +143,9 @@ fn reports_creation_changes_and_redacts_values_on_both_transports() -> Result<()
         assert!(!output.status.success());
         let error = String::from_utf8(output.stderr)?;
         assert!(
-            error.contains("Creation setting details are unavailable"),
+            error.contains(
+                "Creation setting details are unavailable: the container has no record of them."
+            ),
             "{error}"
         );
     }
