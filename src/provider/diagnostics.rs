@@ -26,8 +26,8 @@ pub(super) enum Stdout {
     /// Capture both streams for private classification without displaying them.
     PrivateDiagnostics,
     Result,
-    /// Discard stderr and failure stdout, and attach only a fixed diagnostic.
-    RedactedResult(&'static str),
+    /// Discard stderr and failure stdout.
+    RedactedResult,
     /// A result of at most this many bytes; more output fails.
     Limited(usize),
 }
@@ -47,16 +47,13 @@ pub(super) fn output(
     stdout: Stdout,
     input: Input<'_>,
 ) -> Result<(Output, String)> {
-    if let Stdout::RedactedResult(message) = stdout {
+    if matches!(stdout, Stdout::RedactedResult) {
         command.stdout(Stdio::piped()).stderr(Stdio::null());
         let mut output = run(&mut command, input, stdout)?;
-        let tail = if output.status.success() {
-            String::new()
-        } else {
+        if !output.status.success() {
             output.stdout.clear();
-            message.to_owned()
-        };
-        return Ok((output, tail));
+        }
+        return Ok((output, String::new()));
     }
     let (reader, writer) = io::pipe().context("open provisioning diagnostics pipe")?;
     if matches!(stdout, Stdout::Diagnostics | Stdout::PrivateDiagnostics) {
@@ -115,7 +112,7 @@ fn run(command: &mut Command, input: Input<'_>, stdout: Stdout) -> Result<Output
         Stdout::Diagnostics
         | Stdout::PrivateDiagnostics
         | Stdout::Result
-        | Stdout::RedactedResult(_) => child
+        | Stdout::RedactedResult => child
             .wait_with_output()
             .context("wait for provider command")?,
     };

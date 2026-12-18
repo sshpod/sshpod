@@ -41,8 +41,10 @@ may be combined or rewritten as the prototype evolves.
 - Explain when a drifted container has no creation details or when the client
   cannot read its record, for example if another client created it.
 - Withhold raw `podman create` diagnostics in `up` and `rebuild` when a
-  configured mount has private options or ambiguous fields. The failure
-  still reports the provider and exit status.
+  string mount uses a variable and resolves to withheld options or ambiguous
+  fields. A Podman refusal names the setting that triggered withholding.
+  Literal mounts keep normal diagnostics, and SSH and private environment
+  delivery failures report their own cause.
 - Withhold values in rejected `--env`, `-e`, and `--env-merge` `runArgs`
   diagnostics, including nested environment defaults. Show only a bounded
   prefix of oversized elements.

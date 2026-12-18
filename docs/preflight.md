@@ -189,11 +189,15 @@ reports and offline workspace status.
 
 ## Mount errors during creation
 
-Podman can quote mount values in its own output. If a configured string mount
-has withheld options or ambiguous fields, `up` and `rebuild` withhold Podman's
-raw creation diagnostics and report the provider and exit status. Check
-`workspaceMount` and `mounts` in the project configuration, including
-variable substitutions, against the options supported by the provider's Podman.
+Podman can quote values supplied through mount variables. If a string mount
+uses a variable and the resolved mount has withheld options or ambiguous
+fields, `up` and `rebuild` withhold Podman's raw creation diagnostics. A
+Podman refusal reports the provider, exit status, and the position of the
+setting that triggered withholding (`workspaceMount` or `mounts[N]`). The
+failure may be unrelated to that setting. To see Podman's message, replace
+the affected substitutions with literal mount options in `devcontainer.json`.
+Literal mounts keep normal diagnostics. SSH failures and private environment
+delivery failures report the stage that failed.
 
 If `up` detects creation drift in an existing standalone container, it lists
 mount changes first, followed by other settings by name and then by numeric

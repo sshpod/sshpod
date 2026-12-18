@@ -590,7 +590,7 @@ impl<'a> CreationPlan<'a> {
                     }),
                     published_ports: &published_ports,
                 },
-                self.mount_diagnostics_are_private(),
+                self.private_mount_setting().as_deref(),
             )
             .inspect_err(|_| {
                 logs::record_failure("Podman could not create the workspace container");

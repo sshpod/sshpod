@@ -649,9 +649,8 @@ impl Executor {
         program: &str,
         args: &[String],
         file: Option<PrivateFile<'_>>,
-        message: &'static str,
     ) -> Result<CommandOutput> {
-        let stdout = Stdout::RedactedResult(message);
+        let stdout = Stdout::RedactedResult;
         match file {
             Some(file) => self.private_status(program, args, file, stdout),
             None => self.visible_status(None, program, args, stdout, Input::Null),

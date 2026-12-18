@@ -422,38 +422,29 @@ fn a_mount_field_brought_in_by_a_variable_is_not_repeated() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn create_failure_withholds_private_mount_diagnostics() -> Result<()> {
-    for provider in ["local", "remote"] {
-        for (value, use_env_file) in [
-            ("fixture-invalid-option", false),
-            ("fixture-hostile-' ` $HOME \\ café\n\u{1b}[2J", true),
-        ] {
-            let fixture = namespace_fixture(serde_json::Value::Null)?;
-            let config = fixture.0.join("project/.devcontainer.json");
-            let mut document: serde_json::Value = serde_json::from_slice(&fs::read(&config)?)?;
-            let map = document
-                .as_object_mut()
-                .context("fixture configuration object")?;
-            map.insert("mounts".into(), json!([
-                "type=bind,source=/src,target=/probe,bind-propagation=${localEnv:FIXTURE_MOUNT_OPTION}"
-            ]));
-            if use_env_file {
-                map.insert("containerEnv".into(), json!({"FIXTURE_FILE": "example"}));
-            }
-            fs::write(config, serde_json::to_vec(&document)?)?;
-            let podman = fixture.0.join("custom podman");
-            script(
-                &podman,
-                &fs::read_to_string(&podman)?.patch(
-                    "    create)\n",
-                    r#"    create)
+fn mount_create_fixture(workspace_mount: &str, mounts: &[&str]) -> Result<Fixture> {
+    let fixture = namespace_fixture(serde_json::Value::Null)?;
+    let config = json!({
+        "image": "base",
+        "workspaceFolder": "/workspaces/project",
+        "workspaceMount": workspace_mount,
+        "mounts": mounts,
+        "containerEnv": {"FIXTURE_FILE": "example"}
+    });
+    fs::write(
+        fixture.0.join("project/.devcontainer.json"),
+        serde_json::to_vec(&config)?,
+    )?;
+    let podman = fixture.0.join("custom podman");
+    script(
+        &podman,
+        &fs::read_to_string(&podman)?.patch(
+            "    create)\n",
+            r#"    create)
+        case " $* " in *" --env-file "*) ;; *) exit 96 ;; esac
         for arg do
             case "$arg" in
                 *bind-propagation=fixture-*)
-                    if [ "${FIXTURE_ENV_FILE:-}" = yes ]; then
-                        case " $* " in *" --env-file "*) ;; *) exit 96 ;; esac
-                    fi
                     printf 'fixture refusal: %s\n' "${arg##*bind-propagation=}" >&2
                     printf 'fixture refusal: %s\n' "${arg##*bind-propagation=}"
                     exit 125
@@ -464,12 +455,63 @@ fn create_failure_withholds_private_mount_diagnostics() -> Result<()> {
         ;;
     unused-create)
 "#,
-                ),
-            )?;
+        ),
+    )?;
+    Ok(fixture)
+}
+
+const WORKSPACE_BIND: &str = "type=bind,source=/src,target=/workspace";
+const VARIABLE_WORKSPACE_BIND: &str =
+    "type=bind,source=/src,target=/workspace,bind-propagation=${localEnv:FIXTURE_MOUNT_OPTION}";
+const VARIABLE_LISTED_BIND: &str =
+    "type=bind,source=/src,target=/probe,bind-propagation=${localEnv:FIXTURE_MOUNT_OPTION}";
+
+#[test]
+fn create_failure_streams_diagnostics_for_a_literal_mount() -> Result<()> {
+    for provider in ["local", "remote"] {
+        let fixture = mount_create_fixture(
+            WORKSPACE_BIND,
+            &["type=bind,source=/src,target=/probe,bind-propagation=fixture-invalid-option"],
+        )?;
+        let output = fixture
+            .command(provider)
+            .args(["up", "demo", "--provider", provider])
+            .output()?;
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr)?;
+        assert_eq!(
+            stderr
+                .matches("fixture refusal: fixture-invalid-option")
+                .count(),
+            2,
+            "{provider}: expected both live and returned Podman diagnostics"
+        );
+        assert!(!stderr.contains("diagnostics withheld"));
+    }
+    Ok(())
+}
+
+#[test]
+fn create_failure_withholds_private_mount_diagnostics() -> Result<()> {
+    for provider in ["local", "remote"] {
+        for (value, setting, workspace_mount, mounts) in [
+            (
+                "fixture-invalid-option",
+                "workspaceMount",
+                VARIABLE_WORKSPACE_BIND,
+                &[][..],
+            ),
+            (
+                "fixture-hostile-' ` $HOME \\ café\n\u{1b}[2J",
+                "mounts[1]",
+                WORKSPACE_BIND,
+                &["type=tmpfs,target=/scratch", VARIABLE_LISTED_BIND],
+            ),
+        ] {
+            let fixture = mount_create_fixture(workspace_mount, mounts)?;
             let output = fixture
                 .command(provider)
                 .env("FIXTURE_MOUNT_OPTION", value)
-                .env("FIXTURE_ENV_FILE", if use_env_file { "yes" } else { "no" })
                 .args(["up", "demo", "--provider", provider])
                 .output()?;
             assert!(!output.status.success());
@@ -487,8 +529,62 @@ fn create_failure_withholds_private_mount_diagnostics() -> Result<()> {
             assert!(!stderr.contains('\u{1b}'));
             assert!(stderr.contains("exit status: 125"), "missing Podman status");
             assert!(stderr.contains("Podman create diagnostics withheld"));
+            assert!(stderr.contains(&format!("variable value in {setting}")));
+            assert!(stderr.contains("failure may be unrelated to the mount"));
+            assert!(stderr.contains("devcontainer.json to see Podman's message"));
             assert!(stderr.contains(&format!("on provider \"{provider}\"")));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn private_mount_create_reports_ssh_and_delivery_failures() -> Result<()> {
+    let fixture = mount_create_fixture(WORKSPACE_BIND, &[VARIABLE_LISTED_BIND])?;
+    let ssh = fixture.0.join("ssh");
+    script(
+        &ssh,
+        &fs::read_to_string(&ssh)?.patch(
+            r#"exec /bin/sh -c "$6""#,
+            r#"case "$6" in
+    *'did not arrive intact'*)
+        if [ "$FIXTURE_CREATE_EXIT" = 124 ]; then
+            head -c 3 | /bin/sh -c "$6"
+            exit "$?"
+        fi
+        printf 'fixture refusal: %s\n' "$FIXTURE_MOUNT_OPTION" >&2
+        exit "$FIXTURE_CREATE_EXIT"
+        ;;
+esac
+exec /bin/sh -c "$6""#,
+        ),
+    )?;
+    for status in ["255", "124", "129", "130", "143"] {
+        let output = fixture
+            .command("remote")
+            .env("FIXTURE_MOUNT_OPTION", "fixture-invalid-option")
+            .env("FIXTURE_CREATE_EXIT", status)
+            .args(["up", "demo", "--provider", "remote"])
+            .output()?;
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr)?;
+        let expected = if status == "255" {
+            "the SSH connection failed during container creation"
+        } else {
+            "private environment setup or delivery failed"
+        };
+        assert!(
+            stderr.contains(expected),
+            "missing failure context for status {status}"
+        );
+        assert!(stderr.contains(&format!("exit status: {status}")));
+        assert!(!stderr.contains("diagnostics withheld") && !stderr.contains("mounts["));
+        assert!(!stderr.contains("fixture-invalid-option") && !stderr.contains("fixture refusal"));
+        assert!(
+            !fs::read_to_string(fixture.0.join("operations"))?
+                .lines()
+                .any(|operation| operation == "create")
+        );
     }
     Ok(())
 }

@@ -101,13 +101,19 @@ impl CreationPlan<'_> {
             .flatten()
     }
 
-    pub(super) fn mount_diagnostics_are_private(&self) -> bool {
-        self.mounts.iter().enumerate().any(|(index, resolved)| {
-            self.mount_template(index).is_some()
-                && self
-                    .describe_mount(index, resolved)
-                    .is_none_or(|mount| mount.withholds_options())
-        })
+    pub(super) fn private_mount_setting(&self) -> Option<String> {
+        self.mounts
+            .iter()
+            .enumerate()
+            .find(|(index, resolved)| {
+                self.mount_template(*index)
+                    .and_then(|template| template.split_once("${"))
+                    .is_some_and(|(_, suffix)| suffix.contains('}'))
+                    && self
+                        .describe_mount(*index, resolved)
+                        .is_none_or(|mount| mount.withholds_options())
+            })
+            .map(|(index, _)| mounts::Position::resolved(index).to_string())
     }
 
     fn drift_inputs(&self) -> Result<Inputs> {

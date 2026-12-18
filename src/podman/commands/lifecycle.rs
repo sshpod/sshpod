@@ -8,7 +8,7 @@ use crate::provider::{CommandOutput, Executor, Provider};
 pub(crate) fn create(
     executor: &Executor,
     spec: &ContainerSpec<'_>,
-    private_mount: bool,
+    private_mount: Option<&str>,
 ) -> Result<String> {
     executor.progress(format_args!("Creating container {}", spec.name));
     environment_file::warn_exposed(
@@ -18,21 +18,17 @@ pub(crate) fn create(
     );
     let invocation = create_args(spec)?;
     let podman = executor.provider().podman();
-    let result = match (private_mount, invocation.private_file()) {
+    let file = invocation.private_file();
+    let result = match (private_mount, file) {
         // Podman and the transport may quote, split or escape mount values.
         // Forwarding fragments of their unstructured diagnostics is unsafe.
-        (true, file) => executor.run_with_redacted_diagnostics(
-            &podman,
-            &invocation.args,
-            file,
-            "Podman create diagnostics withheld because a mount may contain private values; check workspaceMount and mounts",
-        ),
-        (false, Some(file)) => {
+        (Some(_), file) => executor.run_with_redacted_diagnostics(&podman, &invocation.args, file),
+        (None, Some(file)) => {
             executor.run_with_live_stderr_private_status(&podman, &invocation.args, file)
         }
-        (false, None) => executor.run_with_live_stderr_status(&podman, &invocation.args),
+        (None, None) => executor.run_with_live_stderr_status(&podman, &invocation.args),
     }
-    .and_then(|output| command_result(executor, invocation.private_file().is_some(), output));
+    .and_then(|output| command_result(executor, file.is_some(), private_mount, output));
     let id = if spec.init {
         result.with_context(|| {
             format!(
@@ -55,7 +51,7 @@ pub(crate) fn start(executor: &Executor, name: &str) -> Result<()> {
         &executor.provider().podman(),
         &["start".to_owned(), name.to_owned()],
     )?;
-    command_result(executor, false, output)?;
+    command_result(executor, false, None, output)?;
     Ok(())
 }
 
@@ -77,29 +73,44 @@ impl std::error::Error for InvalidCreatedId {}
 fn command_result(
     executor: &Executor,
     private_file: bool,
+    private_mount: Option<&str>,
     output: CommandOutput,
 ) -> Result<String> {
-    if let Some(error) = executor.disconnected(&output) {
+    let connection_failure = if private_mount.is_some() {
+        executor.connection_lost(output.status, "container creation")
+    } else {
+        executor.disconnected(&output)
+    };
+    if let Some(error) = connection_failure {
         return Err(error.into());
     }
     if private_file
         && matches!(executor.provider(), Provider::Ssh { .. })
         && matches!(output.status.code(), Some(124 | 129 | 130 | 143))
     {
+        let detail = if private_mount.is_some() {
+            "Check temporary storage and the SSH connection to the provider."
+        } else {
+            diagnostic(&output)
+        };
         bail!(
-            "private environment setup or delivery failed on provider {:?} ({}): {}",
+            "private environment setup or delivery failed on provider {:?} ({}): {detail}",
             executor.provider_name(),
             output.status,
-            diagnostic(&output)
         );
     }
     if !output.status.success() {
+        let explanation = match private_mount {
+            Some(setting) => format!(
+                "Podman create diagnostics withheld to protect a variable value in {setting}. The failure may be unrelated to the mount, so use literal mount options in devcontainer.json to see Podman's message."
+            ),
+            None => diagnostic(&output).to_owned(),
+        };
         let detail = format!(
-            "{} failed on provider {:?} ({}): {}",
+            "{} failed on provider {:?} ({}): {explanation}",
             executor.provider().podman(),
             executor.provider_name(),
             output.status,
-            diagnostic(&output)
         );
         // A signal does not confirm that Podman refused creation.
         if output.status.code().is_none() {

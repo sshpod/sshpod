@@ -12,8 +12,9 @@ sshpod up demo --provider local >result.txt 2>progress.log
 
 The threshold shows messages at or above the chosen severity. sshpod defaults
 to `info`. Git, Podman, and lifecycle command output streams to stderr during
-the operation. If a configured mount has private options or ambiguous fields,
-`up` and `rebuild` withhold raw Podman create diagnostics. See
+the operation. If a string mount uses a variable and resolves to withheld
+options or ambiguous fields, `up` and `rebuild` withhold raw Podman create
+diagnostics. See
 [creation errors](preflight.md#mount-errors-during-creation).
 
 | Setting | Number |
