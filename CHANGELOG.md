@@ -26,6 +26,10 @@ may be combined or rewritten as the prototype evolves.
   `forward` finds the container missing or stopped.
 - Align the `doctor` table for the restart checks, word their details like the
   other rows, and print the `systemctl` command that enables the service.
+- Label every line of the `monitor` text output: `Workspace folder:`,
+  `Disk pressure:` and `Inode pressure:`.
+- Prefix the multiline `remoteEnv` warning of `up` with its diagnostic code,
+  like its other diagnostics.
 - Withhold the value of a rejected `--env`, `-e`, or `--env-merge` `runArgs`
   entry in `check`, `up`, and `rebuild` diagnostics. The variable name remains.
 - Stop `doctor` from advising to enable `podman-restart.service` when the

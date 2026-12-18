@@ -305,7 +305,7 @@ fn write_sample(
     let size = |bytes| ByteSize::new(bytes).binary().to_string();
     writeln!(
         out,
-        "Workspace {}",
+        "Workspace folder: {}",
         bounded_quote(&snapshot.workspace.workspace_folder)
     )?;
     for (label, value) in snapshot.rows() {
@@ -343,13 +343,13 @@ fn write_sample(
             )?,
         }
     }
-    for name in ["disk", "inodes"] {
+    for (name, label) in [("disk", "Disk"), ("inodes", "Inode")] {
         if let Some(percent) = document
             .get("pressure_percent")
             .and_then(|values| values.get(name))
             .and_then(Value::as_u64)
         {
-            writeln!(out, "{name} pressure {percent}%")?;
+            writeln!(out, "{label} pressure: {percent}%")?;
         }
     }
     if let Some(alerts) = document.get("alerts").and_then(Value::as_array) {
@@ -476,6 +476,13 @@ mod tests {
             Monitor::new(host, None).display(&bytes, &options, &mut output)?;
             let text = String::from_utf8(output)?;
             assert!(text.contains("Memory: 471.0 MiB"), "{text}");
+            // Every line is a label, a colon and its value.
+            assert!(text.starts_with("Workspace folder: \""), "{text}");
+            assert!(
+                text.lines()
+                    .all(|line| line.contains(": ") || line.starts_with("Pressure alert")),
+                "{text}"
+            );
         }
         Ok(())
     }
