@@ -995,7 +995,9 @@ sshpod secret rm <workspace> --to <container-dir> [--provider <name>]
 sshpod ssh <workspace> [--provider <name>] [--start | --recover] [--env <NAME[=VALUE]>]... [--env-file <path>]...
 sshpod exec <workspace> [--provider <name>] [--recover] [--env <NAME[=VALUE]>]... [--env-file <path>]... -- <command> [args...]
 sshpod forward <workspace> [--provider <name>] [--close-wait <seconds>] [[LOCAL:]REMOTE]
-sshpod ssh-config <workspace> [--provider <name>] [--port <port> | --sshpod-agent | [--stdio] [--sshd-config <path>]] [--user <user>] [--check] [--forward-agent] [--authorize-agent] [--authorize-key <path>]... [--stdout | --file <path>]
+sshpod ssh-config <workspace> [--provider <name>] [--port <port> | --sshpod-agent | [--stdio] [--sshd-config <path>]] [--user <user>] [--check] [--forward-agent | --no-forward-agent] [--authorize-agent] [--authorize-key <path>]... [--stdout | --file <path>]
+sshpod ssh-config --verify <workspace> [--provider <name>] [--file <path>]
+sshpod ssh-config --refresh [--file <path>]
 sshpod ssh-config <workspace> [--provider <name>] --remove [--file <path>]
 sshpod customizations <workspace> [--provider <name>] [--tool <name>]
 

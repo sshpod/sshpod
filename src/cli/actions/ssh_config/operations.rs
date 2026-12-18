@@ -140,10 +140,15 @@ pub(super) fn write(
         &selected,
         &AuthorizationOptions { user, ..*options },
         effective_transport,
-        existing.is_none() && user.is_none(),
+        user.is_none(),
     )?;
-    let (entry, option_updates) = if let Some(existing) = existing {
-        existing.update(executable, transport, options.user, forward_agent)?
+    let (entry, option_updates) = if let Some(existing) = &existing {
+        existing.update(
+            executable,
+            transport,
+            options.user.or(detected.as_deref()),
+            forward_agent,
+        )?
     } else {
         let rendered = render_entry(
             &alias,
@@ -156,30 +161,40 @@ pub(super) fn write(
         )?;
         (String::from_utf8(rendered)?, Vec::new())
     };
+    if file.is_some()
+        && config
+            .ssh_config_files
+            .get(&alias)
+            .is_none_or(|path| path != target_file.path())
+    {
+        // Record the operator's chosen route before changing the separate SSH
+        // file. A failed or interrupted write can then retry in that file.
+        store
+            .commit(|current| {
+                workspace::configured_connection_provider(current, workspace, Some(&selected))?;
+                current
+                    .ssh_config_files
+                    .insert(alias.clone(), target_file.path().to_owned());
+                Ok(())
+            })
+            .context("remember managed SSH file destination")?;
+    }
     let changed = store
         .commit(|current| {
-            if file.is_none() {
-                ensure!(
-                    current.ssh_config_files.get(&alias) == config.ssh_config_files.get(&alias)
-                        && current.ssh_config_path == config.ssh_config_path,
-                    "managed OpenSSH file selection changed during the update; retry"
-                );
-            }
+            workspace::configured_connection_provider(current, workspace, Some(&selected))?;
+            ensure!(
+                destination(current, &alias, None)?.path() == target_file.path(),
+                "managed OpenSSH file selection changed during the update; retry"
+            );
             if provider.is_none() {
                 ensure!(
                     select_provider(current, workspace, None, file)? == selected,
                     "managed OpenSSH target selection changed during the update; retry"
                 );
             }
-            let changed = target_file.write(&alias, original.as_deref(), &entry)?;
-            if file.is_some() {
-                current
-                    .ssh_config_files
-                    .insert(alias.clone(), target_file.path().to_owned());
-            }
-            Ok(changed)
+            target_file.write(&alias, original.as_deref(), &entry)
         })
-        .context("save managed SSH entry and remember its destination")?;
+        .context("save managed SSH entry")?;
     let mut out = io::stdout().lock();
     let report = if changed { "Wrote" } else { "Kept" };
     writeln!(

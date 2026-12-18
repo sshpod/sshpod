@@ -7,7 +7,8 @@ use anyhow::{Context, Result, bail, ensure};
 use super::include::{arguments, arguments_with_spans};
 use crate::{
     cli::actions::ssh_config::{
-        Transport, host_alias, quote_proxy_argument, validate_sshd_config, write_transport,
+        Transport, executable, host_alias, quote_proxy_argument, validate_sshd_config,
+        write_transport,
     },
     provider::validate_name,
 };
@@ -142,6 +143,7 @@ impl<'a> Entry<'a> {
     }
 
     pub(in super::super) fn refresh(&self, executable: &str) -> Option<String> {
+        let executable = executable::preferred(&self.executable, executable);
         self.needs_refresh(executable).then(|| {
             let mut text = self.source.to_owned();
             text.replace_range(
@@ -159,6 +161,7 @@ impl<'a> Entry<'a> {
         user: Option<&str>,
         forward_agent: Option<bool>,
     ) -> Result<(String, Vec<String>)> {
+        let executable = executable::preferred(&self.executable, executable);
         let mut changes = Vec::new();
         let mut edits = Vec::new();
         if self.needs_refresh(executable) {
@@ -190,17 +193,17 @@ impl<'a> Entry<'a> {
         if let Some(agent) = forward_agent {
             let new = if agent { "yes" } else { "no" };
             let old = self.forward.as_ref().map(|(value, _)| value.as_str());
-            if old != Some(new) {
+            if old.and_then(forwarding) != Some(agent) {
                 if let Some((_, span)) = &self.forward {
                     edits.push((span.clone(), new.to_owned()));
                 } else {
                     write!(insert, "  ForwardAgent {new}{newline}")?;
                 }
-                let old = match old {
-                    Some("yes") => "yes",
-                    Some("no") => "no",
-                    Some(_) => "custom socket",
-                    None => "unset",
+                let old = match (old, old.and_then(forwarding)) {
+                    (_, Some(true)) => "yes",
+                    (_, Some(false)) => "no",
+                    (Some(_), None) => "custom socket",
+                    (None, None) => "unset",
                 };
                 changes.push(format!("ForwardAgent {old} → {new}"));
             }
@@ -247,12 +250,28 @@ impl<'a> Entry<'a> {
         if self
             .forward
             .as_ref()
-            .is_some_and(|(value, _)| value == "yes")
+            .is_some_and(|(value, _)| forwarding(value) == Some(true))
         {
             command.push_str(" --forward-agent");
         }
         command.push_str(" --authorize-agent --check");
         command
+    }
+}
+
+fn forwarding(value: &str) -> Option<bool> {
+    if ["yes", "true"]
+        .iter()
+        .any(|enabled| value.eq_ignore_ascii_case(enabled))
+    {
+        Some(true)
+    } else if ["no", "false"]
+        .iter()
+        .any(|disabled| value.eq_ignore_ascii_case(disabled))
+    {
+        Some(false)
+    } else {
+        None
     }
 }
 

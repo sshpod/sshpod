@@ -516,3 +516,34 @@ fn authorizes_and_merges_without_awk_and_reports_missing_utilities() -> Result<(
     )?;
     Ok(())
 }
+
+#[test]
+fn check_adds_a_detected_login_when_the_recorded_user_is_unset() -> Result<()> {
+    let f = fixture()?;
+    fs::create_dir(f.0.join(".ssh"))?;
+    fs::write(f.0.join(".ssh/authorized_keys"), format!("{FIRST}\n"))?;
+    let run = |extra: &[&str]| {
+        f.command("local")
+            .env_remove("XDG_STATE_HOME")
+            .args(["ssh-config", "demo", "--provider", "local"])
+            .args(extra)
+            .output()
+    };
+    let initial = run(&[])?;
+    ensure!(
+        initial.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initial.stderr)
+    );
+    let path = f.0.join(".ssh/sshpod");
+    assert!(!fs::read_to_string(&path)?.contains("  User "));
+    let checked = run(&["--check"])?;
+    ensure!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert!(String::from_utf8(checked.stdout)?.contains("User unset → developer"));
+    assert!(fs::read_to_string(path)?.contains("  User developer\n"));
+    Ok(())
+}

@@ -528,6 +528,12 @@ fn path_invocation_keeps_the_version_manager_symlink() -> Result<()> {
     success(invocation(&[])?)?;
     assert_eq!(fs::read_to_string(&file)?, written);
 
+    success(
+        f.command_with("local", Command::new(next.join("sshpod")))
+            .args(["ssh-config", "demo", "--provider", "local"])
+            .output()?,
+    )?;
+    assert_eq!(fs::read_to_string(&file)?, written);
     Ok(())
 }
 
@@ -735,5 +741,33 @@ fn openssh_executes_an_absolute_proxy_path_with_special_characters() -> Result<(
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    Ok(())
+}
+
+#[test]
+fn removes_the_marked_entry_when_an_unmanaged_alias_also_exists() -> Result<()> {
+    let f = Fixture::new()?;
+    success(config(&f, &[]).output()?)?;
+    let path = f.0.join(".ssh/sshpod");
+    let unmanaged = format!("Host {ALIAS}\n  Port 8123\n# keep this block\n");
+    fs::write(&path, format!("{}{unmanaged}", fs::read_to_string(&path)?))?;
+    success(config(&f, &["--remove"]).output()?)?;
+    assert_eq!(fs::read_to_string(path)?, unmanaged);
+    Ok(())
+}
+
+#[test]
+fn invalid_explicit_file_does_not_replace_the_remembered_destination() -> Result<()> {
+    let f = Fixture::new()?;
+    success(config(&f, &["--file", "saved hosts", "--forward-agent"]).output()?)?;
+    fs::create_dir(f.0.join(".ssh"))?;
+    let config_path = f.0.join("sshpod/config.yaml");
+    let original = fs::read(&config_path)?;
+    let rejected = config(&f, &["--file", "~/.ssh/config"]).output()?;
+    assert!(!rejected.status.success());
+    assert_eq!(fs::read(config_path)?, original);
+    success(config(&f, &["--no-forward-agent"]).output()?)?;
+    assert!(fs::read_to_string(f.0.join("saved hosts"))?.contains("ForwardAgent no"));
+    assert_eq!(fs::read_dir(f.0.join(".ssh"))?.count(), 0);
     Ok(())
 }

@@ -22,15 +22,12 @@ pub(super) fn path() -> Result<PathBuf> {
     }
     .context("identify the running sshpod executable")?;
     let matches = |path: &Path| {
-        usable(path)
-            && fs::metadata(path).is_ok_and(|candidate| {
-                (candidate.dev(), candidate.ino()) == (original.dev(), original.ino())
-            })
-            && text(path).is_ok()
+        usable(path) && fs::metadata(path).is_ok_and(|candidate| same_file(&candidate, &original))
     };
     if let Some(invoked) = env::args_os().next().map(PathBuf::from)
         && let Some(candidate) = locate(&invoked)
         && matches(&candidate)
+        && text(&candidate).is_ok()
     {
         return Ok(candidate);
     }
@@ -38,7 +35,31 @@ pub(super) fn path() -> Result<PathBuf> {
         matches(&running),
         "the running sshpod executable is no longer available at a usable path; restart sshpod after upgrading"
     );
+    text(&running)?;
     Ok(running)
+}
+
+fn same_file(first: &fs::Metadata, second: &fs::Metadata) -> bool {
+    (first.dev(), first.ino()) == (second.dev(), second.ino())
+}
+
+pub(super) fn preferred<'a>(recorded: &'a str, current: &'a str) -> &'a str {
+    let previous = Path::new(recorded);
+    let invoked = Path::new(current);
+    // A later invocation through the concrete installation can still use a
+    // recorded symlink, provided both paths point to the same executable.
+    if recorded != current
+        && previous.is_absolute()
+        && let Ok(previous_id) = fs::metadata(previous)
+        && let Ok(invoked_id) = fs::metadata(invoked)
+        && same_file(&previous_id, &invoked_id)
+        && fs::canonicalize(previous).is_ok_and(|resolved| resolved != previous)
+        && fs::canonicalize(invoked).is_ok_and(|resolved| resolved == invoked)
+    {
+        recorded
+    } else {
+        current
+    }
 }
 
 pub(super) fn locate(invoked: &Path) -> Option<PathBuf> {

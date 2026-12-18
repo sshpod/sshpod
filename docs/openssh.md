@@ -267,9 +267,9 @@ sshpod ssh-config demo --provider vm --check
 sshpod ssh-config --verify demo --provider vm
 ```
 
-`--check` probes the banner before writing or printing an entry. For a
-new entry it also tries to detect the workspace session user if `--user`
-is omitted. If the lookup fails, OpenSSH uses its configured login name.
+`--check` probes the banner before writing or printing an entry. It tries to
+detect the workspace session user when the entry has no recorded `User`
+and `--user` is omitted. If the lookup fails, OpenSSH uses its configured login name.
 With neither `--check` nor an authorization flag, a write operates offline.
 
 `--verify` reads the recorded entry and checks that its ProxyCommand

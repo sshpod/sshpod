@@ -66,16 +66,16 @@ impl Destination {
     }
 
     pub(super) fn entry(&self, alias: &str) -> Result<Option<String>> {
-        let Some(original) = filesystem::read_managed(&self.path)
+        let Some(original) = filesystem::read_managed(&self.path, self.home.as_deref())
             .with_context(|| format!("read managed SSH config {}", self.path.display()))?
         else {
             return Ok(None);
         };
-        Ok(find_block(&original, alias)?.map(|block| original[block].to_owned()))
+        Ok(find_block(&original, alias, true)?.map(|block| original[block].to_owned()))
     }
 
     pub(super) fn aliases(&self, prefix: &str) -> Result<Vec<String>> {
-        let Some(original) = filesystem::read_managed(&self.path)
+        let Some(original) = filesystem::read_managed(&self.path, self.home.as_deref())
             .with_context(|| format!("read managed SSH config {}", self.path.display()))?
         else {
             return Ok(Vec::new());
@@ -90,7 +90,7 @@ impl Destination {
 
     pub(super) fn write(&self, alias: &str, expected: Option<&str>, entry: &str) -> Result<bool> {
         self.edit(true, |original| {
-            if let Some(block) = find_block(original, alias)? {
+            if let Some(block) = find_block(original, alias, true)? {
                 ensure!(
                     Some(&original[block.clone()]) == expected,
                     "managed OpenSSH host {alias:?} changed during the update; retry"
@@ -155,7 +155,7 @@ impl Destination {
 }
 
 fn edit(original: &str, alias: &str, entry: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
-    let block = find_block(original, alias)?;
+    let block = find_block(original, alias, entry.is_some())?;
     let appending = block.is_none();
     let (before, after) = match block {
         Some(range) => original
@@ -258,9 +258,11 @@ impl<'a> Layout<'a> {
     }
 }
 
-fn find_block(original: &str, alias: &str) -> Result<Option<Range<usize>>> {
+fn find_block(original: &str, alias: &str, updating: bool) -> Result<Option<Range<usize>>> {
     let layout = Layout::read(original)?;
-    layout.check_unmanaged(alias)?;
+    if updating {
+        layout.check_unmanaged(alias)?;
+    }
     Ok(layout
         .blocks
         .into_iter()

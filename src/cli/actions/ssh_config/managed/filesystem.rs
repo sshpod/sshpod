@@ -38,14 +38,7 @@ pub(super) fn update(
     let name = path
         .file_name()
         .context("managed SSH config path has no filename")?;
-    if name.eq_ignore_ascii_case("config") {
-        ensure!(
-            !parent
-                .file_name()
-                .is_some_and(|part| part.eq_ignore_ascii_case(".ssh")),
-            "choose a separate managed SSH config file; ~/.ssh/config is read-only to sshpod"
-        );
-    }
+    protect_config_name(parent, name)?;
     let Some(dir) = open_parent(parent, create)? else {
         return Ok(false);
     };
@@ -144,6 +137,18 @@ fn open_parent(path: &Path, create: bool) -> Result<Option<OwnedFd>> {
     Ok(Some(dir))
 }
 
+fn protect_config_name(parent: &Path, name: &OsStr) -> Result<()> {
+    if name.eq_ignore_ascii_case("config") {
+        ensure!(
+            !parent
+                .file_name()
+                .is_some_and(|part| part.eq_ignore_ascii_case(".ssh")),
+            "choose a separate managed SSH config file; ~/.ssh/config is read-only to sshpod"
+        );
+    }
+    Ok(())
+}
+
 fn protect_user_config(dir: &OwnedFd, name: &OsStr, home: Option<&Path>) -> Result<()> {
     if name.eq_ignore_ascii_case("config")
         && let Some(home) = home
@@ -192,14 +197,16 @@ pub(super) fn read_user_config(path: &Path) -> Result<String> {
     read_bounded(fd)
 }
 
-pub(super) fn read_managed(path: &Path) -> Result<Option<String>> {
+pub(super) fn read_managed(path: &Path, home: Option<&Path>) -> Result<Option<String>> {
     let parent = path.parent().context("managed SSH config has no parent")?;
     let name = path
         .file_name()
         .context("managed SSH config has no filename")?;
+    protect_config_name(parent, name)?;
     let Some(directory) = open_parent(parent, false)? else {
         return Ok(None);
     };
+    protect_user_config(&directory, name, home)?;
     let fd = match openat(
         &directory,
         name,
