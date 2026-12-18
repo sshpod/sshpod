@@ -212,6 +212,10 @@ impl Described {
         })
     }
 
+    pub(super) fn withholds_options(&self) -> bool {
+        self.options.iter().any(|option| option.ends_with(REDACTED))
+    }
+
     pub(super) fn record(&self) -> Option<String> {
         serde_json::to_string(self).ok()
     }

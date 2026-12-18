@@ -21,6 +21,9 @@ may be combined or rewritten as the prototype evolves.
   and options, orders indexed settings by number, and limits the list after
   grouping. Containers recorded by 0.8.2 resume and are explained from their
   mount digests.
+- Withhold raw `podman create` diagnostics in `up` and `rebuild` when
+  a configured mount has private options or ambiguous fields. The failure
+  still reports the provider and exit status.
 - Say why creation setting details are unavailable for a drifted container:
   it has no record, or this client cannot read the record another client wrote.
 - Show the provider's `restart` setting in `provider show` and in the JSON of

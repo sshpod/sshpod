@@ -429,3 +429,74 @@ fn a_mount_field_brought_in_by_a_variable_is_not_repeated() -> Result<()> {
     assert!(!error.contains("marker"), "{error}");
     Ok(())
 }
+
+#[test]
+fn create_failure_withholds_private_mount_diagnostics() -> Result<()> {
+    for provider in ["local", "remote"] {
+        for (value, use_env_file) in [
+            ("fixture-invalid-option", false),
+            ("fixture-hostile-' ` $HOME \\ café\n\u{1b}[2J", true),
+        ] {
+            let fixture = namespace_fixture(serde_json::Value::Null)?;
+            let config = fixture.0.join("project/.devcontainer.json");
+            let mut document: serde_json::Value = serde_json::from_slice(&fs::read(&config)?)?;
+            let map = document
+                .as_object_mut()
+                .context("fixture configuration object")?;
+            map.insert("mounts".into(), json!([
+                "type=bind,source=/src,target=/probe,bind-propagation=${localEnv:FIXTURE_MOUNT_OPTION}"
+            ]));
+            if use_env_file {
+                map.insert("containerEnv".into(), json!({"FIXTURE_FILE": "example"}));
+            }
+            fs::write(config, serde_json::to_vec(&document)?)?;
+            let podman = fixture.0.join("custom podman");
+            script(
+                &podman,
+                &fs::read_to_string(&podman)?.patch(
+                    "    create)\n",
+                    r#"    create)
+        for arg do
+            case "$arg" in
+                *bind-propagation=fixture-*)
+                    if [ "${FIXTURE_ENV_FILE:-}" = yes ]; then
+                        case " $* " in *" --env-file "*) ;; *) exit 96 ;; esac
+                    fi
+                    printf 'fixture refusal: %s\n' "${arg##*bind-propagation=}" >&2
+                    printf 'fixture refusal: %s\n' "${arg##*bind-propagation=}"
+                    exit 125
+                    ;;
+            esac
+        done
+        exit 96
+        ;;
+    unused-create)
+"#,
+                ),
+            )?;
+            let output = fixture
+                .command(provider)
+                .env("FIXTURE_MOUNT_OPTION", value)
+                .env("FIXTURE_ENV_FILE", if use_env_file { "yes" } else { "no" })
+                .args(["up", "demo", "--provider", provider])
+                .output()?;
+            assert!(!output.status.success());
+            let stderr = String::from_utf8(output.stderr)?;
+            let stdout = String::from_utf8(output.stdout)?;
+            assert!(
+                !stderr.contains("fixture refusal"),
+                "create diagnostic reached stderr"
+            );
+            assert!(
+                !stdout.contains("fixture refusal"),
+                "create diagnostic reached stdout"
+            );
+            assert!(!stderr.contains("fixture-hostile") && !stderr.contains("fixture-invalid"));
+            assert!(!stderr.contains('\u{1b}'));
+            assert!(stderr.contains("exit status: 125"), "missing Podman status");
+            assert!(stderr.contains("Podman create diagnostics withheld"));
+            assert!(stderr.contains(&format!("on provider \"{provider}\"")));
+        }
+    }
+    Ok(())
+}

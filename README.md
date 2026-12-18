@@ -1705,6 +1705,11 @@ other diagnostics. An option that is no longer configured is shown as
 `runArgs: removed (option N of this container's record)`, because the record
 numbers only the options it holds.
 
+When a configured mount has withheld options or ambiguous fields, `up` and
+`rebuild` withhold the raw output of a failing `podman create`, which can
+quote private values. sshpod reports the provider and exit status. Check
+`workspaceMount` and `mounts` in the project configuration.
+
 Containers created by sshpod 0.8.2 recorded only the position and a digest of
 each mount. They resume as before. An added mount is still described in
 full. A different mount at the same position is reported by that position and

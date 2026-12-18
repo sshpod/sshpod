@@ -94,6 +94,22 @@ impl CreationPlan<'_> {
         }
     }
 
+    fn describe_mount(&self, index: usize, resolved: &str) -> Option<mounts::Described> {
+        self.mount_template(index)
+            .is_none_or(|template| mounts::keeps_fields(template, resolved))
+            .then(|| mounts::Described::parse(resolved))
+            .flatten()
+    }
+
+    pub(super) fn mount_diagnostics_are_private(&self) -> bool {
+        self.mounts.iter().enumerate().any(|(index, resolved)| {
+            self.mount_template(index).is_some()
+                && self
+                    .describe_mount(index, resolved)
+                    .is_none_or(|mount| mount.withholds_options())
+        })
+    }
+
     fn drift_inputs(&self) -> Result<Inputs> {
         let fields: BTreeMap<String, Value> = serde_json::from_slice(&self.fingerprint_bytes()?)?;
         let mut record = Recorder::default();
@@ -105,11 +121,7 @@ impl CreationPlan<'_> {
                     let path = mounts::Position::resolved(index).to_string();
                     let described = mount
                         .as_str()
-                        .filter(|resolved| {
-                            self.mount_template(index)
-                                .is_none_or(|template| mounts::keeps_fields(template, resolved))
-                        })
-                        .and_then(mounts::Described::parse)
+                        .and_then(|resolved| self.describe_mount(index, resolved))
                         .and_then(|mount| mount.record());
                     (path, described)
                 })?,

@@ -184,3 +184,11 @@ problems. A GPU request always warns that GPU access is not configured.
 
 Run `cargo test --locked --test workspace_session preflight::` to test both
 reports and offline workspace status.
+
+## Mount errors during creation
+
+Podman can quote mount values in its own output. If a configured string mount
+has withheld options or ambiguous fields, `up` and `rebuild` withhold Podman's
+raw creation diagnostics and report the provider and exit status. Check
+`workspaceMount` and `mounts` in the project configuration, including
+variable substitutions, against the options supported by the provider's Podman.

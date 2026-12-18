@@ -5,7 +5,11 @@ use anyhow::{Context, Result, bail};
 use super::{ContainerSpec, create_args, diagnostic, environment_file};
 use crate::provider::{CommandOutput, Executor, Provider};
 
-pub(crate) fn create(executor: &Executor, spec: &ContainerSpec<'_>) -> Result<String> {
+pub(crate) fn create(
+    executor: &Executor,
+    spec: &ContainerSpec<'_>,
+    private_mount: bool,
+) -> Result<String> {
     executor.progress(format_args!("Creating container {}", spec.name));
     environment_file::warn_exposed(
         spec.environment
@@ -14,9 +18,19 @@ pub(crate) fn create(executor: &Executor, spec: &ContainerSpec<'_>) -> Result<St
     );
     let invocation = create_args(spec)?;
     let podman = executor.provider().podman();
-    let result = match invocation.private_file() {
-        Some(file) => executor.run_with_live_stderr_private_status(&podman, &invocation.args, file),
-        None => executor.run_with_live_stderr_status(&podman, &invocation.args),
+    let result = match (private_mount, invocation.private_file()) {
+        // Podman and the transport may quote, split or escape mount values.
+        // Forwarding fragments of their unstructured diagnostics is unsafe.
+        (true, file) => executor.run_with_redacted_diagnostics(
+            &podman,
+            &invocation.args,
+            file,
+            "Podman create diagnostics withheld because a mount may contain private values; check workspaceMount and mounts",
+        ),
+        (false, Some(file)) => {
+            executor.run_with_live_stderr_private_status(&podman, &invocation.args, file)
+        }
+        (false, None) => executor.run_with_live_stderr_status(&podman, &invocation.args),
     }
     .and_then(|output| command_result(executor, invocation.private_file().is_some(), output));
     let id = if spec.init {

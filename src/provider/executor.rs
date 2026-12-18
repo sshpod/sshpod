@@ -642,6 +642,22 @@ impl Executor {
         self.private_status(program, args, file, Stdout::Result)
     }
 
+    /// Keep only the machine-readable result when either diagnostic stream
+    /// could include private inputs.
+    pub(crate) fn run_with_redacted_diagnostics(
+        &self,
+        program: &str,
+        args: &[String],
+        file: Option<PrivateFile<'_>>,
+        message: &'static str,
+    ) -> Result<CommandOutput> {
+        let stdout = Stdout::RedactedResult(message);
+        match file {
+            Some(file) => self.private_status(program, args, file, stdout),
+            None => self.visible_status(None, program, args, stdout, Input::Null),
+        }
+    }
+
     /// Locally, Podman reads an already unlinked file through an inherited
     /// descriptor, so nothing named is left behind even if sshpod is killed.
     /// Over SSH, a fixed wrapper receives it on stdin.
