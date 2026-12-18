@@ -15,7 +15,7 @@ pub(super) fn fingerprint(settings: &serde_json::Value) -> Result<(Vec<u8>, Stri
             podman: "unused".into(),
         },
     );
-    let plan = CreationPlan::resolve(
+    let plan = CreationPlan::without_restart(
         &executor,
         &project,
         "project",
@@ -114,8 +114,13 @@ fn security_grant_sources_do_not_change_creation_identity() -> Result<()> {
             ApprovalCommand::Create,
         )?;
         let runtime = crate::workspace::runtime::authorize_runtime(&project, &approval, "local")?;
-        let plan =
-            CreationPlan::resolve(&executor, &project, "project", PlanPurpose::Create, runtime)?;
+        let plan = CreationPlan::without_restart(
+            &executor,
+            &project,
+            "project",
+            PlanPurpose::Create,
+            runtime,
+        )?;
         assert_eq!(plan.fingerprint_bytes()?, baseline.0);
         assert_eq!(plan.fingerprint()?, baseline.1);
     }

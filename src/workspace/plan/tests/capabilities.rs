@@ -76,7 +76,7 @@ fn authorization_is_required_before_planning_and_grants_do_not_change_identity()
             assert!(runtime.is_err());
             continue;
         }
-        let plan = CreationPlan::resolve(
+        let plan = CreationPlan::without_restart(
             &executor,
             &project,
             "project",

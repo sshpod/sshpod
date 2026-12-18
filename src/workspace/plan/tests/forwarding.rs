@@ -16,7 +16,7 @@ fn repository_cannot_enable_forwarding_and_operator_mount_does_not_change_finger
         }),
         None,
     )?;
-    let mut plan = CreationPlan::resolve(
+    let mut plan = CreationPlan::without_restart(
         &executor,
         &project,
         "project",
@@ -84,7 +84,7 @@ fn all_repository_mount_forms_must_leave_agent_tree_unshadowed() -> Result<()> {
             json!({"image":"base","workspaceMount":"type=bind,src=/src,target=/workspace","mounts":[{"type":"volume","target":target}]}),
         ] {
             let project = namespace_project(&document, None)?;
-            let plan = CreationPlan::resolve(
+            let plan = CreationPlan::without_restart(
                 &executor,
                 &project,
                 "project",

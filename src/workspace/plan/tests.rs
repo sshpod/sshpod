@@ -45,7 +45,7 @@ fn automatic_mapping_preserves_its_v1_fingerprint() -> Result<()> {
             podman: "unused".into(),
         },
     );
-    let mut plan = CreationPlan::resolve(
+    let mut plan = CreationPlan::without_restart(
         &executor,
         &project,
         "project",
@@ -102,7 +102,7 @@ fn namespace_fingerprint_baselines() -> Result<()> {
                 .insert("runArgs".into(), serde_json::json!([namespace]));
         }
         let project = namespace_project(&document, None)?;
-        let plan = CreationPlan::resolve(
+        let plan = CreationPlan::without_restart(
             &executor,
             &project,
             "project",
@@ -127,7 +127,7 @@ fn namespace_fingerprint_baselines() -> Result<()> {
             .context("config object")?
             .insert("init".into(), false.into());
         let explicit_false = namespace_project(&document, None)?;
-        let false_plan = CreationPlan::resolve(
+        let false_plan = CreationPlan::without_restart(
             &executor,
             &explicit_false,
             "project",
@@ -146,7 +146,7 @@ fn namespace_fingerprint_baselines() -> Result<()> {
                     .context("config object")?
                     .insert("runArgs".into(), args);
                 let equivalent = namespace_project(&document, Some(namespace))?;
-                let equivalent_plan = CreationPlan::resolve(
+                let equivalent_plan = CreationPlan::without_restart(
                     &executor,
                     &equivalent,
                     "project",
@@ -185,7 +185,7 @@ fn provider_and_invocation_grants_have_zero_fingerprint_effect() -> Result<()> {
             }),
             None,
         )?;
-        let baseline = CreationPlan::resolve(
+        let baseline = CreationPlan::without_restart(
             &executor,
             &project,
             "project",
@@ -214,7 +214,7 @@ fn provider_and_invocation_grants_have_zero_fingerprint_effect() -> Result<()> {
             )?;
             let authorized =
                 crate::workspace::runtime::authorize_runtime(&project, &approval, "local")?;
-            let plan = CreationPlan::resolve(
+            let plan = CreationPlan::without_restart(
                 &executor,
                 &project,
                 "project",
@@ -254,7 +254,7 @@ fn init_fingerprints_share_effective_value_and_preserve_legacy_mount_drift() -> 
                 .insert("runArgs".into(), serde_json::json!(["--init"]));
         }
         let project = namespace_project(&document, None)?;
-        let mut plan = CreationPlan::resolve(
+        let mut plan = CreationPlan::without_restart(
             &executor,
             &project,
             "project",
@@ -319,7 +319,7 @@ fn readonly_bind_changes_v1_fingerprint_while_false_equals_omission() -> Result<
             runtime: super::super::project::RuntimeState::normalize(&config),
             config,
         };
-        CreationPlan::resolve(
+        CreationPlan::without_restart(
             &executor,
             &project,
             "project",
@@ -368,7 +368,7 @@ fn default_relabel_changes_fingerprint() -> Result<()> {
         },
     );
     let default = project(None)?;
-    let mut plan = CreationPlan::resolve(
+    let mut plan = CreationPlan::without_restart(
         &executor,
         &default,
         "project",
@@ -390,7 +390,7 @@ fn default_relabel_changes_fingerprint() -> Result<()> {
     assert_eq!(legacy, old);
 
     let explicit = project(Some(&previous))?;
-    let explicit_plan = CreationPlan::resolve(
+    let explicit_plan = CreationPlan::without_restart(
         &executor,
         &explicit,
         "project",

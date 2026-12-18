@@ -239,8 +239,8 @@ fn ensure_adoptable(
         workspace,
         preflight.purpose,
         runtime.clone(),
-    )?
-    .with_restart(restart);
+        restart,
+    )?;
     plan.mapping.clone_from(&existing.mapping);
     plan.apply_image_defaults(
         executor,
@@ -426,8 +426,7 @@ fn plan_for<'a>(
     if !publishing_resume {
         runtime = checkpoint.initialize(executor, project, runtime, preflight)?;
     }
-    let mut plan = CreationPlan::resolve(executor, project, workspace, purpose, runtime)?
-        .with_restart(restart);
+    let mut plan = CreationPlan::resolve(executor, project, workspace, purpose, runtime, restart)?;
     if let Some(existing) = current {
         plan.apply_image_defaults(executor, workspace, defaults)?;
         plan.mapping.clone_from(&existing.mapping);
@@ -448,8 +447,7 @@ fn plan_for<'a>(
         if publishing_resume {
             let runtime = checkpoint.initialize(executor, project, plan.runtime, preflight)?;
             // Initialization can regenerate Dockerfiles and other creation inputs.
-            plan = CreationPlan::resolve(executor, project, workspace, purpose, runtime)?
-                .with_restart(restart);
+            plan = CreationPlan::resolve(executor, project, workspace, purpose, runtime, restart)?;
             plan.apply_image_defaults(executor, workspace, defaults)?;
             plan.mapping.clone_from(&existing.mapping);
             verify_resume(

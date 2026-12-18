@@ -26,7 +26,7 @@ fn planned(document: &serde_json::Value, override_command: Option<bool>) -> Resu
             podman: "unused".into(),
         },
     );
-    let mut plan = CreationPlan::resolve(
+    let mut plan = CreationPlan::without_restart(
         &executor,
         &project,
         "project",
@@ -108,7 +108,7 @@ fn dockerfile_command(override_command: Option<bool>) -> Result<podman::Containe
                 podman: "unused".into(),
             },
         );
-        let plan = CreationPlan::resolve(
+        let plan = CreationPlan::without_restart(
             &executor,
             &project,
             "project",

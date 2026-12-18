@@ -13,7 +13,7 @@ fn raw_fingerprint_uses_resolved_spelling_not_the_template() -> Result<()> {
     );
     for value in ["1G", "2g"] {
         let project = namespace_project(&document, Some(value))?;
-        let plan = CreationPlan::resolve(
+        let plan = CreationPlan::without_restart(
             &executor,
             &project,
             "project",

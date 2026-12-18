@@ -301,7 +301,22 @@ pub(super) fn workspace_mounts(
 }
 
 impl<'a> CreationPlan<'a> {
+    /// The restart policy is part of the fingerprint, so every plan that is
+    /// compared with a container or creates one takes it here.
     pub(super) fn resolve(
+        executor: &Executor,
+        project: &'a Project,
+        workspace: &str,
+        purpose: PlanPurpose,
+        runtime: RuntimeOptions,
+        restart: RestartPolicy,
+    ) -> Result<Self> {
+        let mut plan = Self::without_restart(executor, project, workspace, purpose, runtime)?;
+        plan.restart = restart;
+        Ok(plan)
+    }
+
+    fn without_restart(
         executor: &Executor,
         project: &'a Project,
         workspace: &str,
@@ -366,11 +381,6 @@ impl<'a> CreationPlan<'a> {
                 hooks.post_create.as_ref(),
             ],
         })
-    }
-
-    pub(super) fn with_restart(mut self, restart: RestartPolicy) -> Self {
-        self.restart = restart;
-        self
     }
 
     pub(super) fn fingerprint(&self) -> Result<String> {
