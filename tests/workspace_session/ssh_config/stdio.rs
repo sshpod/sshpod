@@ -65,6 +65,12 @@ fi
 case "$1 $2" in"#,
     );
     script(&podman, &shim)?;
+    // The staging script asks what backs its /tmp fallback, which is the only
+    // candidate on hosts without /dev/shm. Answer the same on every test host.
+    script(
+        &f.0.join("stat"),
+        "#!/bin/sh\n[ \"$1 $2 $3\" = '-f -c %T' ] || exit 96\nprintf '%s\\n' \"${STAGE_FILESYSTEM:-tmpfs}\"\n",
+    )?;
     Ok(f)
 }
 
@@ -671,5 +677,40 @@ fn up_warns_about_multiline_remote_env_without_showing_values() -> Result<()> {
         "{stderr}"
     );
     assert!(!stderr.contains("hidden-first") && !stderr.contains("hidden-last"));
+    Ok(())
+}
+
+#[test]
+fn stdio_warns_when_the_environment_is_staged_on_the_container_disk() -> Result<()> {
+    let f = fixture()?;
+    fs::write(
+        f.0.join("project/.devcontainer.json"),
+        r#"{"image":"alpine","workspaceFolder":"/work tree","remoteUser":"developer","remoteEnv":{"FIXTURE_TOKEN":"fixture-staged-value"}}"#,
+    )?;
+    script(&f.0.join("sshd"), "#!/bin/sh\nprintf '%s\\n' \"$3\"\n")?;
+    // A full or absent /dev/shm: only the fallback can hold the directory.
+    script(
+        &f.0.join("mktemp"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in */dev/shm/*) exit 1 ;; esac\nexec '{}' \"$@\"\n",
+            provider_fixture::host_tool("mktemp")?.display()
+        ),
+    )?;
+    let warning = "staged on the container's disk under /tmp because /dev/shm is not writable";
+    for (filesystem, warned) in [("ext2/ext3", true), ("overlayfs", true), ("tmpfs", false)] {
+        let output = command(&f, "local", "ssh-proxy")
+            .env("STAGE_FILESYSTEM", filesystem)
+            .output()?;
+        let stderr = String::from_utf8(output.stderr.clone())?;
+        let staged = String::from_utf8(succeeded(output)?)?;
+        assert!(staged.starts_with("/tmp/sshpod-stdio."), "{staged}");
+        assert_eq!(stderr.contains(warning), warned, "{filesystem}: {stderr}");
+        assert!(!stderr.contains("fixture-staged-value"), "{stderr}");
+        // The session still ran, and its private directory is gone.
+        let directory = Path::new(staged.trim_end())
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("test fixture missing staging directory"))?;
+        assert!(!directory.exists());
+    }
     Ok(())
 }

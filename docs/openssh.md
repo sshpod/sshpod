@@ -75,9 +75,17 @@ The generated stdio server stages single-line assignments over a separate
 private stream and removes the configuration when the session closes.
 An SSH provider may open a second connection for staging. Use key-based
 authentication or connection sharing to avoid a second password prompt.
-The temporary directory is private. If shared memory is unavailable and
-the container is killed during a session, the fallback under `/tmp` may
-survive until the container is rebuilt.
+The temporary directory is private and normally lives in `/dev/shm`, the
+tmpfs Podman gives every container, so resolved values never reach a disk.
+When `/dev/shm` is full or absent, sshpod stages the file under `/tmp`
+instead of refusing the connection, because a login is most needed when the
+workspace is in trouble. If `/tmp` is not a tmpfs either, each connection
+prints a warning that the resolved `remoteEnv` values rest on the container's
+disk until the session closes. A container killed during such a session can
+leave that file behind until it is rebuilt. Free space in `/dev/shm`, or mount
+a tmpfs at `/tmp` with
+`"mounts": ["type=tmpfs,destination=/tmp,tmpfs-mode=1777"]`, to keep the
+values in memory. Use workspace secret files for sensitive data.
 
 The launcher uses the workspace's resolved `HOME`, `XDG_STATE_HOME`, and `PATH` to
 start the server, so an existing host-key volume remains in use. The encoded

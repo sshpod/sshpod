@@ -50,14 +50,26 @@ pub(crate) fn session_with_ssh_environment(
     lease
         .write(payload, deadline)
         .context("stage the private OpenSSH environment")?;
-    let directory = lease
+    let staged = lease
         .line(128, deadline)
         .context("open the private OpenSSH environment directory")?;
+    let (directory, persistent) = staged
+        .strip_suffix(PERSISTENT_STAGE)
+        .map_or((staged.as_str(), false), |directory| (directory, true));
     ensure!(
-        valid_stage_directory(&directory),
+        valid_stage_directory(directory),
         "provider returned an invalid OpenSSH staging directory"
     );
-    args.push(directory);
+    if persistent {
+        crate::progress::emit(
+            crate::progress::Level::Warn,
+            format_args!(
+                "the OpenSSH session environment on provider {:?} is staged on the container's disk under /tmp because /dev/shm is not writable. Resolved remoteEnv values rest there until the session closes; free space in /dev/shm or mount a tmpfs at /tmp",
+                executor.provider_name()
+            ),
+        );
+    }
+    args.push(directory.to_owned());
     let status = executor.wait_for_binary_session(&args);
     if !lease
         .complete(time_limit(Duration::from_secs(5)).into())
@@ -73,6 +85,9 @@ pub(crate) fn session_with_ssh_environment(
     }
     crate::provider::exit_session(status?)
 }
+
+/// Ends the staging script's reply when the directory is not memory-backed.
+const PERSISTENT_STAGE: &str = " persistent";
 
 fn valid_stage_directory(path: &str) -> bool {
     path.strip_prefix("/dev/shm/sshpod-stdio.")
