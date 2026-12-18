@@ -695,6 +695,8 @@ exec "$REAL_GIT" "$@"
 "#,
     )?;
     let marker = bin.join("fetch-attempted");
+    let host_path = std::env::var_os("PATH").context("missing test host PATH")?;
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&host_path)))?;
     let output = std::process::Command::new("/bin/sh")
         .args([
             "-c",
@@ -704,7 +706,7 @@ exec "$REAL_GIT" "$@"
         .arg(&f.checkout)
         .args([URL, "main"])
         .current_dir(&f.checkout)
-        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("PATH", path)
         .env("REAL_GIT", super::provider_fixture::host_tool("git")?)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
