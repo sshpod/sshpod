@@ -6,8 +6,25 @@ may be combined or rewritten as the prototype evolves.
 
 ## [0.8.1] - 2026-12-18
 
-### Changed
-- Updated dependencies.
+### Fixed
+- Preserve stable ProxyCommand executable paths across upgrades. Use
+  `ssh-config --refresh` to repair existing managed files.
+- Preserve saved OpenSSH connection options and file destinations on reruns.
+  Use `--no-forward-agent` to disable forwarding and `--verify` for a read-only check.
+- Allow `pull` to reuse runtime settings approved at workspace creation.
+  Newly requested settings still require approval.
+- Keep native OpenSSH sessions available when `remoteEnv` contains a multiline
+  value. Report the skipped variable names in SSH, `check`, and `up`.
+- Move routine user environment probe diagnostics to debug logging and name
+  skipped variables without logging their values. Clarify `secret put` help
+  and confirm successful secret publications and removals.
+
+### Added
+- Accept one-time runtime grants on `pull --allow SETTING --provider NAME`.
+- Show monitor CPU usage as a rate and use provider capacity for comparisons
+  when workspace limits are absent and host facts are available.
+- Support opt-in `restart: unless-stopped` for standalone workspaces and report
+  boot-service enablement in `doctor`. Document lingering and reboot recovery.
 
 ## [0.8.0] - 2026-12-18
 
