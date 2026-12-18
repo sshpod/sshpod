@@ -230,19 +230,13 @@ pub fn invocation(matches: &ArgMatches) -> Result<Invocation> {
             sshd_config: args.get_one::<String>("sshd-config").cloned(),
             check: args.get_flag("check"),
         }),
-        Some(("pull", args))
-            if agent_override(args).is_some()
-                || args.contains_id("git-ref")
-                || args.contains_id("allow") =>
-        {
-            Ok(Invocation::PullWithAgent {
-                workspace: required_string(args, "workspace")?,
-                provider: args.get_one::<String>("provider").cloned(),
-                forward_agent: agent_override(args),
-                git_ref: args.get_one::<String>("git-ref").cloned(),
-                allow: allow_entries(args)?,
-            })
-        }
+        Some(("pull", args)) if pull_needs_invocation(args) => Ok(Invocation::PullWithAgent {
+            workspace: required_string(args, "workspace")?,
+            provider: args.get_one::<String>("provider").cloned(),
+            forward_agent: agent_override(args),
+            git_ref: args.get_one::<String>("git-ref").cloned(),
+            allow: allow_entries(args)?,
+        }),
         _ => handler(matches).map(Invocation::Action),
     }
 }
@@ -345,11 +339,7 @@ pub fn handler(matches: &ArgMatches) -> Result<Action> {
         Some(("up", arguments)) => workspace_action(arguments, true),
         Some(("down", arguments)) => workspace_action(arguments, false),
         Some(("delete", args)) => delete_action(args),
-        Some(("pull", args))
-            if agent_override(args).is_some()
-                || args.contains_id("git-ref")
-                || args.contains_id("allow") =>
-        {
+        Some(("pull", args)) if pull_needs_invocation(args) => {
             bail!("use invocation dispatch for pull approval, agent forwarding or ref overrides")
         }
         Some(("pull", args)) => Ok(Action::Pull {
@@ -627,6 +617,11 @@ fn agent_relay(args: &ArgMatches) -> Result<Action> {
             .clone(),
         args.get_flag("private"),
     ))
+}
+
+/// A pull with any per-invocation option cannot use the plain workspace action.
+fn pull_needs_invocation(args: &ArgMatches) -> bool {
+    agent_override(args).is_some() || args.contains_id("git-ref") || args.contains_id("allow")
 }
 
 pub(super) fn agent_override(matches: &ArgMatches) -> Option<bool> {
