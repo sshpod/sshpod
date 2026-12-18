@@ -32,17 +32,9 @@ pub(super) fn update(
     create: bool,
     edit: impl FnOnce(&str) -> Result<Option<Vec<u8>>>,
 ) -> Result<bool> {
-    let parent = path
-        .parent()
-        .context("managed SSH config path has no parent")?;
-    let name = path
-        .file_name()
-        .context("managed SSH config path has no filename")?;
-    protect_config_name(parent, name)?;
-    let Some(dir) = open_parent(parent, create)? else {
+    let Some((dir, name)) = open_protected(path, home, create)? else {
         return Ok(false);
     };
-    protect_user_config(&dir, name, home)?;
 
     // Lock the directory inode for the whole transaction. Locking the file
     // being replaced would let another writer lock the new inode early.
@@ -197,16 +189,32 @@ pub(super) fn read_user_config(path: &Path) -> Result<String> {
     read_bounded(fd)
 }
 
-pub(super) fn read_managed(path: &Path, home: Option<&Path>) -> Result<Option<String>> {
-    let parent = path.parent().context("managed SSH config has no parent")?;
+/// Open the directory of a managed file after the checks on its name and
+/// on the user's own configuration. `None` when the directory is missing
+/// and may not be created.
+fn open_protected<'a>(
+    path: &'a Path,
+    home: Option<&Path>,
+    create: bool,
+) -> Result<Option<(OwnedFd, &'a OsStr)>> {
+    let parent = path
+        .parent()
+        .context("managed SSH config path has no parent")?;
     let name = path
         .file_name()
-        .context("managed SSH config has no filename")?;
+        .context("managed SSH config path has no filename")?;
     protect_config_name(parent, name)?;
-    let Some(directory) = open_parent(parent, false)? else {
+    let Some(directory) = open_parent(parent, create)? else {
         return Ok(None);
     };
     protect_user_config(&directory, name, home)?;
+    Ok(Some((directory, name)))
+}
+
+pub(super) fn read_managed(path: &Path, home: Option<&Path>) -> Result<Option<String>> {
+    let Some((directory, name)) = open_protected(path, home, false)? else {
+        return Ok(None);
+    };
     let fd = match openat(
         &directory,
         name,
