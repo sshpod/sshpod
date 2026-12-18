@@ -7,7 +7,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 use super::super::{Fixture, provider_fixture, script};
 
@@ -712,5 +712,60 @@ fn stdio_warns_when_the_environment_is_staged_on_the_container_disk() -> Result<
             .ok_or_else(|| anyhow::anyhow!("test fixture missing staging directory"))?;
         assert!(!directory.exists());
     }
+    Ok(())
+}
+
+#[test]
+fn stdio_falls_back_when_shared_memory_cannot_hold_the_environment() -> Result<()> {
+    let f = fixture()?;
+    fs::write(
+        f.0.join("project/.devcontainer.json"),
+        r#"{"image":"alpine","workspaceFolder":"/work tree","remoteUser":"developer","remoteEnv":{"FIXTURE_TOKEN":"fixture-staged-value"}}"#,
+    )?;
+    script(
+        &f.0.join("sshd"),
+        "#!/bin/sh\nprintf '%s\\n' \"$3\"\ncat \"${3%/*}/environment\"\n",
+    )?;
+    // A full tmpfs still lets mktemp create the directory; only writing the
+    // file fails. The shared-memory directory is simulated inside the
+    // fixture, so the case is the same on a host without /dev/shm.
+    let full = f.0.join("full-shm");
+    script(
+        &f.0.join("mktemp"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in */dev/shm/*) mkdir '{full}' && printf '%s\\n' '{full}'; exit ;; esac\nexec '{}' \"$@\"\n",
+            provider_fixture::host_tool("mktemp")?.display(),
+            full = full.display()
+        ),
+    )?;
+    let refused = f.0.join("refused-reservation");
+    script(
+        &f.0.join("dd"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *'of={}/'*) printf '%s\\n' \"$*\" >'{}'; exit 1 ;; esac\nexec '{}' \"$@\"\n",
+            full.display(),
+            refused.display(),
+            provider_fixture::host_tool("dd")?.display()
+        ),
+    )?;
+    let output = command(&f, "local", "ssh-proxy").output()?;
+    let stderr = String::from_utf8(output.stderr.clone())?;
+    let session = String::from_utf8(succeeded(output)?)?;
+    let (staged, environment) = session
+        .split_once('\n')
+        .context("the session prints its staging path and environment")?;
+    assert!(staged.starts_with("/tmp/sshpod-stdio."), "{staged}");
+    // The session received the complete environment from the fallback.
+    assert!(
+        environment.contains("\"FIXTURE_TOKEN=fixture-staged-value\""),
+        "{environment:?}"
+    );
+    assert!(!environment.contains('\0'), "{environment:?}");
+    assert!(!stderr.contains("fixture-staged-value"), "{stderr}");
+    // The directory that could not hold the file was given up while only
+    // the reservation had been tried: no value was read into it.
+    let attempt = fs::read_to_string(&refused)?;
+    assert!(attempt.contains("if=/dev/zero"), "{attempt}");
+    assert!(!full.exists());
     Ok(())
 }

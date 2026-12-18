@@ -23,6 +23,9 @@ may be combined or rewritten as the prototype evolves.
   SSH agent was forwarded.
 - Show `Git ref: none recorded` in `status` for a workspace cloned without
   `--ref`, instead of omitting the line. `pull --ref BRANCH` records one.
+- Keep OpenSSH stdio sessions with `remoteEnv` working when `/dev/shm` in the
+  workspace is full: the environment is staged under `/tmp` instead of failing
+  the connection.
 - Warn when an OpenSSH stdio session stages its `remoteEnv` values on the
   container's disk because `/dev/shm` is not writable and `/tmp` is not a tmpfs.
 
