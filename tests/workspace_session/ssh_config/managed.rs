@@ -462,7 +462,7 @@ fn openssh_reads_the_host_from_an_include() -> Result<()> {
         format!("Include \"{}\"\n", f.0.join(".ssh/sshpod").display()),
     )?;
     let output = f
-        .command_with("local", Command::new("/usr/bin/ssh"))
+        .command_with("local", Command::new(crate::provider_fixture::host_tool("ssh")?))
         .arg("-G")
         .arg("-F")
         .arg(&client)
@@ -753,7 +753,7 @@ fn openssh_executes_an_absolute_proxy_path_with_special_characters() -> Result<(
         "#!/bin/sh\n: > \"$HOME/proxy-invoked\"\n",
     )?;
     let output = f
-        .command_with("local", Command::new("/usr/bin/ssh"))
+        .command_with("local", Command::new(crate::provider_fixture::host_tool("ssh")?))
         .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-F"])
         .arg(file)
         .arg(ALIAS)
