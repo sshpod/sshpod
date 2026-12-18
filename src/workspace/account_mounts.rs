@@ -61,10 +61,7 @@ pub(super) fn check(folder: &str, mounts: &[String]) -> Result<()> {
             let Some((key, value)) = next_field(&mut rest)?.split_once('=') else {
                 continue;
             };
-            if ["dst", "target", "destination"]
-                .iter()
-                .any(|k| key.trim().eq_ignore_ascii_case(k))
-            {
+            if is_target_key(key) {
                 found = true;
                 ensure!(
                     safe(value.trim()),
@@ -78,6 +75,15 @@ pub(super) fn check(folder: &str, mounts: &[String]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Whether a mount field names the destination in the spellings the creation
+/// checks accept. A mount that uses another spelling has no destination they
+/// can verify, and is refused.
+pub(super) fn is_target_key(key: &str) -> bool {
+    ["dst", "target", "destination"]
+        .iter()
+        .any(|name| key.trim().eq_ignore_ascii_case(name))
 }
 
 #[cfg(test)]

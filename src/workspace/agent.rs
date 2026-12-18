@@ -268,10 +268,7 @@ pub(super) fn validate_mounts(
         );
         let mut found = false;
         for (key, value) in mount.split(',').filter_map(|field| field.split_once('=')) {
-            if ["dst", "destination", "target"]
-                .iter()
-                .any(|k| key.trim().eq_ignore_ascii_case(k))
-            {
+            if super::account_mounts::is_target_key(key) {
                 let path = Path::new(value.trim());
                 ensure!(
                     !found
