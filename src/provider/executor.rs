@@ -332,6 +332,34 @@ impl Executor {
         Err(error).with_context(|| format!("could not open session on provider {:?}", self.name))
     }
 
+    pub(crate) fn session_lines(
+        &self,
+        args: &[String],
+        file: Option<PrivateFile<'_>>,
+        timeout: std::time::Duration,
+        limit: usize,
+        receive: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let (args, inherited) = self.session_arguments(args, file)?;
+        let (group, prompts) = if controlling_terminal() {
+            (probe::ProcessGroup::Inherited, Prompts::Allowed)
+        } else {
+            (probe::ProcessGroup::Isolated, Prompts::Refused)
+        };
+        let spec = self.transport(&self.provider.podman(), &args, None, false, prompts);
+        let mut command = Command::new(spec.program);
+        command.args(spec.args);
+        if let Some(file) = inherited {
+            file.attach(&mut command);
+        }
+        let status = probe::lines::run(command, group, timeout, limit, receive)?;
+        if self.ssh_exited(status) {
+            return Err(self.read_disconnected("monitor workspace health").into());
+        }
+        ensure!(status.success(), "sshpod-agent monitor failed ({status})");
+        Ok(())
+    }
+
     /// Keep the client process available to retire a private staging lease.
     pub(crate) fn wait_for_binary_session(&self, args: &[String]) -> Result<ExitStatus> {
         let spec = self.transport(&self.provider.podman(), args, None, false, Prompts::Allowed);

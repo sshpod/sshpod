@@ -259,7 +259,28 @@ fn monitor_streams_json_and_forwards_exact_argv_on_both_providers() -> Result<()
             f.command(provider, "monitor")?,
             "workspace monitor fixture",
         )?)?;
-        assert_eq!(output_json(&output)?, snapshot);
+        let actual = output_json(&output)?;
+        for field in [
+            "schema_version",
+            "captured_at",
+            "workspace",
+            "memory",
+            "cpu",
+            "disk",
+            "issues",
+        ] {
+            assert_eq!(actual.get(field), snapshot.get(field), "{field}");
+        }
+        assert_eq!(
+            actual
+                .pointer("/pressure_percent/memory")
+                .and_then(Value::as_u64),
+            Some(50)
+        );
+        assert_eq!(
+            actual.get("cpu_usage_hundredths_of_a_core"),
+            Some(&Value::Null)
+        );
         let mut args = vec!["monitor", "--once", "--json"];
         args.extend_from_slice(MONITOR_OPTIONS);
         assert_runtime(&f, provider, true, &args)?;

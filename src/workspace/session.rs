@@ -93,7 +93,7 @@ enum SessionMode<'a> {
         probe: bool,
     },
     OpenSshSetup(OpenSshSetup<'a>),
-    Monitor,
+    Monitor(&'a crate::companion::telemetry::monitor::Options),
 }
 
 #[derive(Clone, Copy)]
@@ -118,7 +118,7 @@ impl<'a> SessionMode<'a> {
     const fn git_identity(self) -> Option<&'a ClientIdentity> {
         match self {
             Self::Ordinary(identity) | Self::Recoverable(identity) => identity,
-            Self::OpenSsh { .. } | Self::OpenSshSetup(_) | Self::Monitor => None,
+            Self::OpenSsh { .. } | Self::OpenSshSetup(_) | Self::Monitor(_) => None,
         }
     }
 
@@ -141,14 +141,21 @@ impl<'a> SessionMode<'a> {
     const fn is_binary(self) -> bool {
         matches!(
             self,
-            Self::OpenSsh { .. } | Self::OpenSshSetup(_) | Self::Monitor
+            Self::OpenSsh { .. } | Self::OpenSshSetup(_) | Self::Monitor(_)
         )
+    }
+
+    const fn monitor_options(self) -> Option<&'a crate::companion::telemetry::monitor::Options> {
+        match self {
+            Self::Monitor(options) => Some(options),
+            _ => None,
+        }
     }
 
     const fn uses_companion(self) -> bool {
         matches!(
             self,
-            Self::Monitor
+            Self::Monitor(_)
                 | Self::OpenSsh {
                     transport: OpenSshTransport::Agent,
                     ..
@@ -295,16 +302,16 @@ pub(crate) fn enter_monitor(
     store: &Store,
     workspace: &str,
     provider: Option<&str>,
-    command: &[String],
+    options: &crate::companion::telemetry::monitor::Options,
 ) -> Result<()> {
     open_session(
         store,
         workspace,
         provider,
         SessionInput {
-            command: Some(command),
+            command: None,
             overrides: BTreeMap::new(),
-            mode: SessionMode::Monitor,
+            mode: SessionMode::Monitor(options),
         },
         None,
         None,
@@ -466,8 +473,7 @@ fn run_session(
         return setup_openssh_session(executor, &container.id, user.as_deref(), setup);
     }
     let defaults = podman::container_image_defaults(executor, container)?;
-    let folder = session_folder(executor, container, config, source, workspace)?;
-    let folder = folder.as_ref();
+    let folder = &*session_folder(executor, container, config, source, workspace)?;
     let mut session = resolved_remote_environment(
         executor,
         &container.id,
@@ -497,15 +503,16 @@ fn run_session(
     let generation = target.agent.generation(executor, container)?;
     let mut env = session_environment(&probe, user_environment, &session, mode, command.is_some())?;
     if mode.uses_companion() {
-        return CompanionSession {
+        let session = CompanionSession {
             executor,
             container,
             user: user.as_deref(),
             folder,
             release: companion_config,
-        }
-        .run(command.context("missing sshpod-agent command")?, env)
-        .map(|()| None);
+        };
+        return session
+            .execute(command, mode.monitor_options(), env)
+            .map(|()| None);
     }
     podman::warn_exposed(podman::assigned_environment(&env));
     let shell: Vec<String>;

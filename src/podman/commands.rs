@@ -270,6 +270,35 @@ fn session_delivery(executor: &Executor) -> Delivery {
     }
 }
 
+pub(crate) fn monitor_lines(
+    executor: &Executor,
+    container: &str,
+    location: (&str, Option<&str>),
+    environment: &BTreeMap<String, Option<String>>,
+    command: &[String],
+    interval: std::time::Duration,
+    receive: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<()> {
+    let (program, rest) = command.split_first().context("missing monitor command")?;
+    let mut invocation = exec_args(
+        container,
+        location.0,
+        location.1,
+        environment,
+        program,
+        rest,
+        session_delivery(executor),
+    );
+    invocation.insert(1, "-i");
+    executor.session_lines(
+        &invocation.args,
+        invocation.private_file(),
+        interval + std::time::Duration::from_secs(30),
+        crate::companion::telemetry::MAX_BYTES,
+        receive,
+    )
+}
+
 /// Capture a short, read-only container status command with no terminal.
 pub(crate) fn capture_status(
     executor: &Executor,

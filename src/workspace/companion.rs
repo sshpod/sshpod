@@ -1,6 +1,6 @@
 //! Run the pinned companion as a workspace's container session user.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, io, thread, time::Duration};
 
 use anyhow::{Context, Result, bail};
 
@@ -43,11 +43,19 @@ impl CompanionSession<'_> {
         )?)
     }
 
-    pub(super) fn run(
+    pub(super) fn execute(
         &self,
-        command: &[String],
-        mut env: BTreeMap<String, Option<String>>,
+        command: Option<&[String]>,
+        monitor: Option<&telemetry::monitor::Options>,
+        env: BTreeMap<String, Option<String>>,
     ) -> Result<()> {
+        match monitor {
+            Some(options) => self.monitor(options, env),
+            None => self.run(command.context("missing sshpod-agent command")?, env),
+        }
+    }
+
+    fn run(&self, command: &[String], mut env: BTreeMap<String, Option<String>>) -> Result<()> {
         env.insert(WORKSPACE_FOLDER.into(), Some(self.folder.to_owned()));
         podman::warn_exposed(podman::assigned_environment(&env));
         let staged = self.stage()?;
@@ -62,6 +70,37 @@ impl CompanionSession<'_> {
             SessionIo::Binary,
         );
         // A successful exec transfers cleanup to the ephemeral wrapper.
+        self.cleanup_on_failure(&staged, result)
+    }
+
+    fn monitor(
+        &self,
+        options: &crate::companion::telemetry::monitor::Options,
+        mut env: BTreeMap<String, Option<String>>,
+    ) -> Result<()> {
+        let args = options.arguments()?;
+        let host = crate::provider::facts::host_capacity(&self.executor.clone().noninteractive());
+        let previous = if options.once {
+            let sample = self.snapshot()?;
+            thread::sleep(Duration::from_millis(250));
+            Some(sample)
+        } else {
+            None
+        };
+        let mut monitor = telemetry::monitor::Monitor::new(host, previous);
+        env.insert(WORKSPACE_FOLDER.into(), Some(self.folder.to_owned()));
+        podman::warn_exposed(podman::assigned_environment(&env));
+        let staged = self.stage()?;
+        let command = staged.execution_args(&args);
+        let result = podman::monitor_lines(
+            self.executor,
+            &self.container.id,
+            (self.folder, self.user),
+            &env,
+            &command,
+            Duration::from_secs(options.interval.unwrap_or(5)),
+            |line| monitor.display(line, options, &mut io::stdout().lock()),
+        );
         self.cleanup_on_failure(&staged, result)
     }
 

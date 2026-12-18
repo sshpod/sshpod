@@ -782,7 +782,12 @@ workspace disk/inode snapshot via `sshpod-agent` (plain `status` remains
 zero-agent), or run `sshpod monitor` for continuous sampling and optional
 [Herdr](https://herdr.dev) `sshpod:health` notifications alongside either
 native OpenSSH or `--sshpod-agent`. These observations come from the verified container, independently of repository edits and
-current grants. Failed or unavailable inspection is shown as `unavailable`
+current grants. Monitor shows binary memory and disk units and CPU cores used
+between samples. `--once` takes a baseline before printing its sample. If a
+container has no memory or CPU limit, the CLI compares its usage against the
+provider's total memory or logical CPUs when those facts are available. This is
+the workspace's share of provider capacity. Herdr reporting still comes from
+the pinned agent and uses its container limits. Failed or unavailable inspection is shown as `unavailable`
 (`null` in JSON); an observed empty set is `none` (`[]` in JSON).
 Unrecognized entries are shown only as `unexpected security option`.
 Capability names are normalized without `CAP_`; unknown values become

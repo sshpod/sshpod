@@ -1,5 +1,7 @@
 //! The v1 JSON status snapshot emitted by the pinned companion.
 
+pub(crate) mod monitor;
+
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
 

@@ -53,7 +53,8 @@ mod inspect;
 pub(crate) use checkout_mount::{PURGE_MOUNTS, checkout_mount};
 pub(crate) use commands::{
     InvalidCreatedId, LifecycleCommandFailed, SessionIo, capture_status, cleanup_session,
-    exec_environment_fits, git_identity_probe, rename, session, session_uses_private_file,
+    exec_environment_fits, git_identity_probe, monitor_lines, rename, session,
+    session_uses_private_file,
 };
 pub(crate) use inspect::{
     ContainerLookup, ManagedContainer, ObservedNetworkMode, RelayNetworkError, RuntimeObservation,

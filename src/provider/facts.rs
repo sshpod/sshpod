@@ -148,6 +148,25 @@ fn disrupts_text(ch: char) -> bool {
         )
 }
 
+/// Read capacity on the provider, outside the workspace's cgroup.
+pub(crate) fn host_capacity(executor: &super::Executor) -> HostFacts {
+    use std::time::Duration;
+    const SCRIPT: &str = concat!(include_str!("facts.sh"), "\nsshpod_facts unmeasured ''\n");
+    let args = ["-c", SCRIPT, "sshpod-host-capacity"].map(str::to_owned);
+    match executor.bounded_probe(
+        "/bin/sh",
+        &args,
+        "read provider host capacity",
+        1024,
+        Duration::from_secs(12),
+    ) {
+        Ok(super::Bounded::Completed(output)) if output.status.success() => {
+            HostFacts::parse(&output.stdout)
+        }
+        _ => HostFacts::default(),
+    }
+}
+
 /// Provider capacity. `None` means unknown.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct HostFacts {

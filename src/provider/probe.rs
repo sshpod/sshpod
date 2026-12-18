@@ -1,5 +1,6 @@
 //! Bound read-only subprocess probes, including failed remote connections.
 
+pub(super) mod lines;
 mod reap;
 pub(crate) mod signals;
 
