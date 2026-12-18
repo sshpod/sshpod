@@ -237,6 +237,14 @@ parents under trusted control. Authorization works on local and SSH
 providers. Add `--check` to verify the server before installation and use
 BatchMode for the provider.
 
+When a managed entry uses the default stdio server or `--sshpod-agent`,
+`up` after creating a container and `rebuild` check the session user's key
+file and print a reauthorization command when it is empty or missing. Keys
+installed in the discarded container layer need to be authorized again.
+`ssh-config --check` with automatic login detection checks this default
+file too. Use `--authorize-key PATH` if you keep the key in a file, or
+`--authorize-agent` for identities already loaded into your SSH agent.
+
 ```sh
 sshpod ssh-config demo --provider vm --authorize-agent --check
 ```

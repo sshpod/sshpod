@@ -197,7 +197,7 @@ fn authorization_precedes_embedded_banner_and_detects_login_user() -> Result<()>
 }
 
 #[test]
-fn banner_failure_points_to_keys_and_staging() -> Result<()> {
+fn check_reports_missing_keys_before_starting_the_embedded_server() -> Result<()> {
     let f = Fixture::new()?;
     let output = probe::fixture_output(
         f.command("local", "check")?,
@@ -206,10 +206,9 @@ fn banner_failure_points_to_keys_and_staging() -> Result<()> {
     assert!(!output.status.success());
     let message = String::from_utf8_lossy(&output.stderr);
     for expected in [
-        "sshpod-agent",
+        "no authorized keys",
         "~/.ssh/authorized_keys",
         "--authorize-key",
-        "writable, executable staging",
     ] {
         assert!(message.contains(expected), "{message}");
     }

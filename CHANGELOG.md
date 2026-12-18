@@ -7,6 +7,8 @@ may be combined or rewritten as the prototype evolves.
 ## Unreleased
 
 - Deliver resolved `remoteEnv` values to native OpenSSH stdio shells and commands.
+- Warn when a new container lacks keys for a managed SSH entry, and report
+  missing authorization from `ssh-config --check`.
 
 ## [0.7.0] - 2026-12-16
 

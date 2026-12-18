@@ -185,6 +185,30 @@ pub(super) fn read_user_config(path: &Path) -> Result<String> {
     read_bounded(fd)
 }
 
+pub(super) fn read_managed(path: &Path) -> Result<Option<String>> {
+    let parent = path.parent().context("managed SSH config has no parent")?;
+    let name = path
+        .file_name()
+        .context("managed SSH config has no filename")?;
+    let Some(directory) = open_parent(parent, false)? else {
+        return Ok(None);
+    };
+    let fd = match openat(
+        &directory,
+        name,
+        READ_FLAGS | OFlags::NOFOLLOW,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(error) => {
+            return Err(error).context("open managed SSH config without following symlinks");
+        }
+    };
+    require_regular(&fstat(&fd)?)?;
+    read_bounded(fd).map(Some)
+}
+
 fn persist(dir: &OwnedFd, name: &OsStr, observed: Option<&Stat>, contents: &[u8]) -> Result<()> {
     let mut random = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut random)?;

@@ -62,6 +62,13 @@ impl Destination {
         &self.path
     }
 
+    pub(super) fn entry(&self, alias: &str) -> Result<Option<String>> {
+        let Some(original) = filesystem::read_managed(&self.path)? else {
+            return Ok(None);
+        };
+        Ok(find_block(&original, alias)?.map(|block| original[block].to_owned()))
+    }
+
     /// A missing file or block is a no-op on removal.
     pub(super) fn update(&self, alias: &str, entry: Option<&[u8]>) -> Result<bool> {
         filesystem::update(

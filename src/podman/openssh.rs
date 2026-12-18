@@ -7,6 +7,57 @@ use anyhow::{Context, Result, bail};
 use super::{commands::exec_args, environment_file::Delivery, time_limit};
 use crate::provider::{Bounded, Deadline, Executor, validate_name};
 
+#[derive(Debug)]
+pub(crate) struct NoAuthorizedKeys;
+
+impl std::fmt::Display for NoAuthorizedKeys {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            "no authorized keys for the workspace session user in ~/.ssh/authorized_keys",
+        )
+    }
+}
+
+impl std::error::Error for NoAuthorizedKeys {}
+
+pub(crate) fn verify_ssh_keys(
+    executor: &Executor,
+    container: &str,
+    user: Option<&str>,
+) -> Result<()> {
+    let args = command(
+        container,
+        user,
+        "/bin/sh",
+        &[
+            "-c".into(),
+            r#"case ${HOME:-} in /*) ;; *) exit 2 ;; esac
+keys=$HOME/.ssh/authorized_keys
+[ -L "$keys" ] && exit 2
+[ -e "$keys" ] || exit 1
+[ -f "$keys" ] && [ -r "$keys" ] || exit 2
+grep -Eq '^[[:blank:]]*[^[:blank:]#]' "$keys""#
+                .into(),
+            "sshpod-ssh-check-keys".into(),
+        ],
+    );
+    let status = executor
+        .timed_quiet_status(
+            &executor.provider().podman(),
+            &args,
+            time_limit(Duration::from_secs(5)),
+        )
+        .context("check workspace authorized_keys")?;
+    if let Some(error) = executor.connection_lost(status, "check workspace authorized_keys") {
+        return Err(error.into());
+    }
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(1) => Err(NoAuthorizedKeys.into()),
+        _ => bail!("could not inspect the workspace session user's authorized_keys ({status})"),
+    }
+}
+
 /// A missing passwd entry, a provider failure, or malformed output leaves
 /// the client free to supply a login name. The SSH banner check is separate.
 pub(crate) fn ssh_login_user(

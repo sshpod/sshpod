@@ -48,7 +48,9 @@ case "$*" in
                 fi
                 exit "${LOGIN_STATUS:-0}" ;;
             /bin/sh)
-                [ "$2" = -c ] && [ "$4" = sshpod-ssh-authorize ] && [ "$#" = 4 ] || exit 93
+                [ "$2" = -c ] && [ "$#" = 4 ] || exit 93
+                if [ "$4" = sshpod-ssh-check-keys ]; then exec "$@"; fi
+                [ "$4" = sshpod-ssh-authorize ] || exit 93
                 printf '%s\n' "$@" > "$HOME/authorize-argv"
                 if [ "${INSTALL_HOME+x}" = x ]; then export HOME=$INSTALL_HOME; fi
                 if [ "${INSTALL_PATH+x}" = x ]; then export PATH=$INSTALL_PATH; fi
@@ -132,6 +134,8 @@ fn default_config_is_offline_and_omits_user() -> Result<()> {
 #[test]
 fn check_validates_the_session_login_name_and_explicit_user_skips_the_probe() -> Result<()> {
     let f = fixture()?;
+    fs::create_dir(f.0.join(".ssh"))?;
+    fs::write(f.0.join(".ssh/authorized_keys"), FIRST)?;
     for provider in ["local", "remote"] {
         let check = || {
             let mut command = config(&f, provider);
@@ -197,6 +201,23 @@ fn check_validates_the_session_login_name_and_explicit_user_skips_the_probe() ->
             r#"{"image":"alpine","workspaceFolder":"/work tree","remoteUser":"developer","remoteEnv":{"MODE":"hi there"}}"#,
         )?;
     }
+    Ok(())
+}
+
+#[test]
+fn check_reports_absent_or_comment_only_authorized_keys_after_the_banner() -> Result<()> {
+    let f = fixture()?;
+    let run = || config(&f, "local").arg("--check").output();
+    let missing = run()?;
+    assert!(!missing.status.success());
+    assert!(String::from_utf8(missing.stderr)?.contains("no authorized keys"));
+    fs::create_dir(f.0.join(".ssh"))?;
+    fs::write(f.0.join(".ssh/authorized_keys"), "# no active keys\n  \n")?;
+    let empty = run()?;
+    assert!(!empty.status.success());
+    assert!(String::from_utf8(empty.stderr)?.contains("--authorize-agent or --authorize-key"));
+    fs::write(f.0.join(".ssh/authorized_keys"), FIRST)?;
+    entry(run()?, "local", Some("developer"))?;
     Ok(())
 }
 

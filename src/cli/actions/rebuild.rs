@@ -39,5 +39,6 @@ pub fn execute_with_options(
     let result = progress::timed("Rebuilding", name, || {
         workspace::rebuild(&Store::discover()?, name, provider, &allow, forward_agent)
     })?;
+    super::ssh_config::warn_missing_authorization(&result.workspace, &result.provider);
     super::up::report(&result)
 }

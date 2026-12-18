@@ -15,7 +15,8 @@ use anyhow::{Context, Result, bail, ensure};
 use super::ssh_authorize::{self, KeyPolicy};
 use crate::{
     config::Store,
-    podman::RelayNetworkError,
+    podman::{NoAuthorizedKeys, RelayNetworkError},
+    progress::{self, Level},
     provider::{probe, validate_name},
     workspace::{self, OpenSshSetup, OpenSshTransport},
 };
@@ -246,6 +247,63 @@ pub(super) fn cleanup_managed(store: &Store, workspace: &str, provider: &str) {
     }
 }
 
+pub(super) fn warn_missing_authorization(workspace: &str, provider: &str) {
+    let check = || -> Result<_> {
+        let store = Store::discover()?;
+        let config = store.load()?;
+        let destination = managed::Destination::resolve(None, config.ssh_config_path.as_deref())?;
+        let Some(entry) = destination.entry(&host_alias(workspace, provider))? else {
+            return Ok(None);
+        };
+        let Some(mode) = entry
+            .lines()
+            .find(|line| line.starts_with("  ProxyCommand "))
+            .and_then(|line| {
+                if line.ends_with(" --sshpod-agent") {
+                    Some(" --sshpod-agent")
+                } else if line.ends_with(" --stdio") {
+                    Some("")
+                } else {
+                    None
+                }
+            })
+        else {
+            return Ok(None);
+        };
+        let result = workspace::setup_openssh(
+            &store,
+            workspace,
+            provider,
+            OpenSshSetup {
+                check: true,
+                detect_user: false,
+                verify_keys: true,
+                authorization: None,
+            },
+        );
+        match result {
+            Ok(_) => Ok(None),
+            Err(error) if error.is::<NoAuthorizedKeys>() => Ok(Some(mode)),
+            Err(error) => Err(error),
+        }
+    };
+    match check() {
+        Ok(Some(mode)) => progress::emit(
+            Level::Warn,
+            format_args!(
+                "no authorized keys for workspace {workspace:?} on provider {provider:?}; run `sshpod ssh-config {workspace} --provider {provider}{mode} --authorize-agent --check`"
+            ),
+        ),
+        Ok(None) => (),
+        Err(error) => progress::emit(
+            Level::Warn,
+            format_args!(
+                "could not verify SSH authorization for workspace {workspace:?} on provider {provider:?}: {error:#}"
+            ),
+        ),
+    }
+}
+
 /// Destination for the generated OpenSSH entry.
 #[derive(Clone, Copy)]
 pub enum EntryDestination<'a> {
@@ -303,6 +361,21 @@ fn execute_native(
     execute_entry(workspace, provider, options, destination, transport)
 }
 
+fn entry_keys(
+    options: &AuthorizationOptions<'_>,
+    transport: Transport<'_>,
+) -> Result<Option<String>> {
+    if !options.agent && options.files.is_empty() {
+        return Ok(None);
+    }
+    let policy = if matches!(transport, Transport::Companion) {
+        KeyPolicy::Companion
+    } else {
+        KeyPolicy::OpenSsh
+    };
+    ssh_authorize::collect(options.agent, options.files, policy).map(Some)
+}
+
 fn execute_entry(
     workspace: &str,
     provider: Option<&str>,
@@ -329,20 +402,7 @@ fn execute_entry(
             config.ssh_config_path.as_deref(),
         )?),
     };
-    let keys = if options.agent || !options.files.is_empty() {
-        let policy = if matches!(transport, Transport::Companion) {
-            KeyPolicy::Companion
-        } else {
-            KeyPolicy::OpenSsh
-        };
-        Some(ssh_authorize::collect(
-            options.agent,
-            options.files,
-            policy,
-        )?)
-    } else {
-        None
-    };
+    let keys = entry_keys(options, transport)?;
     let executable = executable_path()?;
     let path = executable
         .to_str()
@@ -352,11 +412,14 @@ fn execute_entry(
         "sshpod path contains a control character"
     );
     // The embedded server reads authorized_keys before writing its banner.
-    let authorize_before_check = matches!(transport, Transport::Companion) && keys.is_some();
-    if check && !authorize_before_check {
+    if check && !matches!(transport, Transport::Companion) {
         check_banner(&executable, workspace, &provider, transport)?;
     }
     let detect_user = check && user.is_none();
+    let verify_keys = check
+        && user.is_none()
+        && keys.is_none()
+        && matches!(transport, Transport::Stdio(None) | Transport::Companion);
     let detected = if detect_user || keys.is_some() {
         let setup = workspace::setup_openssh(
             &store,
@@ -365,6 +428,7 @@ fn execute_entry(
             OpenSshSetup {
                 check,
                 detect_user,
+                verify_keys,
                 authorization: keys.as_ref().map(|keys| (AUTHORIZE, keys.as_bytes())),
             },
         );
@@ -374,6 +438,10 @@ fn execute_entry(
                     "authorize SSH public keys for workspace {workspace:?} on provider {provider:?}"
                 )
             })?
+        } else if verify_keys {
+            setup.with_context(|| format!(
+                "check public-key authorization for workspace {workspace:?} on provider {provider:?}; rerun with --authorize-agent or --authorize-key"
+            ))?
         } else {
             // Login discovery is best effort after a successful banner check.
             setup.ok().flatten()
@@ -381,7 +449,7 @@ fn execute_entry(
     } else {
         None
     };
-    if check && authorize_before_check {
+    if check && matches!(transport, Transport::Companion) {
         check_banner(&executable, workspace, &provider, transport)?;
     }
     let alias = host_alias(workspace, &provider);

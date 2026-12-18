@@ -65,6 +65,7 @@ case $workdir in
                     sshpod-ssh-authorize)
                         [ "$interactive" = yes ] || exit 95
                         exec "$@" ;;
+                    sshpod-ssh-check-keys) exec "$@" ;;
                     sshpod-agent-cleanup) touch "$FIXTURE/cleanup-ran"; exec "$@" ;;
                 esac ;;
         esac

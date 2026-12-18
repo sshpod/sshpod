@@ -100,6 +100,7 @@ enum SessionMode<'a> {
 pub(crate) struct OpenSshSetup<'a> {
     pub(crate) check: bool,
     pub(crate) detect_user: bool,
+    pub(crate) verify_keys: bool,
     pub(crate) authorization: Option<(&'a str, &'a [u8])>,
 }
 
@@ -559,6 +560,9 @@ fn setup_openssh_session(
 ) -> Result<Option<String>> {
     if let Some((script, keys)) = setup.authorization {
         podman::install_ssh_keys(executor, container, user, script, keys)?;
+    }
+    if setup.verify_keys {
+        podman::verify_ssh_keys(executor, container, user)?;
     }
     Ok(setup
         .detect_user
