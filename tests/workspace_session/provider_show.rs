@@ -241,3 +241,54 @@ fn provider_show_keeps_the_cause_when_ssh_cannot_start() -> Result<()> {
     assert!(error.contains("os error 2"));
     Ok(())
 }
+
+#[test]
+fn provider_show_drops_effective_fields_it_cannot_print_safely() -> Result<()> {
+    let f = Fixture::new()?;
+    let ssh = f.0.join("ssh");
+    let original = fs::read_to_string(&ssh)?;
+    // Control characters, embedded whitespace, an oversized value and ports
+    // that are not ports: none of them may reach the terminal or the JSON.
+    script(
+        &ssh,
+        &original.patch(
+            "#!/bin/sh\n",
+            r#"#!/bin/sh
+if [ "$1" = -G ]; then
+    printf 'hostname bad\033[2Jname\n'
+    printf 'user two words\n'
+    printf 'proxyjump %02000d\n' 0
+    printf 'port 0\nport 70000\nport x\n'
+    exit 0
+fi
+"#,
+        ),
+    )?;
+    let output = f
+        .command("remote")
+        .args(["provider", "show", "remote", "--output", "json"])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        report.get("effective"),
+        Some(&json!({"hostname": null, "port": null, "user": null, "proxy_jump": null}))
+    );
+    let text = f
+        .command("remote")
+        .args(["provider", "show", "remote"])
+        .output()?;
+    let text = String::from_utf8(text.stdout)?;
+    assert!(
+        text.contains(
+            "Effective: hostname unavailable, port unavailable, user unavailable, proxyjump none"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains('\u{1b}'), "{text}");
+    Ok(())
+}

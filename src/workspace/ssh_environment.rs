@@ -109,3 +109,73 @@ fn stdio(session: &BTreeMap<String, Option<String>>) -> Result<String> {
     payload.push('\n');
     Ok(payload)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::stdio;
+
+    fn session(entries: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {
+        entries
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), value.map(str::to_owned)))
+            .collect()
+    }
+
+    #[test]
+    fn an_empty_session_stages_nothing() {
+        assert_eq!(stdio(&BTreeMap::new()).ok().as_deref(), Some(""));
+    }
+
+    #[test]
+    fn values_are_quoted_for_sshd_and_launcher_inputs_come_first() {
+        let payload = stdio(&session(&[
+            ("HOME", Some("/home/dev")),
+            ("PATH", None),
+            ("QUOTED", Some(r#"a"b\c $(id) 'x'"#)),
+            ("UNSET", None),
+        ]));
+        // HOME is restored, XDG_STATE_HOME untouched, PATH removed. Only the
+        // two characters sshd's own quoting reads are escaped.
+        assert_eq!(
+            payload.ok().as_deref(),
+            Some(concat!(
+                "+/home/dev\n\n-\n",
+                r#""HOME=/home/dev" "QUOTED=a\"b\\c $(id) 'x'" "#,
+                "\n"
+            ))
+        );
+    }
+
+    #[test]
+    fn names_and_values_sshd_cannot_hold_are_refused_without_their_value() {
+        for (name, value) in [("BAD=NAME", "v"), ("", "v"), ("NUL", "fixture\0value")] {
+            let error = stdio(&session(&[(name, Some(value))]))
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            assert!(
+                error.contains("cannot represent remoteEnv variable"),
+                "{error}"
+            );
+            assert!(!error.contains("fixture"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_payload_is_bounded() {
+        let large = "x".repeat(121 * 1024);
+        let error = stdio(&session(&[("LARGE", Some(&large))]))
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(error.contains("exceeds the 120 KiB"), "{error}");
+        assert!(
+            error.contains("LARGE") && !error.contains("xxxx"),
+            "{error}"
+        );
+        let fits = "x".repeat(100 * 1024);
+        assert!(stdio(&session(&[("LARGE", Some(&fits))])).is_ok());
+    }
+}

@@ -215,6 +215,18 @@ fn doctor_keeps_unverifiable_executables_and_oversized_versions_advisory() -> Re
         "release does not establish support",
     )?;
 
+    // A version that carries a second line cannot pose as the frame that
+    // introduces the unit: it is not taken as a version at all.
+    script(&podman, &fixture)?;
+    let forged = "podman version 5.8.2\nsshpod-restart:unit\n/opt/example/bin/podman";
+    let output = doctor(&f, "user", "enabled", true, forged)?;
+    verify_restart_rows(
+        &output,
+        "enabled",
+        "warn",
+        "release does not establish support",
+    )?;
+
     script(&f.0.join("custom podman"), &fixture)?;
     let config = f.0.join("sshpod/config.yaml");
     fs::write(

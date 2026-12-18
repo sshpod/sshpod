@@ -845,3 +845,39 @@ fn staging_removes_the_environment_when_the_client_is_gone() -> Result<()> {
     assert!(leftover.is_empty(), "{leftover:?}");
     Ok(())
 }
+
+#[test]
+fn the_session_launcher_refuses_a_stage_it_cannot_trust_or_finish_reading() -> Result<()> {
+    let f = Fixture::new()?;
+    let launch = |stage: &Path| -> Result<String> {
+        let output = Command::new("/bin/sh")
+            .args([
+                "-c",
+                include_str!("../../../src/cli/actions/ssh_stdio.sh"),
+                "sshpod-stdio",
+                "",
+            ])
+            .arg(stage)
+            .stdin(Stdio::null())
+            .output()?;
+        assert!(!output.status.success());
+        Ok(String::from_utf8(output.stderr)?)
+    };
+    let unreadable = "Cannot read the private OpenSSH stdio environment";
+    assert!(launch(&f.0.join("missing-stage"))?.contains(unreadable));
+    let stage = f.0.join("stage");
+    fs::create_dir(&stage)?;
+    assert!(launch(&stage)?.contains(unreadable));
+    // Neither the directory nor the file may be reached through a link.
+    fs::write(f.0.join("elsewhere"), "+/home/dev\n\n\n\n")?;
+    std::os::unix::fs::symlink(f.0.join("elsewhere"), stage.join("environment"))?;
+    assert!(launch(&stage)?.contains(unreadable));
+    let linked = f.0.join("linked-stage");
+    std::os::unix::fs::symlink(&stage, &linked)?;
+    assert!(launch(&linked)?.contains(unreadable));
+    // A payload cut short is not started with what arrived.
+    fs::remove_file(stage.join("environment"))?;
+    fs::write(stage.join("environment"), "+/home/dev\n\n")?;
+    assert!(launch(&stage)?.contains("Incomplete private OpenSSH stdio environment"));
+    Ok(())
+}

@@ -627,3 +627,49 @@ fn a_pull_whose_client_is_gone_releases_its_lock() -> Result<()> {
     assert!(!stderr.contains("remove it"), "{stderr}");
     Ok(())
 }
+
+#[test]
+fn recording_a_ref_needs_a_short_branch_name_and_the_configured_origin() -> Result<()> {
+    let f = PullFixture::new()?;
+    let head = f.head()?;
+    let pull = |branch: &str| -> Result<String> {
+        let output = f
+            .fixture
+            .command("remote")
+            .env("CHECKOUT", &f.checkout)
+            .args(["pull", "demo", "--provider", "remote", "--ref", branch])
+            .output()?;
+        assert!(!output.status.success(), "{branch}");
+        Ok(String::from_utf8(output.stderr)?)
+    };
+    for reference in [
+        "refs/heads/main",
+        "0123456789abcdef0123456789abcdef01234567",
+    ] {
+        let reason = pull(reference)?;
+        assert!(
+            reason.contains("--ref expects the short name of the checked-out branch"),
+            "{reason}"
+        );
+    }
+    // A second URL makes the origin ambiguous. The origin check refuses it
+    // before the script's own single-URL check for a recorded ref is reached.
+    fixture_git(
+        &f.checkout,
+        &[
+            "remote",
+            "set-url",
+            "--add",
+            "origin",
+            "https://git.example.invalid/other.git",
+        ],
+    )?;
+    let reason = pull("main")?;
+    assert!(
+        reason.contains("Checkout origin does not match the configured Git URL."),
+        "{reason}"
+    );
+    assert!(!reason.contains("example.invalid"), "{reason}");
+    assert_eq!(f.head()?, head);
+    Ok(())
+}
