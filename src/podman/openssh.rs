@@ -231,3 +231,44 @@ fn command(container: &str, user: Option<&str>, program: &str, args: &[String]) 
     )
     .args
 }
+
+#[cfg(test)]
+mod tests {
+    use super::valid_stage_directory;
+
+    #[test]
+    fn accepts_only_the_two_staging_directories_the_script_creates() {
+        for path in [
+            "/dev/shm/sshpod-stdio.a1B2c3D4e5",
+            "/tmp/sshpod-stdio.XXXXDyctqH",
+        ] {
+            assert!(valid_stage_directory(path), "{path}");
+        }
+        // The path is provider output that becomes an argument of the
+        // session command: nothing but the expected shape may pass.
+        for path in [
+            "",
+            "/",
+            "/tmp",
+            "/tmp/sshpod-stdio.",
+            "/tmp/sshpod-stdio.short",
+            "/tmp/sshpod-stdio.a1B2c3D4e5f",
+            "/tmp/sshpod-stdio.a1B2c3D4e5/",
+            "/tmp/sshpod-stdio.a1B2c3D4e5/../x",
+            "/tmp/sshpod-stdio.a1B2/../e5",
+            "/tmp/sshpod-stdio.a1B2c3D4e5 ",
+            "/tmp/sshpod-stdio.a1B2c3D4e5\n",
+            "/tmp/sshpod-stdio.a1B2c3D4e5 persistent",
+            "/tmp/sshpod-stdio.a1B2c3D4\u{e9}",
+            "/tmp/sshpod-stdio.a1B2c3;4e5",
+            "/tmp/sshpod-stdio.$(id)aaaa",
+            " /tmp/sshpod-stdio.a1B2c3D4e5",
+            "/var/tmp/sshpod-stdio.a1B2c3D4e5",
+            "/run/user/1000/sshpod-stdio.a1B2c3D4e5",
+            "/dev/shm/../tmp/sshpod-stdio.a1B2c3D4e5",
+            "tmp/sshpod-stdio.a1B2c3D4e5",
+        ] {
+            assert!(!valid_stage_directory(path), "{path:?}");
+        }
+    }
+}

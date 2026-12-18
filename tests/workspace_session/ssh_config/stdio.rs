@@ -42,7 +42,7 @@ pub(super) fn fixture() -> Result<Fixture> {
  [ "$1" = "$CID" ] || exit 93
  shift
  if [ "$4" = sshpod-ssh-stdio ]; then
-    program=$(printf '%s' "$3" | sed 's|/usr/sbin/sshd|"$HOME/usr-sbin/sshd"|g; s|/sbin/sshd|"$HOME/sbin/sshd"|g; s|/dev/shm/sshpod-sshd-config.|"$HOME"/sshpod-sshd-config.|g')
+    program=$(printf '%s' "$3" | sed 's|/usr/sbin/sshd|"$HOME/usr-sbin/sshd"|g; s|/sbin/sshd|"$HOME/sbin/sshd"|g')
     shift 3
     set -- /bin/sh -c "$program" "$@"
  fi
@@ -211,14 +211,21 @@ fn stdio_uses_remote_state_directory_for_host_identity_and_cleans_private_files(
     )?;
     script(
         &f.0.join("sshd"),
-        "#!/bin/sh\nprintf '%s\\n' \"$3\" \"$5\"\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$3\" \"$5\"\nls -ld \"${3%/*}\" \"$3\" \"${3%/*}/environment\"\n",
     )?;
     let output = String::from_utf8(succeeded(command(&f, "local", "ssh-proxy").output()?)?)?;
-    let (staged, host_key) = output
-        .trim_end()
-        .split_once('\n')
-        .ok_or_else(|| anyhow::anyhow!("missing config/key output"))?;
+    let mut lines = output.lines();
+    let (Some(staged), Some(host_key)) = (lines.next(), lines.next()) else {
+        anyhow::bail!("missing config/key output: {output}");
+    };
     assert_eq!(host_key, format!("HostKey={}", key.display()));
+    // Only the session user can list the directory or read either file.
+    let modes: Vec<_> = lines.filter_map(|line| line.get(..10)).collect();
+    assert_eq!(
+        modes,
+        ["drwx------", "-rw-------", "-rw-------"],
+        "{output}"
+    );
     let directory = Path::new(staged)
         .parent()
         .ok_or_else(|| anyhow::anyhow!("test fixture missing staging directory"))?;
