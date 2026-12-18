@@ -79,7 +79,8 @@ pub fn execute(name: &str, json_output: bool, check: bool) -> Result<()> {
         workspaces,
     };
     if json_output {
-        let checks = check.then(|| provider_doctor::inspection_json(name, provider));
+        let checks =
+            check.then(|| provider_doctor::inspection_json(name, provider, record.restart));
         write_value(&report.json(checks.as_ref().map(|(report, _)| report)))?;
         ensure!(
             checks.is_none_or(|(_, passed)| passed),

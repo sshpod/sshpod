@@ -28,18 +28,6 @@ if [ "$2" = ssh ]; then
     fi
     if realpath -m -- / >/dev/null 2>&1; then printf 'realpath\n'; else printf 'realpath-failed\n'; fi
 fi
-if [ "${7:-}" = restart ]; then
-    if [ "$(id -u)" = 0 ]; then
-        restart_state=$(systemctl is-enabled podman-restart.service 2>/dev/null)
-    else
-        restart_state=$(systemctl --user is-enabled podman-restart.service 2>/dev/null)
-    fi
-    case "$restart_state" in
-        enabled) printf 'restart-enabled\n' ;;
-        '') printf 'restart-unavailable\n' ;;
-        *) printf 'restart-disabled\n' ;;
-    esac
-fi
 for tool in git flock mktemp; do
     if available "$tool"; then printf '%s\n' "$tool"; else printf '%s-failed\n' "$tool"; fi
 done

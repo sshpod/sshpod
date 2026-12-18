@@ -36,6 +36,13 @@ impl RuntimeFacts {
         Self { info, selinux_mode }
     }
 
+    pub(super) fn provider_rootless(&self) -> Option<bool> {
+        match self.info.service_is_remote {
+            Some(false) => self.info.rootless,
+            _ => None,
+        }
+    }
+
     /// The `runtime` object of `doctor --output json`. `null` is unknown or,
     /// for mappings, not reported.
     pub(super) fn json(&self) -> serde_json::Value {

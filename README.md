@@ -239,12 +239,20 @@ providers:
 
 Enable the service on the provider as the rootless Podman user with
 `systemctl --user enable podman-restart.service`, and enable lingering for
-that account. Run `sshpod doctor --provider sandbox` to check the service.
-The setting applies on creation or rebuild. Use a Podman release whose
-boot service honors `unless-stopped`; older versions have differed in
-their shutdown and restart behavior. Boot restarts come from Podman, so
-run `sshpod up` afterwards to reconcile automatic secret delivery. Compose
-services use their own restart settings. [Podman restart policies](https://docs.podman.io/en/stable/markdown/podman-create.1.html#restart-policy)
+that account. Run `sshpod doctor --provider sandbox` to check enablement and
+whether the installed service honors the policy. The setting applies on
+creation or rebuild.
+
+Upstream Podman 5.8.0 first included `unless-stopped` in the boot service's
+startup filter. Earlier upstream units select only `always`, so these
+workspaces stay stopped after reboot. Podman 5.8.0 and 5.8.1 can also leave
+workspaces stopped after a clean shutdown of the service. Use 5.8.2 or later
+for the upstream shutdown fix, or verify your distribution's unit with
+`doctor`. Run `sshpod up` to recover stopped workspaces and reconcile automatic
+secret delivery after boot. Compose services use their own restart settings.
+[Podman v5.7.1 unit](https://raw.githubusercontent.com/containers/podman/v5.7.1/contrib/systemd/system/podman-restart.service.in),
+[v5.8.0 unit](https://raw.githubusercontent.com/containers/podman/v5.8.0/contrib/systemd/system/podman-restart.service.in),
+[v5.8.2 unit](https://raw.githubusercontent.com/containers/podman/v5.8.2/contrib/systemd/system/podman-restart.service.in).
 
 Provider SSH uses the system OpenSSH client. To reuse connections, opt in on
 the provider's alias in your private `~/.ssh/config`:

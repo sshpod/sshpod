@@ -1,0 +1,6 @@
+[Service]
+Type=oneshot
+RemainAfterExit=true
+Environment=LOGGING="--log-level=info"
+ExecStart=@@PODMAN@@ $LOGGING start --all --filter restart-policy=always
+ExecStop=@@PODMAN@@  $LOGGING stop  --all --filter restart-policy=always

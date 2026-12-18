@@ -26,7 +26,7 @@ pub(crate) fn mapping_facts(executor: &Executor) -> Result<MappingFacts> {
     })
 }
 
-fn version_triple(text: &str) -> Option<(u32, u32, u32)> {
+pub(crate) fn version_triple(text: &str) -> Option<(u32, u32, u32)> {
     let release = if let Some((release, suffix)) = text.split_once(['-', '+']) {
         if suffix.is_empty()
             || !suffix

@@ -36,7 +36,7 @@ pub(crate) use image::{
     inspect_image_fields, verify_created_image_defaults,
 };
 pub(crate) use liveness::{Liveness, Logs, Outcome, Sample, StartupError, logs_hint};
-pub(crate) use mapping_info::mapping_facts;
+pub(crate) use mapping_info::{mapping_facts, version_triple};
 pub(crate) use openssh::{
     NoAuthorizedKeys, install_ssh_keys, session_with_ssh_environment, ssh_login_user,
     verify_ssh_keys,

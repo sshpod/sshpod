@@ -77,11 +77,32 @@ ends, have an administrator run `sudo loginctl enable-linger USER` on the
 provider. This keeps the systemd user manager running after logout and starts
 it at boot. [loginctl manual](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html)
 
-With `restart: unless-stopped` configured on a provider, doctor checks that
-`podman-restart.service` is enabled for boot. The check is advisory and
-does not enable the service. For rootless Podman, run
-`systemctl --user enable podman-restart.service` as the provider login user.
-See [recovery after a provider reboot](../README.md#recover-after-a-provider-reboot)
+With `restart: unless-stopped` configured on a provider, doctor reports
+boot-service enablement and policy support as separate advisory checks.
+It reads the installed `podman-restart.service` and its drop-ins using the
+systemd user manager for rootless Podman or the system manager for rootful
+Podman. Recognized commands show whether the unit selects eligible
+`unless-stopped` containers at boot and preserves their eligibility at
+shutdown. A readable unit with unfamiliar commands or settings yields
+`unknown`. When the unit cannot be read, the Podman version gives an upstream
+baseline and the installed behavior remains `unknown`. An unparseable version
+also leaves the result `unknown`. The checks are read-only and do not change
+the exit status.
+
+Upstream Podman 5.8.0 introduced the startup filter for `unless-stopped`.
+Earlier releases' units select only `always`, so workspaces using
+`unless-stopped` stay stopped after reboot. Podman 5.8.2 fixed the shutdown
+command that could prevent these containers from starting on the next boot
+in 5.8.0 and 5.8.1. Distribution patches can change this behavior.
+[Podman v5.7.1 unit](https://raw.githubusercontent.com/containers/podman/v5.7.1/contrib/systemd/system/podman-restart.service.in),
+[v5.8.0 unit](https://raw.githubusercontent.com/containers/podman/v5.8.0/contrib/systemd/system/podman-restart.service.in),
+[v5.8.1 unit](https://raw.githubusercontent.com/containers/podman/v5.8.1/contrib/systemd/system/podman-restart.service.in),
+[v5.8.2 unit](https://raw.githubusercontent.com/containers/podman/v5.8.2/contrib/systemd/system/podman-restart.service.in),
+[v6.0.0 unit](https://raw.githubusercontent.com/containers/podman/v6.0.0/contrib/systemd/system/podman-restart.service.in).
+
+Run `sshpod up` to recover stopped workspaces. For rootless boot
+enablement, run `systemctl --user enable podman-restart.service` as the
+provider login user. See [recovery after a provider reboot](../README.md#recover-after-a-provider-reboot)
 for workspace and session secret recovery.
 
 If the probe times out during a Podman runtime or Compose check, that check

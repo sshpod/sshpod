@@ -4,6 +4,12 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
+## [Unreleased]
+
+### Fixed
+- Report whether the provider's Podman boot service honors `unless-stopped`
+  in `doctor`, alongside its enablement status.
+
 ## [0.8.1] - 2026-12-18
 
 ### Fixed

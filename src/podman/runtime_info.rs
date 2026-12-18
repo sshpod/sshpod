@@ -102,7 +102,7 @@ impl Mappings {
 pub(crate) struct RuntimeInfo {
     pub(crate) rootless: Option<bool>,
     pub(crate) selinux_enabled: Option<bool>,
-    service_is_remote: Option<bool>,
+    pub(crate) service_is_remote: Option<bool>,
     pub(crate) uid_mappings: Mappings,
     pub(crate) gid_mappings: Mappings,
 }

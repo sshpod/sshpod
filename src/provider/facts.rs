@@ -16,13 +16,16 @@ const VERSION_SCRIPT: &str = concat!(
 );
 
 /// The readiness checks, then the facts for `$4` and `$5` and the runtime
-/// facts projected with the `podman info` format in `$6` as an optional tail.
+/// facts projected with the `podman info` format in `$6`, then the optional
+/// restart service checks requested by `$7`.
 /// The readiness exit status is preserved.
 pub(crate) const READINESS_SCRIPT: &str = concat!(
     include_str!("health.sh"),
     "sshpod_status=$?\n",
     include_str!("facts.sh"),
-    "sshpod_facts \"$4\" \"$5\"\nsshpod_runtime_facts\nexit \"$sshpod_status\"\n"
+    include_str!("restart.sh"),
+    "sshpod_facts \"$4\" \"$5\"\nsshpod_runtime_facts\n",
+    "if [ \"${7:-}\" = restart ]; then sshpod_restart \"$1\"; fi\nexit \"$sshpod_status\"\n"
 );
 
 const RUNTIME_INFO: &str = "sshpod-runtime:info=";

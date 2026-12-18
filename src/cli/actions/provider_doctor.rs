@@ -1,5 +1,6 @@
 //! Inspect configured provider prerequisites without running project code.
 
+mod restart;
 mod runtime;
 
 use std::{
@@ -12,7 +13,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
 use crate::{
-    config::Store,
+    config::{RestartPolicy, Store},
     devcontainer::{ByteSize, HostRequirements},
     provider::{
         Executor, Provider,
@@ -65,7 +66,7 @@ const CHECKOUT_TOOLS: [(&str, &str, &str); 4] = [
 pub(super) struct Requirements {
     pub(super) compose: bool,
     pub(super) features: bool,
-    pub(super) restart: bool,
+    pub(super) restart: RestartPolicy,
 }
 
 /// Check a registered local or SSH provider and print every result.
@@ -92,11 +93,11 @@ pub(super) fn execute_for_requirements(
         .provider(name)
         .with_context(|| format!("provider {name:?} does not exist"))?;
     let requirements = Requirements {
-        restart: !settings.provider_restart(name).disabled(),
+        restart: settings.provider_restart(name),
         ..requirements
     };
     let storage = storage_target(provider);
-    let (checks, Facts { host, runtime }) = inspect(
+    let (checks, Facts { host, runtime, .. }) = inspect(
         &Executor::new(name, provider).noninteractive(),
         requirements,
         &storage,
@@ -132,10 +133,17 @@ pub(super) fn execute_for_requirements(
     Ok(())
 }
 
-pub(super) fn inspection_json(name: &str, provider: &Provider) -> (serde_json::Value, bool) {
-    let (checks, Facts { host, runtime }) = inspect(
+pub(super) fn inspection_json(
+    name: &str,
+    provider: &Provider,
+    restart: RestartPolicy,
+) -> (serde_json::Value, bool) {
+    let (checks, Facts { host, runtime, .. }) = inspect(
         &Executor::new(name, provider).noninteractive(),
-        Requirements::default(),
+        Requirements {
+            restart,
+            ..Requirements::default()
+        },
         &storage_target(provider),
     );
     let passed = checks.iter().all(|row| row.status != Outcome::Fail);
@@ -197,6 +205,17 @@ fn write_facts(out: &mut impl Write, host: &HostFacts, storage: &StorageTarget) 
 struct Facts {
     host: HostFacts,
     runtime: RuntimeFacts,
+    restart: restart::Support,
+}
+
+impl Facts {
+    fn parse(readiness: &str, restart: Option<&str>) -> Self {
+        Self {
+            host: HostFacts::parse(readiness),
+            runtime: RuntimeFacts::parse(readiness),
+            restart: restart::Support::parse(restart),
+        }
+    }
 }
 
 fn inspect(
@@ -218,45 +237,63 @@ fn inspect(
             storage_mode,
             storage_path,
             crate::podman::RUNTIME_FORMAT.into(),
-            if requirements.restart { "restart" } else { "" }.into(),
+            if requirements.restart.disabled() {
+                ""
+            } else {
+                "restart"
+            }
+            .into(),
         ],
     );
     let (output, trouble, facts) = outcome(probe::run(command, Duration::from_secs(10), |_| false));
     let mut checks = report(remote, &output, trouble, requirements, &facts.runtime);
-    if requirements.restart {
+    if !requirements.restart.disabled() {
         let has = |token| output.lines().any(|line| line == token);
         checks.push(restart_check(
             has("connected"),
             has("restart-enabled"),
             has("restart-disabled"),
         ));
+        let matching_manager = match (has("restart-user"), has("restart-system")) {
+            (true, false) => facts.runtime.provider_rootless() == Some(true),
+            (false, true) => facts.runtime.provider_rootless() == Some(false),
+            _ => false,
+        };
+        checks.push(facts.restart.check(has("connected"), matching_manager));
     }
     (checks, facts)
 }
 
 /// The readiness output, any probe trouble, and the facts. Facts are read
-/// only from a completed probe: a cut-off tail may end inside a value, and
-/// facts never fail readiness once its tokens were all printed.
+/// only from a completed probe, or from the readiness prefix preceding a
+/// cut-off restart tail. A cut-off field cannot become a fact.
 fn outcome(result: Result<probe::ProbeOutput>) -> (String, Option<Cow<'static, str>>, Facts) {
     let unknown = Facts::default();
     match result {
-        Ok(probe::ProbeOutput::Completed(status, output, _)) if status.success() => {
-            let facts = Facts {
-                host: HostFacts::parse(&output),
-                runtime: RuntimeFacts::parse(&output),
+        Ok(probe::ProbeOutput::Completed(status, mut output, _)) => {
+            let (readiness, restart) = restart::split(&output);
+            let facts = if status.success() {
+                Facts::parse(readiness, restart)
+            } else {
+                unknown
             };
+            let trouble = (!status.success())
+                .then_some(Cow::Borrowed("provider probe exited unsuccessfully"));
+            output.truncate(readiness.len());
+            (output, trouble, facts)
+        }
+        Ok(
+            probe::ProbeOutput::TimedOut(mut output, _) | probe::ProbeOutput::Exceeded(mut output),
+        ) if facts::started(restart::split(&output).0) => {
+            let (readiness, restart) = restart::split(&output);
+            let facts = if restart.is_some() {
+                Facts::parse(readiness, None)
+            } else {
+                unknown
+            };
+            output.truncate(readiness.len());
             (output, None, facts)
         }
-        Ok(probe::ProbeOutput::TimedOut(output, _) | probe::ProbeOutput::Exceeded(output))
-            if facts::started(&output) =>
-        {
-            (output, None, unknown)
-        }
-        Ok(probe::ProbeOutput::Completed(_, output, _)) => (
-            output,
-            Some(Cow::Borrowed("provider probe exited unsuccessfully")),
-            unknown,
-        ),
         Ok(probe::ProbeOutput::TimedOut(output, _)) => (
             output,
             Some(Cow::Borrowed("provider probe timed out")),
