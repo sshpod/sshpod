@@ -36,7 +36,8 @@ if [ "${7:-}" = restart ]; then
     fi
     case "$restart_state" in
         enabled) printf 'restart-enabled\n' ;;
-        *) printf 'restart-unavailable\n' ;;
+        '') printf 'restart-unavailable\n' ;;
+        *) printf 'restart-disabled\n' ;;
     esac
 fi
 for tool in git flock mktemp; do

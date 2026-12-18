@@ -228,7 +228,7 @@ fn inspect(
         checks.push(restart_check(
             has("connected"),
             has("restart-enabled"),
-            has("restart-unavailable"),
+            has("restart-disabled"),
         ));
     }
     (checks, facts)
@@ -282,17 +282,17 @@ fn outcome(result: Result<probe::ProbeOutput>) -> (String, Option<Cow<'static, s
     }
 }
 
-fn restart_check(connected: bool, enabled: bool, unavailable: bool) -> CheckResult {
-    let (status, detail) = match (connected, enabled, unavailable) {
+fn restart_check(connected: bool, enabled: bool, disabled: bool) -> CheckResult {
+    let (status, detail) = match (connected, enabled, disabled) {
         (false, _, _) => (Outcome::Skip, "provider unavailable"),
         (_, true, false) => (Outcome::Pass, "enabled for boot on the provider"),
         (_, false, true) => (
             Outcome::Warn,
-            "could not verify podman-restart.service; use systemctl --user is-enabled podman-restart.service on a rootless provider",
+            "disabled for boot; enable podman-restart.service on the provider",
         ),
         _ => (
             Outcome::Warn,
-            "podman-restart.service was not confirmed; enable the provider's boot unit for automatic restart",
+            "could not verify podman-restart.service; check the provider's systemd unit and user manager",
         ),
     };
     CheckResult {

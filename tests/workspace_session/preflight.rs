@@ -892,6 +892,14 @@ printf '%s\n' "$UNIT_STATE""#,
             Some(expected),
             "{check}"
         );
+        if state == "disabled" {
+            assert!(
+                check
+                    .get("detail")
+                    .and_then(Value::as_str)
+                    .is_some_and(|detail| detail.contains("disabled for boot"))
+            );
+        }
         assert_eq!(fs::read_to_string(&config)?, enabled);
     }
     Ok(())
