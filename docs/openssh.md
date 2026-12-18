@@ -251,10 +251,13 @@ When a managed entry uses the default stdio server or `--sshpod-agent`,
 `up` after creating a container and `rebuild` check the session user's key
 file and print a reauthorization command when it is empty or missing. Keys
 installed in the discarded container layer need to be authorized again.
+The warning uses the default client configuration. For an entry you wrote
+with `--file`, rerun the authorization command with that same `--file`.
 `ssh-config --check` checks this default file when the login account matches
 the workspace session user. The recovery command preserves the entry's
-login user and agent forwarding settings. Use `--authorize-key PATH` if you keep the key in a file, or
-`--authorize-agent` for identities already loaded into your SSH agent.
+login user and agent forwarding settings. Use `--authorize-key PATH` if you
+keep the key in a file, or `--authorize-agent` for identities already loaded
+into your SSH agent.
 
 ```sh
 sshpod ssh-config demo --provider vm --authorize-agent --check
