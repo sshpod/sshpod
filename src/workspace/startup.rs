@@ -514,12 +514,12 @@ pub(super) fn start_project(
         target.devcontainer = Some(project.config_path().to_owned());
     }
     let mut next = target.pending_hook;
-    let (container, operation, user, sample) = if let Some(existing) = current {
+    let (container, kind, user, sample) = if let Some(existing) = current {
         if existing.is_stopped() {
             next = next.or(Some(Hook::PostStart));
             let user = existing_user.as_deref();
             let sample = restart_stopped(checkpoint, executor, &plan, &existing, user, next)?;
-            (existing, "started", existing_user, sample)
+            (existing, StartupKind::Started, existing_user, sample)
         } else {
             ensure!(
                 existing.status == "running",
@@ -531,18 +531,18 @@ pub(super) fn start_project(
             }
             executor.progress(format_args!("Reusing the running container"));
             let sample = confirm_reused(executor, &existing, plan.command, inspected)?;
-            (existing, "reused", existing_user, sample)
+            (existing, StartupKind::Reused, existing_user, sample)
         }
     } else {
         next = Some(Hook::OnCreate);
         let (created, user, sample) =
             create_container(checkpoint, executor, project, &mut plan, &name, approval)?;
-        (created, super::CREATED, user, sample)
+        (created, StartupKind::Created, user, sample)
     };
     let start = StartedWorkspace {
         name,
         container,
-        operation,
+        kind,
         user,
         sample,
         next,
@@ -560,7 +560,7 @@ pub(super) fn start_project(
         workspace: workspace.to_owned(),
         provider: provider.to_owned(),
         container: start.name,
-        operation,
+        operation: start.kind.operation(),
         diagnostics: config.diagnostics.clone(),
         legacy,
     })
@@ -569,10 +569,27 @@ pub(super) fn start_project(
 struct StartedWorkspace {
     name: String,
     container: podman::ManagedContainer,
-    operation: &'static str,
+    kind: StartupKind,
     user: Option<String>,
     sample: Option<Sample>,
     next: Option<Hook>,
+}
+
+#[derive(Clone, Copy)]
+enum StartupKind {
+    Created,
+    Started,
+    Reused,
+}
+
+impl StartupKind {
+    const fn operation(self) -> &'static str {
+        match self {
+            Self::Created => super::CREATED,
+            Self::Started => "started",
+            Self::Reused => "reused",
+        }
+    }
 }
 
 impl StartedWorkspace {
@@ -587,7 +604,7 @@ impl StartedWorkspace {
     ) -> Result<()> {
         let workspace = checkpoint.workspace;
         let user = self.user.as_deref();
-        let observation = if self.operation == "reused" {
+        let observation = if matches!(self.kind, StartupKind::Reused) {
             StartObservation::AlreadyRunning
         } else {
             StartObservation::StartedAtName(&self.name)
@@ -615,8 +632,11 @@ impl StartedWorkspace {
             user,
             super::secrets::Inputs::Client(&checkpoint.target()?.secret_mappings),
         )?;
-        let generation =
-            agent.hook_generation(executor, &self.container, self.operation != super::CREATED)?;
+        let generation = agent.hook_generation(
+            executor,
+            &self.container,
+            !matches!(self.kind, StartupKind::Created),
+        )?;
         let dotfiles = checkpoint.dotfiles();
         let hooks = finish_hooks(
             executor,
@@ -632,6 +652,8 @@ impl StartedWorkspace {
             next,
             user_environment,
             |following| {
+                // PostStart is the final hook, so this checkpoint records
+                // completion for the start observed before it ran.
                 if following.is_none()
                     && let Some(start) = started.take()
                 {

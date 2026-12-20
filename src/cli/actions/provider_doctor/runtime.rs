@@ -43,8 +43,8 @@ impl RuntimeFacts {
     pub(super) fn agent_policy(&self) -> Option<CheckResult> {
         (self.selinux_mode == Some(SelinuxMode::Enforcing)).then(|| CheckResult {
             check: "SELinux agent forwarding",
-            status: Outcome::Warn,
-            detail: "if remote socket forwarding fails, check that SELinux allows sshd_session_t to create and remove sockets in the container_file_t agent directory. See https://github.com/sshpod/sshpod#selinux-agent-forwarding".into(),
+            status: Outcome::Skip,
+            detail: "policy access is unverified; if remote socket forwarding fails, check that SELinux allows the OpenSSH session domain (sshd_session_t on recent Fedora) to create and remove sockets in the container_file_t agent directory. See https://github.com/sshpod/sshpod#selinux-agent-forwarding".into(),
         })
     }
 

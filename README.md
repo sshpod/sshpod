@@ -248,7 +248,7 @@ unit starts only `always` containers, as before Podman 5.8.0, enabling the
 service does not help and doctor does not suggest it. The setting applies on
 creation or rebuild.
 
-Workspaces created or rebuilt with both automatic restart and agent forwarding
+Standalone workspaces created or rebuilt with automatic restart and agent forwarding
 keep their agent bind directory under `~/.sshpod-agent` on the provider so it
 survives reboot. The forwarded connection still ends with the client session.
 If an existing workspace was created with a runtime-directory bind, run
@@ -262,10 +262,10 @@ workspaces stopped after a clean shutdown of the service. Use 5.8.2 or later
 for the upstream shutdown fix, or verify your distribution's unit with
 `doctor`. Run `sshpod up` to recover stopped workspaces and reconcile automatic
 secret delivery after boot. For standalone workspaces, `up` also runs
-`postStartCommand` once for a start it detects from Podman. The first `up`
-after upgrading can run the command for the current start if the client has
-no completion record. Failed or interrupted hooks are retried on the next
-`up`. Compose services use their own restart settings.
+`postStartCommand` once per Podman start for each client configuration.
+The first `up` with a new or upgraded client can run the command for the
+current start. Failed or interrupted hooks are retried on the next `up`.
+Compose services use their own restart settings.
 [Podman v5.7.1 unit](https://raw.githubusercontent.com/containers/podman/v5.7.1/contrib/systemd/system/podman-restart.service.in),
 [v5.8.0 unit](https://raw.githubusercontent.com/containers/podman/v5.8.0/contrib/systemd/system/podman-restart.service.in),
 [v5.8.2 unit](https://raw.githubusercontent.com/containers/podman/v5.8.2/contrib/systemd/system/podman-restart.service.in).

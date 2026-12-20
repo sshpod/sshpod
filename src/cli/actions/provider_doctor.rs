@@ -576,7 +576,7 @@ mod tests {
                 .find(|row| row.check == "SELinux agent forwarding");
             if remote && enforce == "1" {
                 let agent = agent.context("SSH provider needs agent socket policy guidance")?;
-                assert_eq!(agent.status, Outcome::Warn);
+                assert_eq!(agent.status, Outcome::Skip);
                 for detail in [
                     "sshd_session_t",
                     "container_file_t",

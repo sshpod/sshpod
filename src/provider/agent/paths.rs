@@ -135,7 +135,8 @@ fn home() -> Result<PathBuf> {
     let home = home
         .canonicalize()
         .context("cannot resolve provider HOME")?;
-    let meta = fs::metadata(&home)?;
+    let meta = fs::metadata(&home)
+        .with_context(|| format!("cannot inspect provider HOME '{}'", shown(&home)))?;
     ensure!(
         meta.is_dir() && meta.uid() == uid() && meta.mode() & 0o022 == 0,
         "agent forwarding for automatic restart requires HOME owned by the provider user and writable only by that user"
@@ -265,7 +266,9 @@ impl Generation {
     /// A container's generation, verified against its observed bind source
     /// under the current runtime or home directory.
     pub(crate) fn observed(executor: &Executor, name: &str, source: &str) -> Result<Self> {
-        let recorded = Self::recorded(name, source)?;
+        let recorded = Self::recorded(name, source).context(
+            "cannot verify the container's agent mount; restore its source directory or run sshpod rebuild --forward-agent",
+        )?;
         let generation = Self::locate(executor, name, recorded.storage)?;
         ensure!(
             generation.directory == source,

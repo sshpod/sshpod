@@ -155,6 +155,7 @@ fn persistent_provider_generation_survives_the_runtime_and_checks_its_home() -> 
     let runtime = runtime_root(&temp)?;
     let home = temp.path().join("home");
     fs::create_dir(&home)?;
+    let home = home.canonicalize()?;
     fs::set_permissions(&home, fs::Permissions::from_mode(0o755))?;
     let parent = home.join(".sshpod-agent");
     let generation = parent.join(NAME);
@@ -177,6 +178,15 @@ fn persistent_provider_generation_survives_the_runtime_and_checks_its_home() -> 
     fs::set_permissions(&home, fs::Permissions::from_mode(0o755))?;
     ensure!(run(&["remove", NAME, path])?.status.success());
     assert!(!generation.exists());
+
+    // Command substitution must not silently resolve "home\n" to "home".
+    let malformed = home.with_file_name("home\n");
+    fs::create_dir(&malformed)?;
+    let refused = provider_command(&temp, &runtime, &["home", NAME, ""])?
+        .env("HOME", &malformed)
+        .output()?;
+    assert!(!refused.status.success());
+    assert!(String::from_utf8(refused.stderr)?.contains("control characters"));
     Ok(())
 }
 

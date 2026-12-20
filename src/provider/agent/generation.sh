@@ -7,8 +7,12 @@ case "$2" in ''|*[!0-9a-f]*) exit 1;; esac
 case "$1:${3:-}" in
     home:*|*:*/.sshpod-agent/"$2")
         case ${HOME:-} in /*) ;; *) echo "Agent forwarding for automatic restart requires an absolute HOME" >&2; exit 1;; esac
-        root=$(cd -P -- "$HOME" && pwd -P)
-        parent=$root/.sshpod-agent
+        # A trailing slash keeps command substitution from trimming a newline
+        # in HOME and pointing at a different directory.
+        root=$(cd -P -- "$HOME" && printf '%s/' "$PWD")
+        root=${root%/}
+        case $root in *[[:cntrl:]]*) echo "Agent forwarding for automatic restart requires HOME without control characters" >&2; exit 1;; esac
+        parent=${root%/}/.sshpod-agent
         check_root() {
             info=$(stat -c %u:%a -- "$root")
             if [ "${info%:*}" != "$uid" ] || [ "$((0${info#*:} & 022))" -ne 0 ]; then

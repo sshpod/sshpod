@@ -110,26 +110,34 @@ fn keeps_the_image_command_and_confirms_each_start() -> Result<()> {
 
 #[test]
 fn runs_post_start_once_after_a_start_outside_sshpod() -> Result<()> {
-    for override_command in [true, false] {
+    for (provider, override_command) in [("local", true), ("remote", false)] {
         let f = fixture(
             LIFECYCLE,
             &json!({"image":"alpine","overrideCommand":override_command,
-                "onCreateCommand":"echo create >> hooks","postStartCommand":"echo start >> hooks"}),
+                "onCreateCommand":"echo create >> hooks",
+                "postStartCommand":"test ! -f fail-post-start && echo start >> hooks"}),
         )?;
         let config = f.0.join("sshpod/config.yaml");
         fs::write(
             &config,
             fs::read_to_string(&config)?
-                .replace("type: local", "type: local\n    restart: unless-stopped"),
+                .replace("type: local", "type: local\n    restart: unless-stopped")
+                .replace("type: ssh", "type: ssh\n    restart: unless-stopped"),
         )?;
-        success(&run(&f, "local", "up", &[])?)?;
-        success(&run(&f, "local", "up", &[])?)?;
+        success(&run(&f, provider, "up", &[])?)?;
+        success(&run(&f, provider, "up", &[])?)?;
         assert_eq!(fs::read_to_string(f.0.join("hooks"))?, "create\nstart\n");
 
         // The engine already has a running container with a new start time.
         fs::write(f.0.join("started-at"), "2026-01-02T00:00:00Z")?;
+        let fail = f.0.join("fail-post-start");
+        fs::write(&fail, "")?;
+        assert!(failure(&run(&f, provider, "up", &[])?)?.contains("postStartCommand"));
+        assert_eq!(pending_hook(&f)?.as_deref(), Some("postStart"));
+        assert_eq!(fs::read_to_string(f.0.join("hooks"))?, "create\nstart\n");
+        fs::remove_file(fail)?;
         for _ in 0..2 {
-            success(&run(&f, "local", "up", &[])?)?;
+            success(&run(&f, provider, "up", &[])?)?;
         }
         assert_eq!(
             fs::read_to_string(f.0.join("hooks"))?,
