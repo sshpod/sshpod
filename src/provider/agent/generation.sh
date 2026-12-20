@@ -2,11 +2,23 @@ set -eu
 umask 077
 uid=$(id -u)
 root=/run/user/$uid
-parent=$root/sshpod-agent
 case "$2" in ''|*[!0-9a-f]*) exit 1;; esac
 [ "${#2}" = 16 ]
-# These paths hold only the numeric user ID and a validated hex name, so
-# messages may print them.
+case "$1:${3:-}" in
+    home:*|*:*/.sshpod-agent/"$2")
+        case ${HOME:-} in /*) ;; *) echo "Agent forwarding for automatic restart requires an absolute HOME" >&2; exit 1;; esac
+        root=$(cd -P -- "$HOME" && pwd -P)
+        parent=$root/.sshpod-agent
+        check_root() {
+            info=$(stat -c %u:%a -- "$root")
+            if [ "${info%:*}" != "$uid" ] || [ "$((0${info#*:} & 022))" -ne 0 ]; then
+                echo "Agent forwarding for automatic restart requires HOME owned by the provider user and writable only by that user" >&2
+                exit 1
+            fi
+        };;
+    *) parent=$root/sshpod-agent
+       check_root() { check "$root" 700; };;
+esac
 gen=$parent/$2
 if [ -n "${3:-}" ] && [ "$3" != "$gen" ]; then
     echo "The recorded agent directory is not $gen; run sshpod rebuild --forward-agent or --no-forward-agent to replace the container" >&2
@@ -58,7 +70,7 @@ finally:
 PY
 }
 ensure_dirs() {
-    check "$root" 700
+    check_root
     if mkdir -- "$parent" 2>/dev/null; then
         chmod 700 -- "$parent"
     else
@@ -74,16 +86,16 @@ ensure_dirs() {
     fi
 }
 case "$1" in
-runtime) check "$root" 700; printf %s "$root";;
+runtime|home) check_root; printf %s "$root";;
 create|ensure)
     ensure_dirs "$1"
     if [ -e /sys/fs/selinux/enforce ]; then printf selinux; fi;;
 remove)
     # A runtime directory removed with its contents leaves nothing behind.
-    for dir in "$root" "$parent"; do
-        if absent "$dir"; then exit 0; fi
-        check "$dir" 700
-    done
+    if absent "$root"; then exit 0; fi
+    check_root
+    if absent "$parent"; then exit 0; fi
+    check "$parent" 700
     if absent "$gen"; then exit 0; fi
     [ -d "$gen" ] && [ ! -L "$gen" ] || { echo "Invalid agent generation directory $gen" >&2; exit 1; }
     python "remove $gen"

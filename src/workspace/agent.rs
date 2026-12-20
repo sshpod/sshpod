@@ -3,10 +3,13 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use crate::{
-    config::{AgentGeneration, Config},
+    config::{AgentGeneration, Config, RestartPolicy},
     podman::{self, ManagedContainer},
     progress::{self, Level},
-    provider::{Executor, agent::Generation},
+    provider::{
+        Executor,
+        agent::{Generation, GenerationStorage},
+    },
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -117,8 +120,16 @@ pub(super) type Recorder<'a> = dyn FnMut(Inventory<'_>) -> Result<()> + 'a;
 /// Create the agent directory a new container mounts, once no repository
 /// mount can shadow its target. The record is saved before the directory
 /// exists, so `delete` finds whatever an interrupted creation leaves.
-pub(super) fn create(executor: &Executor, inventory: &mut Recorder<'_>) -> Result<Generation> {
-    let mut generation = Generation::new(executor)?;
+pub(super) fn create(
+    executor: &Executor,
+    restart: RestartPolicy,
+    inventory: &mut Recorder<'_>,
+) -> Result<Generation> {
+    let storage = match restart {
+        RestartPolicy::No => GenerationStorage::Runtime,
+        RestartPolicy::UnlessStopped => GenerationStorage::Persistent,
+    };
+    let mut generation = Generation::new(executor, storage)?;
     inventory(Inventory::Record(&generation))?;
     match generation.create(executor) {
         Ok(()) => Ok(generation),

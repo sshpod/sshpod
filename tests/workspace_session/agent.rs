@@ -91,6 +91,48 @@ esac
 }
 
 #[test]
+fn restart_policy_keeps_the_agent_mount_outside_the_login_runtime() -> Result<()> {
+    let f = fixture()?;
+    let home = f.0.canonicalize()?;
+    let runtime = home.join("login-runtime");
+    fs::create_dir(&runtime)?;
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700))?;
+    let config = home.join("sshpod/config.yaml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)?
+            .patch("type: local", "type: local\n    restart: unless-stopped"),
+    )?;
+    let run = |action| {
+        f.command("local")
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .args([action, "demo", "--provider", "local"])
+            .output()
+    };
+    let up = run("up")?;
+    ensure!(
+        up.status.success(),
+        "{}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    let source = fs::read_to_string(home.join("source"))?;
+    let source = Path::new(&source);
+    fs::remove_dir_all(&runtime)?;
+    assert!(
+        source.starts_with(home.join(".sshpod-agent")) && source.is_dir(),
+        "Podman's bind source vanished with the login runtime: {source:?}"
+    );
+    let deleted = run("delete")?;
+    ensure!(
+        deleted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&deleted.stderr)
+    );
+    assert!(!source.exists());
+    Ok(())
+}
+
+#[test]
 fn default_adds_private_generation_not_hook_access_and_failed_cleanup_keeps_binding() -> Result<()>
 {
     let f = fixture()?;

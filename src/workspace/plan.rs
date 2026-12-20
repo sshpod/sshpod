@@ -539,7 +539,7 @@ impl<'a> CreationPlan<'a> {
         }
         let agent = self
             .forward_agent
-            .then(|| super::agent::create(executor, inventory))
+            .then(|| super::agent::create(executor, self.restart, inventory))
             .transpose()?;
         // Accepted limit: another process can replace a path between this last
         // verification and Podman's own bind resolution: the bind source passed

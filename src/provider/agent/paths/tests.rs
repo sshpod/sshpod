@@ -149,6 +149,37 @@ fn provider_script(temp: &TempDir, root: &Path, args: &[&str]) -> Result<Output>
     Ok(provider_command(temp, root, args)?.output()?)
 }
 
+#[test]
+fn persistent_provider_generation_survives_the_runtime_and_checks_its_home() -> Result<()> {
+    let temp = TempDir::new()?;
+    let runtime = runtime_root(&temp)?;
+    let home = temp.path().join("home");
+    fs::create_dir(&home)?;
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o755))?;
+    let parent = home.join(".sshpod-agent");
+    let generation = parent.join(NAME);
+    let path = generation.to_str().context("fixture path")?;
+    let run = |args: &[&str]| -> Result<Output> {
+        Ok(provider_command(&temp, &runtime, args)?
+            .env("HOME", &home)
+            .output()?)
+    };
+    let located = run(&["home", NAME, ""])?;
+    ensure!(located.status.success());
+    assert_eq!(Path::new(std::str::from_utf8(&located.stdout)?), home);
+    ensure!(run(&["create", NAME, path])?.status.success());
+    fs::remove_dir(&runtime)?;
+    ensure!(run(&["ensure", NAME, path])?.status.success());
+    assert_eq!((mode(&parent)?, mode(&generation)?), (0o700, 0o711));
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o775))?;
+    assert!(!run(&["remove", NAME, path])?.status.success());
+    assert!(generation.exists());
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o755))?;
+    ensure!(run(&["remove", NAME, path])?.status.success());
+    assert!(!generation.exists());
+    Ok(())
+}
+
 fn provider_command(temp: &TempDir, root: &Path, args: &[&str]) -> Result<Command> {
     let body = include_str!("../generation.sh").replace("root=/run/user/$uid", "root=$TEST_ROOT");
     ensure!(body.contains("root=$TEST_ROOT"));

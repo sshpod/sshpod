@@ -110,7 +110,7 @@ pub(super) fn prepare(
         plan.agent_mount_available,
         "Compose mounts overlap sshpod's private agent mount"
     );
-    let generation = agent::create(executor, &mut |change| {
+    let generation = agent::create(executor, crate::config::RestartPolicy::No, &mut |change| {
         checkpoint.update_generations(&change)
     })?;
     let mount = ComposeAgent {

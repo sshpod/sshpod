@@ -127,6 +127,22 @@ fn runtime_from(value: Option<OsString>) -> Result<PathBuf> {
         .context("cannot resolve private XDG_RUNTIME_DIR")
 }
 
+fn home() -> Result<PathBuf> {
+    let home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .context("agent forwarding for automatic restart requires an absolute HOME")?;
+    let home = home
+        .canonicalize()
+        .context("cannot resolve provider HOME")?;
+    let meta = fs::metadata(&home)?;
+    ensure!(
+        meta.is_dir() && meta.uid() == uid() && meta.mode() & 0o022 == 0,
+        "agent forwarding for automatic restart requires HOME owned by the provider user and writable only by that user"
+    );
+    Ok(home)
+}
+
 fn remote(executor: &Executor, action: &str, name: &str, directory: &str) -> Result<String> {
     let args = [
         "-c",
@@ -151,19 +167,55 @@ mod tests;
 pub(crate) struct Generation {
     name: String,
     directory: String,
+    storage: GenerationStorage,
     relabel: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum GenerationStorage {
+    Runtime,
+    Persistent,
+}
+
+impl GenerationStorage {
+    const fn parent(self) -> &'static str {
+        match self {
+            Self::Runtime => "sshpod-agent",
+            Self::Persistent => ".sshpod-agent",
+        }
+    }
+
+    fn local_root(self) -> Result<PathBuf> {
+        match self {
+            Self::Runtime => runtime(),
+            Self::Persistent => home(),
+        }
+    }
+
+    const fn remote_action(self) -> &'static str {
+        match self {
+            Self::Runtime => "runtime",
+            Self::Persistent => "home",
+        }
+    }
 }
 
 impl Generation {
     fn checked(name: &str, directory: String) -> Result<Self> {
         ensure!(valid_hex(name), "invalid agent generation name");
         let path = Path::new(&directory);
+        let storage =
+            if path.ends_with(Path::new(GenerationStorage::Persistent.parent()).join(name)) {
+                GenerationStorage::Persistent
+            } else {
+                GenerationStorage::Runtime
+            };
         ensure!(
             path.is_absolute()
                 && path
                     .components()
                     .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
-                && path.ends_with(Path::new("sshpod-agent").join(name)),
+                && path.ends_with(Path::new(storage.parent()).join(name)),
             "invalid agent generation directory '{}'",
             shown(path)
         );
@@ -176,18 +228,21 @@ impl Generation {
         Ok(Self {
             name: name.to_owned(),
             directory,
+            storage,
             relabel: false,
         })
     }
 
-    fn locate(executor: &Executor, name: &str) -> Result<Self> {
+    fn locate(executor: &Executor, name: &str, storage: GenerationStorage) -> Result<Self> {
         ensure!(valid_hex(name), "invalid agent generation label");
         let root = match executor.provider() {
-            Provider::Local { .. } => runtime()?,
-            Provider::Ssh { .. } => PathBuf::from(remote(executor, "runtime", name, "")?),
+            Provider::Local { .. } => storage.local_root()?,
+            Provider::Ssh { .. } => {
+                PathBuf::from(remote(executor, storage.remote_action(), name, "")?)
+            }
         };
         let directory = root
-            .join("sshpod-agent")
+            .join(storage.parent())
             .join(name)
             .into_os_string()
             .into_string()
@@ -197,8 +252,8 @@ impl Generation {
 
     /// Choose a new generation. Nothing exists until [`Self::create`], so
     /// the caller can record it first.
-    pub(crate) fn new(executor: &Executor) -> Result<Self> {
-        Self::locate(executor, &nonce()?)
+    pub(crate) fn new(executor: &Executor, storage: GenerationStorage) -> Result<Self> {
+        Self::locate(executor, &nonce()?, storage)
     }
 
     /// A generation sshpod recorded, at the directory it was created in,
@@ -208,16 +263,27 @@ impl Generation {
     }
 
     /// A container's generation, verified against its observed bind source
-    /// under the current runtime directory.
+    /// under the current runtime or home directory.
     pub(crate) fn observed(executor: &Executor, name: &str, source: &str) -> Result<Self> {
-        let generation = Self::locate(executor, name)?;
+        let recorded = Self::recorded(name, source)?;
+        let generation = Self::locate(executor, name, recorded.storage)?;
         ensure!(
             generation.directory == source,
-            "the container mounts agent directory '{}', not '{}' under the current runtime directory; restore the runtime directory it was created in, or run sshpod rebuild --forward-agent",
+            "the container mounts agent directory '{}', not '{}' under the current provider directory; restore the directory it was created in, or run sshpod rebuild --forward-agent",
             source.escape_debug(),
             shown(generation.path())
         );
         Ok(generation)
+    }
+
+    fn check_local_root(&self, root: &Path) -> Result<()> {
+        match self.storage {
+            GenerationStorage::Runtime => directory(root, uid(), 0o700),
+            GenerationStorage::Persistent => {
+                ensure!(root == home()?, "agent directory is outside provider HOME");
+                Ok(())
+            }
+        }
     }
 
     pub(crate) fn create(&mut self, executor: &Executor) -> Result<()> {
@@ -238,7 +304,7 @@ impl Generation {
                     .parent()
                     .and_then(|parent| Some((parent, parent.parent()?)))
                     .context("missing generation parent")?;
-                directory(root, uid(), 0o700)?;
+                self.check_local_root(root)?;
                 if !make_directory(parent, 0o700)? {
                     directory(parent, uid(), 0o700)?;
                 }
@@ -286,12 +352,14 @@ impl Generation {
                     .parent()
                     .and_then(|parent| Some((parent, parent.parent()?)))
                     .context("missing generation parent")?;
-                for ancestor in [root, parent] {
-                    if absent(ancestor)? {
-                        return Ok(());
-                    }
-                    directory(ancestor, uid(), 0o700)?;
+                if absent(root)? {
+                    return Ok(());
                 }
+                self.check_local_root(root)?;
+                if absent(parent)? {
+                    return Ok(());
+                }
+                directory(parent, uid(), 0o700)?;
                 if absent(path)? {
                     return Ok(());
                 }

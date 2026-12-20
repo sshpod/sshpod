@@ -248,6 +248,13 @@ unit starts only `always` containers, as before Podman 5.8.0, enabling the
 service does not help and doctor does not suggest it. The setting applies on
 creation or rebuild.
 
+Workspaces created or rebuilt with both automatic restart and agent forwarding
+keep their agent bind directory under `~/.sshpod-agent` on the provider so it
+survives reboot. The forwarded connection still ends with the client session.
+If an existing workspace was created with a runtime-directory bind, run
+`sshpod rebuild myproject --provider sandbox --forward-agent` before removing
+any boot-time workaround.
+
 Upstream Podman 5.8.0 first included `unless-stopped` in the boot service's
 startup filter. Earlier upstream units select only `always`, so these
 workspaces stay stopped after reboot. Podman 5.8.0 and 5.8.1 can also leave
