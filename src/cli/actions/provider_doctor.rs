@@ -420,6 +420,9 @@ fn report(
     let ready = engine.status == Outcome::Pass;
     checks.push(engine);
     checks.extend(runtime.checks(ready));
+    if remote && ready {
+        checks.extend(runtime.agent_policy());
+    }
     checks.extend(CHECKOUT_TOOLS.into_iter().map(|(key, check, detail)| {
         let inspected = connected && (finished || has(&format!("{key}-failed")));
         row(has(key), inspected, !remote, check, detail)
@@ -556,6 +559,36 @@ mod tests {
         ] {
             assert_eq!(status(&checks, check), Some(Outcome::Pass), "{check}");
         }
+    }
+
+    #[test]
+    fn explains_selinux_socket_policy_on_enforcing_ssh_providers() -> anyhow::Result<()> {
+        use anyhow::Context;
+
+        for (remote, enforce) in [(true, "1"), (true, "0"), (false, "1")] {
+            let output = format!(
+                "connected\npodman\nruntime-started\nruntime\nsshpod-fact:begin\nsshpod-runtime:selinux-enforce={enforce}\nsshpod-runtime:info=[true,true,false,null,null]\n"
+            );
+            let runtime = RuntimeFacts::parse(&output);
+            let checks = report(remote, &output, None, Requirements::default(), &runtime);
+            let agent = checks
+                .iter()
+                .find(|row| row.check == "SELinux agent forwarding");
+            if remote && enforce == "1" {
+                let agent = agent.context("SSH provider needs agent socket policy guidance")?;
+                assert_eq!(agent.status, Outcome::Warn);
+                for detail in [
+                    "sshd_session_t",
+                    "container_file_t",
+                    "#selinux-agent-forwarding",
+                ] {
+                    assert!(agent.detail.contains(detail), "{}", agent.detail);
+                }
+            } else {
+                assert!(agent.is_none());
+            }
+        }
+        Ok(())
     }
 
     #[test]

@@ -1033,9 +1033,9 @@ as a local client. Opting out does not revoke another session.
 Repository bind mounts can already expose host paths, including agent and
 runtime directories; sshpod does not yet restrict those sources. On SELinux
 hosts sshpod privately relabels the generation, never adds `label=disable`,
-and cannot override host policy denying socket connections. This has not
-been live-tested on an enforcing host. After logout or reboot, sshpod restores
-missing generation directories before restart. It relies on the container's
+and cannot override host policy denying socket connections. After logout or
+reboot, `sshpod up` restores missing generation directories before starting a
+stopped workspace. It relies on the container's
 `relabel=private` mount option rather than changing labels itself. It restores
 the directory recorded at creation; if that runtime directory no longer exists,
 restore it or replace the container with `rebuild`. If the
@@ -1053,6 +1053,24 @@ requires separate configuration to be available inside a container.
 Review a project's Dev Container configuration before starting it. Its
 `initializeCommand` runs as your user on the selected host, its mounts grant
 the declared host access, and its lifecycle commands run inside the container.
+
+### SELinux agent forwarding
+
+On an enforcing SSH provider, Podman labels the agent bind directory
+`container_file_t`. Provider policy must allow the OpenSSH session domain
+(`sshd_session_t` on recent Fedora) to create and remove the forwarded socket
+there. If `sshpod exec --forward-agent` reports `remote port forwarding failed
+for listen path`, run `sshpod doctor --provider NAME` and ask the provider
+administrator to check the SELinux audit log. For a matching denial, use a
+provider policy that permits the session to traverse the directory and create,
+manage, and unlink the socket while retaining workspace label separation.
+Doctor reports the permission to check based on the provider's enforcement
+mode.
+
+A generated OpenSSH workspace entry with `ForwardAgent yes` forwards to the
+workspace's own SSH server over that connection. It can carry the agent even
+when SELinux blocks the provider socket used by `sshpod exec --forward-agent`
+and lifecycle hooks.
 
 ## Providers and configuration
 

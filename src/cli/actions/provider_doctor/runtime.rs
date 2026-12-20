@@ -40,6 +40,14 @@ impl RuntimeFacts {
         self.info.local_rootless()
     }
 
+    pub(super) fn agent_policy(&self) -> Option<CheckResult> {
+        (self.selinux_mode == Some(SelinuxMode::Enforcing)).then(|| CheckResult {
+            check: "SELinux agent forwarding",
+            status: Outcome::Warn,
+            detail: "if remote socket forwarding fails, check that SELinux allows sshd_session_t to create and remove sockets in the container_file_t agent directory. See https://github.com/sshpod/sshpod#selinux-agent-forwarding".into(),
+        })
+    }
+
     /// The `runtime` object of `doctor --output json`. `null` is unknown or,
     /// for mappings, not reported.
     pub(super) fn json(&self) -> serde_json::Value {
