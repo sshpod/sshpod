@@ -48,6 +48,7 @@ refuse_symlinks() {
     fi
 }
 
+session_umask=$(umask) || fail 'Cannot read the OpenSSH session umask'
 umask 077
 refuse_symlinks
 if [ "${3:-}" = verify ]; then
@@ -149,4 +150,5 @@ set -- -i -f "$config" \
 if [ -n "$set_env" ]; then
     set -- "$@" -o "SetEnv=$set_env"
 fi
+umask "$session_umask" || fail 'Cannot restore the OpenSSH session umask'
 exec "$sshd" "$@"

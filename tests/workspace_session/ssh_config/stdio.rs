@@ -117,6 +117,48 @@ fn config(f: &Fixture, name: &str) -> Result<PathBuf> {
 }
 
 #[test]
+fn stdio_keeps_the_session_umask_and_writes_private_files() -> Result<()> {
+    let f = fixture()?;
+    fs::write(
+        f.0.join("project/.devcontainer.json"),
+        r#"{"image":"alpine","workspaceFolder":"/work tree","remoteUser":"developer","remoteEnv":{"TERM":"fixture"}}"#,
+    )?;
+    script(
+        &f.0.join("ssh-keygen"),
+        "#!/bin/sh\nfor path do :; done\nprintf 'fixture key' > \"$path\"\n",
+    )?;
+    script(
+        &f.0.join("sshd"),
+        "#!/bin/sh\nset -eu\numask\n/bin/ls -ld \"$3\" | cut -c1-10\n",
+    )?;
+    for mask in ["0022", "0027"] {
+        let mut child = Command::new("/bin/sh");
+        child.args([
+            "-c",
+            "umask \"$1\"; shift; exec \"$@\"",
+            "fixture",
+            mask,
+            env!("CARGO_BIN_EXE_sshpod"),
+        ]);
+        let output = f
+            .command_with("local", child)
+            .env_remove("XDG_STATE_HOME")
+            .args(["ssh-proxy", "demo", "--provider", "local", "--stdio"])
+            .output()?;
+        let output = String::from_utf8(succeeded(output)?)?;
+        let (actual, private_config_mode) = output.split_once('\n').context("fixture modes")?;
+        assert_eq!(
+            u32::from_str_radix(actual, 8)?,
+            u32::from_str_radix(mask, 8)?
+        );
+        assert_eq!(private_config_mode.trim_end(), "-rw-------");
+    }
+    let key = f.0.join(".local/state/sshpod-sshd/ssh_host_ed25519_key");
+    assert_eq!(fs::metadata(key)?.permissions().mode() & 0o777, 0o600);
+    Ok(())
+}
+
+#[test]
 fn stdio_delivers_resolved_remote_environment_without_shell_expansion() -> Result<()> {
     let f = fixture()?;
     let state = f.0.join(".local/state/sshpod-sshd");
