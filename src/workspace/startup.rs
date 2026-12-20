@@ -10,7 +10,7 @@ use super::{
     user_env::{self, ProbeSetting, ProbeTarget, UserEnvCache},
 };
 use crate::{
-    config::{Config, Dotfiles, Hook, Store, TargetWrite, WorkspaceTarget},
+    config::{Config, Dotfiles, Hook, PostStartRecord, Store, TargetWrite, WorkspaceTarget},
     devcontainer::RuntimeOptions,
     podman::{self, Liveness, Logs, Sample},
     provider::Executor,
@@ -514,7 +514,6 @@ pub(super) fn start_project(
         target.devcontainer = Some(project.config_path().to_owned());
     }
     let mut next = target.pending_hook;
-    let existing_container = current.is_some();
     let (container, operation, user, sample) = if let Some(existing) = current {
         if existing.is_stopped() {
             next = next.or(Some(Hook::PostStart));
@@ -540,46 +539,159 @@ pub(super) fn start_project(
             create_container(checkpoint, executor, project, &mut plan, &name, approval)?;
         (created, super::CREATED, user, sample)
     };
-    super::secrets::provision(
-        executor,
-        workspace,
-        &container,
-        user.as_deref(),
-        super::secrets::Inputs::Client(&checkpoint.target()?.secret_mappings),
-    )?;
-    let generation = agent.hook_generation(executor, &container, existing_container)?;
-    let dotfiles = checkpoint.dotfiles();
-    let hooks = finish_hooks(
+    let start = StartedWorkspace {
+        name,
+        container,
+        operation,
+        user,
+        sample,
+        next,
+    };
+    start.finish(
+        checkpoint,
         executor,
         project,
-        HookTarget {
-            generation: generation.as_ref(),
-            container: &container,
-            user: user.as_deref(),
-            workspace,
-            folder: &plan.folder,
-            dotfiles: dotfiles.as_ref(),
-        },
-        next,
+        &plan.folder,
         user_environment,
-        |following| checkpoint.save(following),
-    );
-    confirm_hooks(
-        executor,
-        &container.id,
-        sample.as_ref(),
-        Logs::Retained,
-        hooks,
+        agent,
     )?;
-    publish::report(executor, &plan.runtime, &container.id);
+    publish::report(executor, &plan.runtime, &start.container.id);
     Ok(UpResult {
         workspace: workspace.to_owned(),
         provider: provider.to_owned(),
-        container: name,
+        container: start.name,
         operation,
         diagnostics: config.diagnostics.clone(),
         legacy,
     })
+}
+
+struct StartedWorkspace {
+    name: String,
+    container: podman::ManagedContainer,
+    operation: &'static str,
+    user: Option<String>,
+    sample: Option<Sample>,
+    next: Option<Hook>,
+}
+
+impl StartedWorkspace {
+    fn finish(
+        &self,
+        checkpoint: &mut Checkpoint<'_>,
+        executor: &Executor,
+        project: &Project,
+        folder: &str,
+        user_environment: &mut UserEnvCache,
+        agent: super::agent::Policy,
+    ) -> Result<()> {
+        let workspace = checkpoint.workspace;
+        let user = self.user.as_deref();
+        let observation = if self.operation == "reused" {
+            StartObservation::AlreadyRunning
+        } else {
+            StartObservation::StartedAtName(&self.name)
+        };
+        let mut started = post_start_record(
+            executor,
+            project,
+            workspace,
+            &self.container,
+            self.sample,
+            observation,
+        )?;
+        let mut next = self.next;
+        if next.is_none()
+            && let Some(start) = &started
+            && checkpoint.target()?.post_start.as_ref() != Some(start)
+        {
+            next = Some(Hook::PostStart);
+            checkpoint.save(next)?;
+        }
+        super::secrets::provision(
+            executor,
+            workspace,
+            &self.container,
+            user,
+            super::secrets::Inputs::Client(&checkpoint.target()?.secret_mappings),
+        )?;
+        let generation =
+            agent.hook_generation(executor, &self.container, self.operation != super::CREATED)?;
+        let dotfiles = checkpoint.dotfiles();
+        let hooks = finish_hooks(
+            executor,
+            project,
+            HookTarget {
+                generation: generation.as_ref(),
+                container: &self.container,
+                user,
+                workspace,
+                folder,
+                dotfiles: dotfiles.as_ref(),
+            },
+            next,
+            user_environment,
+            |following| {
+                if following.is_none()
+                    && let Some(start) = started.take()
+                {
+                    checkpoint.target()?.post_start = Some(start);
+                }
+                checkpoint.save(following)
+            },
+        );
+        confirm_hooks(
+            executor,
+            &self.container.id,
+            self.sample.as_ref(),
+            Logs::Retained,
+            hooks,
+        )?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum StartObservation<'a> {
+    AlreadyRunning,
+    StartedAtName(&'a str),
+}
+
+/// Capture the start before launching hooks. The confirmed liveness sample or
+/// the running ownership inspection already names the instance on reuse.
+pub(super) fn post_start_record(
+    executor: &Executor,
+    project: &Project,
+    workspace: &str,
+    container: &podman::ManagedContainer,
+    mut sample: Option<Sample>,
+    observation: StartObservation<'_>,
+) -> Result<Option<PostStartRecord>> {
+    if !project
+        .config()
+        .lifecycle
+        .post_start
+        .as_ref()
+        .is_some_and(lifecycle::launches_command)
+    {
+        return Ok(None);
+    }
+    if sample.is_none() {
+        if let StartObservation::StartedAtName(name) = observation {
+            let running = podman::managed_container(executor, name, workspace)?
+                .filter(|current| current.id == container.id)
+                .context("workspace container changed after start")?;
+            if running.status == "running" {
+                sample = Sample::observed(running.started_at.as_deref(), Instant::now());
+            }
+        } else {
+            sample = Sample::observed(container.started_at.as_deref(), Instant::now());
+        }
+    }
+    Ok(sample.map(|sample| PostStartRecord {
+        container_id: container.id.clone(),
+        started_at: sample.started_at().to_string(),
+    }))
 }
 
 /// Start a stopped container, saving the pending hook checkpoint first and

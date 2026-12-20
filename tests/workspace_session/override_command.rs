@@ -109,6 +109,38 @@ fn keeps_the_image_command_and_confirms_each_start() -> Result<()> {
 }
 
 #[test]
+fn runs_post_start_once_after_a_start_outside_sshpod() -> Result<()> {
+    for override_command in [true, false] {
+        let f = fixture(
+            LIFECYCLE,
+            &json!({"image":"alpine","overrideCommand":override_command,
+                "onCreateCommand":"echo create >> hooks","postStartCommand":"echo start >> hooks"}),
+        )?;
+        let config = f.0.join("sshpod/config.yaml");
+        fs::write(
+            &config,
+            fs::read_to_string(&config)?
+                .replace("type: local", "type: local\n    restart: unless-stopped"),
+        )?;
+        success(&run(&f, "local", "up", &[])?)?;
+        success(&run(&f, "local", "up", &[])?)?;
+        assert_eq!(fs::read_to_string(f.0.join("hooks"))?, "create\nstart\n");
+
+        // The engine already has a running container with a new start time.
+        fs::write(f.0.join("started-at"), "2026-01-02T00:00:00Z")?;
+        for _ in 0..2 {
+            success(&run(&f, "local", "up", &[])?)?;
+        }
+        assert_eq!(
+            fs::read_to_string(f.0.join("hooks"))?,
+            "create\nstart\nstart\n"
+        );
+        assert_eq!(lines(&f.0.join("starts"))?, 1);
+    }
+    Ok(())
+}
+
+#[test]
 fn an_exiting_entrypoint_fails_before_hooks_and_keeps_the_checkpoint() -> Result<()> {
     for provider in ["local", "remote"] {
         for (liveness, code) in [("immediate", "0"), ("immediate", "42"), ("window", "42")] {

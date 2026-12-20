@@ -203,6 +203,14 @@ impl<'a> Replacement<'a> {
         // reported after cleanup.
         let sample = startup::start_container(self.executor, &id, plan.command, Logs::Deferred)
             .map_err(advise)?;
+        let started = startup::post_start_record(
+            self.executor,
+            project,
+            self.workspace,
+            &candidate,
+            sample,
+            startup::StartObservation::StartedAtName(&self.staging),
+        )?;
         super::secrets::provision(
             executor,
             workspace,
@@ -232,14 +240,26 @@ impl<'a> Replacement<'a> {
         );
         let sample =
             startup::confirm_hooks(self.executor, &id, sample.as_ref(), Logs::Deferred, hooks)?;
+        self.promote(&id, sample.as_ref(), project.config_path(), started)?;
+        super::publish::report(self.executor, &plan.runtime, &id);
+        Ok(())
+    }
+
+    fn promote(
+        &mut self,
+        id: &str,
+        sample: Option<&Sample>,
+        config_path: &str,
+        started: Option<crate::config::PostStartRecord>,
+    ) -> Result<()> {
         podman::rename(self.executor, &self.journal.original, &self.backup)?;
-        podman::rename(self.executor, &id, &self.name)?;
+        podman::rename(self.executor, id, &self.name)?;
         // The commit point needs the canonical name to still refer to the
         // candidate, and a confirmed instance to still be the one running, so
         // a candidate renamed by another client is never committed.
-        match &sample {
+        match sample {
             Some(sample) => {
-                Liveness::named(self.executor, &self.name, &id, Logs::Deferred)
+                Liveness::named(self.executor, &self.name, id, Logs::Deferred)
                     .recheck(sample)
                     .map_err(startup::remedy)?;
             }
@@ -249,11 +269,11 @@ impl<'a> Replacement<'a> {
                 self.name
             ),
         }
-        self.target()?.devcontainer = Some(project.config_path().to_owned());
+        let target = self.target()?;
+        target.devcontainer = Some(config_path.to_owned());
+        target.post_start = started;
         self.journal.committed = true;
-        self.persist(false)?;
-        super::publish::report(self.executor, &plan.runtime, &id);
-        Ok(())
+        self.persist(false)
     }
 
     fn rollback(&mut self) -> Result<Restored> {

@@ -59,6 +59,10 @@ impl Sample {
             .and_then(Instance::parse)
             .map(|instance| Self { instance, at })
     }
+
+    pub(crate) const fn started_at(self) -> jiff::Timestamp {
+        self.instance.0
+    }
 }
 
 /// A Podman status, other than running, exited, or paused, in which the

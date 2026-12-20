@@ -206,6 +206,14 @@ pub(crate) struct AgentGeneration {
     pub(crate) directory: String,
 }
 
+/// Container start for which the standalone post-start hook completed.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PostStartRecord {
+    pub(crate) container_id: String,
+    pub(crate) started_at: String,
+}
+
 /// One published checkout instance. Diagnostics must never expose its receipt.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
@@ -330,6 +338,8 @@ pub(crate) struct WorkspaceTarget {
         rename = "pendingHook"
     )]
     pub(crate) pending_hook: Option<Hook>,
+    #[serde(skip)]
+    pub(crate) post_start: Option<PostStartRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) rebuild: Option<RebuildJournal>,
     #[serde(default, skip_serializing)]

@@ -91,6 +91,7 @@ fn new_binding(source: &str, workspace: &str) -> Result<WorkspaceTarget> {
         legacy_sync_pending: None,
         devcontainer: None,
         pending_hook: None,
+        post_start: None,
         rebuild: None,
         compose: None,
         container_name: Some(naming::hashed_container_name(workspace, "local")?),

@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     model::{
-        AgentGeneration, ComposeState, Config, Dotfiles, Hook, SecretMapping, WorkspaceTarget,
+        AgentGeneration, ComposeState, Config, Dotfiles, Hook, PostStartRecord, SecretMapping,
+        WorkspaceTarget,
     },
     subdir::WorkspaceSubdir,
 };
@@ -28,6 +29,8 @@ pub(super) struct TargetExtension {
     inherit_dotfiles: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     dotfiles_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    post_start: Option<PostStartRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     compose: Option<ComposeState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,6 +103,7 @@ impl TargetExtension {
             dotfiles: target.dotfiles.clone(),
             inherit_dotfiles: target.inherit_dotfiles,
             dotfiles_pending: target.pending_hook == Some(Hook::Dotfiles),
+            post_start: target.post_start.clone(),
             compose: target.compose.clone(),
             container_name: target.container_name.clone(),
             checkout: target.checkout.clone(),
@@ -119,6 +123,7 @@ impl TargetExtension {
         if self.dotfiles_pending && target.pending_hook.is_none() {
             target.pending_hook = Some(Hook::Dotfiles);
         }
+        target.post_start = self.post_start;
         target.compose = target.compose.take().or(self.compose);
         target.container_name = self.container_name;
         target.checkout = self.checkout;

@@ -261,7 +261,11 @@ workspaces stay stopped after reboot. Podman 5.8.0 and 5.8.1 can also leave
 workspaces stopped after a clean shutdown of the service. Use 5.8.2 or later
 for the upstream shutdown fix, or verify your distribution's unit with
 `doctor`. Run `sshpod up` to recover stopped workspaces and reconcile automatic
-secret delivery after boot. Compose services use their own restart settings.
+secret delivery after boot. For standalone workspaces, `up` also runs
+`postStartCommand` once for a start it detects from Podman. The first `up`
+after upgrading can run the command for the current start if the client has
+no completion record. Failed or interrupted hooks are retried on the next
+`up`. Compose services use their own restart settings.
 [Podman v5.7.1 unit](https://raw.githubusercontent.com/containers/podman/v5.7.1/contrib/systemd/system/podman-restart.service.in),
 [v5.8.0 unit](https://raw.githubusercontent.com/containers/podman/v5.8.0/contrib/systemd/system/podman-restart.service.in),
 [v5.8.2 unit](https://raw.githubusercontent.com/containers/podman/v5.8.2/contrib/systemd/system/podman-restart.service.in).
