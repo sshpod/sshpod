@@ -4,6 +4,19 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
+## Unreleased
+
+### Fixed
+
+- Keep agent bind directories available across provider reboots for standalone
+  workspaces created or rebuilt with `restart: unless-stopped`.
+- Run `postStartCommand` on the next `up` after Podman starts a standalone
+  workspace, and remember which start completed the hook.
+- Preserve the container's umask in OpenSSH stdio sessions while keeping the
+  generated host key and private configuration at mode 0600.
+- Explain the SELinux socket permission provider agent forwarding requires in
+  `doctor` and the README.
+
 ## [0.9.1] - 2026-12-20
 
 ### Changed
