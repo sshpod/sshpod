@@ -43,6 +43,22 @@ fn help_and_version_work_without_podman() -> anyhow::Result<()> {
 }
 
 #[test]
+fn exec_help_explains_interruption_without_a_terminal() -> anyhow::Result<()> {
+    let output = Command::new(env!("CARGO_BIN_EXE_sshpod"))
+        .args(["exec", "--help"])
+        .env("PATH", "")
+        .output()?;
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout)?;
+    assert!(help.contains("Podman older than 6.2"));
+    assert!(help.contains("SIGINT or SIGTERM"));
+    assert!(help.contains("can leave the command running in the container"));
+    assert!(help.contains("signal the command's container PID"));
+    assert_eq!(output.stderr, b"");
+    Ok(())
+}
+
+#[test]
 fn rejects_unbounded_or_invalid_forwarding_close_waits() -> anyhow::Result<()> {
     for invalid in ["0", "31", "-1", "unlimited"] {
         let output = Command::new(env!("CARGO_BIN_EXE_sshpod"))

@@ -4,6 +4,13 @@ sshpod is experimental. APIs, configuration, and behavior may change without
 compatibility guarantees before 1.0. Entries under `Unreleased` are curated and
 may be combined or rewritten as the prototype evolves.
 
+## Unreleased
+
+### Changed
+
+- Document how to stop a command left running after interrupting `sshpod exec`
+  without a terminal on Podman versions older than 6.2.
+
 ## [0.9.0] - 2026-12-18
 
 ### Changed

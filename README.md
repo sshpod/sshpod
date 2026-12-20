@@ -732,6 +732,29 @@ Both commands accept one-time [session environment overrides](docs/session-envir
 with `--env NAME=VALUE`, `--env NAME` (inherit a client variable), or
 `--env-file PATH`.
 
+### Interrupting an exec command
+
+When either stdin or stdout is not a terminal, `sshpod exec` runs without a
+PTY. On a local provider with Podman older than 6.2, sending `SIGINT` or
+`SIGTERM` to the client can leave the command running in the container. This
+can happen when a script times out the client or stops a background job.
+Podman 6.2 added signal forwarding to attached `podman exec` sessions.
+See the [Podman 6.2 release notes](https://github.com/podman-container-tools/podman/releases/tag/v6.2.0).
+
+To stop a command that is still running, open another session on the same
+workspace and provider. Find the command's container PID with `ps -eo pid,args`
+if the image has `ps` with those options. You can also get the container name
+from `sshpod status` and run `podman top <container> pid args` on the provider
+host. Verify the PID belongs to your command, then send `SIGTERM` from inside
+the container. This example uses PID `1234`.
+
+```sh
+sshpod exec demo --provider local -- sh -c 'kill -TERM "$1"' sh 1234
+```
+
+To apply a timeout inside the container, use the image's `timeout` command if
+available. For example, run `sshpod exec demo -- timeout 5m ./task`.
+
 ### Recovery sessions
 
 Both commands load and validate the Dev Container configuration before
@@ -1417,8 +1440,8 @@ that renders mounts must bind and honor that field.
   so nothing is left on disk even if sshpod is interrupted. The descriptor stays
   close-on-exec in sshpod; only the selected child's pre-exec setup makes it
   inheritable. Local sessions with private files keep a supervisor to forward
-  signals and preserve the client's exit status without exposing the descriptor
-  to another thread's fork. The local
+  signals to the Podman client and preserve its exit status without exposing
+  the descriptor to another thread's fork. The local
   provider's Podman command must therefore inherit open file descriptors; a
   wrapper that re-executes Podman through `sudo` or `doas` closes them, and
   Podman cannot read the file. Over SSH, a fixed

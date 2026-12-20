@@ -49,6 +49,11 @@ pub fn new() -> Command {
             false,
         ))
         .subcommand(session_environment(workspace_command("exec", "Run a command in a running workspace", false))
+            .long_about(concat!(
+                "Run a command in a running workspace.\n\n",
+                "Without a terminal, a local provider with Podman older than 6.2 can leave the command running in the container if SIGINT or SIGTERM stops the client. ",
+                "To stop it, open another session on the same workspace and provider and signal the command's container PID."
+            ))
             .arg(recover())
             .arg(Arg::new("command").last(true).required(true).num_args(1..).value_name("COMMAND")
                 .help("Command and arguments to run inside the workspace, after --")))
